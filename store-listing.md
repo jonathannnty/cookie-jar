@@ -54,7 +54,7 @@ FEATURES
 Cookies are intercepted as they're set — not cleaned up after the page has already loaded. Cookies set dynamically by JavaScript are caught too, so there are no gaps in coverage.
 
 - Automatic consent rejection
-Cookie Jar doesn't just hide the "Accept all / Manage preferences" overlays — it automatically clicks "reject" for you, opting you out of non-essential cookies so cookie-wall pages unlock and tracking stays off. Powered by the open-source DuckDuckGo autoconsent engine plus the community EasyList cookie filter list, it handles the major consent management platforms — including banners rendered inside iframes — entirely on your device. Prefer it not to act on a particular site? One click turns auto-reject off and it falls back to simply hiding banners.
+Cookie Jar doesn't just hide the "Accept all / Manage preferences" overlays — it automatically clicks "reject" for you, opting you out of non-essential cookies so cookie-wall pages unlock and tracking stays off. Powered by the open-source DuckDuckGo autoconsent engine and its roughly 1,600 bundled rules, it handles the major consent management platforms — including banners rendered inside iframes — entirely on your device. If a banner isn't one the engine recognizes, Cookie Jar hides it instead. Prefer it not to act on a particular site? One click turns auto-reject off and it falls back to simply hiding banners.
 
 - Login protection
 Major identity providers and SSO services are fully excluded from cookie management so your login flows are never interrupted. OAuth redirects work exactly as they should.
