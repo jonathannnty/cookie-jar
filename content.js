@@ -22,7 +22,10 @@ function shouldRunLegacyHide() {
 // Didomi, Quantcast, SourcePoint, TrustArc, Shopify, Ketch, etc.).
 // Runs at document_start so CSS is injected before the page renders, preventing
 // any flash of consent banners.
+let legacyHideInstalled = false;
 function suppressCookieBanners() {
+  if (legacyHideInstalled) return;
+  legacyHideInstalled = true;
   const SELECTORS = [
     // Generic id/class patterns
     '#cookie-consent-banner',
@@ -274,6 +277,13 @@ function suppressCookieBanners() {
 }
 
 shouldRunLegacyHide().then((run) => { if (run) suppressCookieBanners(); });
+
+// autoconsent 16+ no longer ships the EasyList cosmetic filterlist, which used to
+// hide banners that no CMP rule matched. When the engine gives up on a frame
+// without finding a CMP, fall back to the legacy hide for that frame.
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === 'AUTOCONSENT_NOTHING_DETECTED') suppressCookieBanners();
+});
 
 // ── Notify background when new cookies are set via document.cookie ─────────
 // Actual cookie reading and removal happens in background.js
