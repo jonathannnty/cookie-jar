@@ -1,0 +1,41 @@
+# Dependabot version updates.
+# Docs: https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+#
+# Goal: a PR as soon as @duckduckgo/autoconsent ships a new version, and
+# little noise from the rest of the build/test tooling.
+#
+# Note: autoconsent is bundled into vendor/autoconsent/ by `npm run build`,
+# and that output is committed. A Dependabot PR only bumps package.json and
+# package-lock.json, so after merging one you still need to run
+# `npm run build`, commit vendor/autoconsent/, bump the manifest version,
+# and upload a new package to the Chrome Web Store.
+version: 2
+updates:
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "America/Los_Angeles"
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      # Everything except autoconsent lands in one PR, minor/patch only.
+      tooling:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "@duckduckgo/autoconsent"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Skip major bumps of the tooling; autoconsent majors still come through.
+      - dependency-name: "archiver"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "esbuild"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "playwright"
+        update-types: ["version-update:semver-major"]
