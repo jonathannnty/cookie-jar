@@ -179,16 +179,12 @@ const AUTOCONSENT_MESSAGE_TYPES = new Set([
 ]);
 
 let _compactRules = null;
-let _consentomatic = null;
 
 async function loadAutoconsentRules() {
-  if (_compactRules && _consentomatic) return;
-  const [compact, com] = await Promise.all([
-    fetch(chrome.runtime.getURL('vendor/autoconsent/rules/compact-rules.json')).then(r => r.json()),
-    fetch(chrome.runtime.getURL('vendor/autoconsent/rules/consentomatic.json')).then(r => r.json()),
-  ]);
-  _compactRules = compact;
-  _consentomatic = com.consentomatic; // file is { consentomatic: {...} }
+  if (_compactRules) return;
+  _compactRules = await fetch(
+    chrome.runtime.getURL('vendor/autoconsent/rules/compact-rules.json'),
+  ).then(r => r.json());
 }
 
 function autoconsentConfig(prefs, enabled) {
@@ -198,12 +194,14 @@ function autoconsentConfig(prefs, enabled) {
     disabledCmps: [],
     enablePrehide: true,
     enableCosmeticRules: true,
-    enableFilterList: true,
     detectRetries: 20,
     isMainWorld: false,
     prehideTimeout: 2000,
     visualTest: false,
-    logs: { lifecycle: false, rulesteps: false, evals: false, errors: false, messages: false },
+    logs: {
+      lifecycle: false, rulesteps: false, detectionsteps: false, evals: false,
+      errors: false, messages: false, waits: false,
+    },
   };
 }
 
@@ -261,7 +259,7 @@ async function handleAutoconsentMessage(msg, sender) {
       });
       chrome.tabs.sendMessage(tabId, {
         type: 'initResp',
-        rules: { autoconsent: [], consentomatic: _consentomatic, compact },
+        rules: { autoconsent: [], compact },
         config: autoconsentConfig(prefs, enabled),
       }, { frameId });
       return;
@@ -279,7 +277,16 @@ async function handleAutoconsentMessage(msg, sender) {
       // Engine finished resolving consent on this frame — ensure the page scrolls.
       clearScrollLockIn(tabId, frameId);
       return;
-    // popupFound / optInResult / selfTestResult / autoconsentError / report /
+    case 'report':
+      // No CMP rule matched after all detection retries. The engine stands down
+      // here, so let content.js run its CSS/JS banner hide for this frame (this
+      // replaces the EasyList filterlist fallback removed in autoconsent 16).
+      if (msg.state && msg.state.lifecycle === 'nothingDetected') {
+        chrome.tabs.sendMessage(tabId, { type: 'AUTOCONSENT_NOTHING_DETECTED' }, { frameId })
+          .catch(() => {});
+      }
+      return;
+    // popupFound / optInResult / selfTestResult / autoconsentError /
     // visualDelay — acknowledged; no action needed.
     default:
       return;

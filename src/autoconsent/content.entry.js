@@ -1,6 +1,8 @@
 // Isolated-world content script. Instantiated with only a sendMessage callback;
 // rules + config arrive from the background via the 'initResp' message.
-import AutoConsent from '@duckduckgo/autoconsent/extra';
+// autoconsent 16+ dropped the `/extra` (EasyList filterlist) build; the main
+// entry is the only content-script build now.
+import AutoConsent from '@duckduckgo/autoconsent';
 
 const consent = new AutoConsent(
   (message) => { chrome.runtime.sendMessage(message).catch(() => {}); },

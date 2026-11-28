@@ -1,5 +1,5 @@
 import { build } from 'esbuild';
-import { copyFileSync, mkdirSync, existsSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, existsSync, writeFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
@@ -23,12 +23,14 @@ await build({
   legalComments: 'inline',
 });
 
-// Rules: resolve via the package's exported subpaths (known to resolve from Task 1).
-let pkgRulesDir = null;
-for (const f of ['compact-rules.json', 'consentomatic.json']) {
-  const srcPath = require.resolve('@duckduckgo/autoconsent/rules/' + f);
-  pkgRulesDir = path.dirname(srcPath);
-  copyFileSync(srcPath, path.join(rulesOut, f));
+// Rules: resolve via the package's exported subpaths. autoconsent 16+ dropped
+// consent-o-matic rules, so the compact ruleset is the only file we ship.
+const compactSrc = require.resolve('@duckduckgo/autoconsent/rules/compact-rules.json');
+const pkgRulesDir = path.dirname(compactSrc);
+copyFileSync(compactSrc, path.join(rulesOut, 'compact-rules.json'));
+// Remove rule files left over from older engine versions.
+for (const stale of ['consentomatic.json']) {
+  rmSync(path.join(rulesOut, stale), { force: true });
 }
 
 // License/attribution: rules/ is a direct child of the package root.

@@ -23,7 +23,7 @@ It also automatically rejects cookie consent banners — the "accept all / manag
 
 - **Auto-classification** — cookies are identified by name against a pattern library covering 50+ frameworks and platforms
 - **Real-time blocking** — new cookies are intercepted as they're set, not just on page load
-- **Auto-consent rejection** — uses the vendored DuckDuckGo autoconsent engine (v14.95.0, MPL-2.0) with the EasyList Cookie rules to click "reject all" on OneTrust, CookieBot, TrustArc, Didomi, Quantcast, Shopify, Ketch, and hundreds of other CMPs; falls back to CSS/JS banner hiding when auto-consent is disabled in settings
+- **Auto-consent rejection** — uses the vendored DuckDuckGo autoconsent engine (v18.14.0, MPL-2.0) to click "reject all" on OneTrust, CookieBot, TrustArc, Didomi, Quantcast, Shopify, Ketch, and over a thousand other CMPs; falls back to CSS/JS banner hiding when auto-consent is disabled in settings, or on a page where the engine finds no CMP it recognizes
 - **OAuth passlist** — Google, Microsoft, Apple, Okta, Auth0, and other identity providers are fully excluded so login flows are never interrupted
 - **Consent-state preservation** — rejection cookies (OneTrust `OptanonConsent`, Cookiebot `CookieConsent`, IAB `euconsent-v2`, Didomi, TrustArc, etc.) are kept so a rejection is never silently undone by the blocker
 - **Per-domain pause** — disable the extension for a specific site without touching your global settings
@@ -65,7 +65,7 @@ scripts/
 vendor/autoconsent/
   content.bundle.js        Bundled autoconsent engine (content script)
   background-helpers.bundle.js  Bundled background helpers
-  rules/                   Rule JSON files (EasyList Cookie + CMP rules)
+  rules/                   Compact CMP rule JSON
   LICENSE                  MPL-2.0 license for the vendored code
 test/
   cookie-classifier.test.js  Unit tests for cookie classifier
@@ -102,5 +102,4 @@ Cookies that don't match any known pattern and are first-party are left alone (c
 
 ## Acknowledgements
 
-- **[DuckDuckGo autoconsent](https://github.com/duckduckgo/autoconsent)** (v14.95.0) — vendored in `vendor/autoconsent/` under the [Mozilla Public License 2.0](vendor/autoconsent/LICENSE). The `/extra` build is used, which bundles the EasyList Cookie filterlist rules.
-- **[EasyList Cookie List](https://easylist.to/)** — cookie consent filter rules bundled as part of the autoconsent `/extra` build. Licensed under CC BY-SA 3.0.
+- **[DuckDuckGo autoconsent](https://github.com/duckduckgo/autoconsent)** (v18.14.0) — vendored in `vendor/autoconsent/` under the [Mozilla Public License 2.0](vendor/autoconsent/LICENSE).
