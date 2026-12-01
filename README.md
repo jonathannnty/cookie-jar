@@ -70,7 +70,7 @@ vendor/autoconsent/
 test/
   cookie-classifier.test.js  Unit tests for cookie classifier
   prefs.test.js              Unit tests for preferences logic
-test-consent-banners.cjs   Playwright integration harness (31 sites)
+test-consent-banners.cjs   Playwright integration harness (22 sites)
 ```
 
 ## Testing
@@ -92,7 +92,7 @@ npx playwright install chromium
 npm run test:integration
 ```
 
-Launches Chrome with the extension loaded and visits 31 popular sites via `test-consent-banners.cjs`, reporting whether any consent UI is still visible. Screenshots are saved to `test-screenshots/`.
+Launches Chrome with the extension loaded and visits 22 popular sites via `test-consent-banners.cjs`, reporting whether any consent UI is still visible. Screenshots are saved to `test-screenshots/`.
 
 ## Cookie categories in detail
 
