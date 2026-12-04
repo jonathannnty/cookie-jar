@@ -103,7 +103,7 @@ Nothing in the project could notice any of this before a user hit it.
 | | Approach | Trade-off | Verdict |
 |---|---|---|---|
 | A | **Patch the incident.** Remove the matching selectors and fix pause. | Cheap. The next site with an unlucky class name breaks the same way, and still nobody finds out until a user does. | Rejected: it repeats the trial-and-error loop the owner wants to leave. |
-| B | **Evidence-gated, fail-safe by default.** Act only on recognised consent platforms; one stand-down decision; sign-in detected by shape; self-detected breakage; scenario tests in CI. | Unknown banners stay visible. More moving parts in the service worker. | **Chosen** (owner decision Q1, pending). The owner handed over the how. Prior art points the same way: uBlock Origin ships cookie-notice hiding off by default, Ghostery turns cosmetic rules off, Brave pruned generic rules that kept causing breakage, and the engine's authors dropped their filter list in v16. |
+| B | **Evidence-gated, fail-safe by default.** Act only on recognised consent platforms; one stand-down decision; sign-in detected by shape; self-detected breakage; scenario tests in CI. | Unknown banners stay visible. More moving parts in the service worker. | **Chosen** (owner decision Q1). The owner handed over the how. Prior art points the same way: uBlock Origin ships cookie-notice hiding off by default, Ghostery turns cosmetic rules off, Brave pruned generic rules that kept causing breakage, and the engine's authors dropped their filter list in v16. |
 | C | **Remote kill-switch list** (DuckDuckGo's model). Fixes reach users without a store release. | Every install makes a weekly request, which contradicts "no external API calls". It needs hosting and a review process. | Deferred. B leaves room for it as a data-only, union-only add-on (section 7). |
 | D | **Validated heuristic hiding.** Keep a generic fallback, but gate it with text, size and structure checks, and undo it on breakage. | Keeps some coverage of unknown banners. Every heuristic is a new way to hide the wrong thing; the engine's authors removed theirs in v16. | Rejected as a default. It could return later as an opt-in experiment. |
 
@@ -295,8 +295,9 @@ New reasons (D-14):
 
 ```js
 { enabled, autoAction: null,           // detect-only: the background sends optOut itself (below)
-  disabledCmps: ['healthline-media','cookie-notice','notice-cookie','pornhub-compact-cookie-banner',
+  disabledCmps: ['healthline-media','pornhub-compact-cookie-banner',
                  'no-transit-consent','automattic-cmp-optout','aws.amazon.com'],
+                 // builder's call: 'cookie-notice' and 'notice-cookie' are not rules in 18.14.0
   enablePrehide: false,              // page-wide speculative hide of ~740 selectors; can stick forever on update (dom-audit F12, F13)
   enableCosmeticRules: true,         // platform-specific; guarded by the page checks below
   enableGeneratedRules: true, enableHeuristicDetection: false, heuristicMode: 'off',
@@ -337,8 +338,9 @@ Turning prehide off means a recognised banner may flash briefly before it is rej
     `ccpa-pm.sp-prod.net`, or paths `/index.html`, `/privacy-manager/index.html`, `/ccpa_pm/index.html`,
     `/us_pm/index.html` with `message_id`, `requestUUID` or `consentUUID`.
 
-  `scripts/build-autoconsent.mjs` extracts the patterns into `utils/cmp-frames.generated.js` at build time, from every
-  rule set the engine receives, generated rules included. A unit test pins the Sourcepoint check to the vendored
+  At `init`, the background asks the engine's own `filterCompactRules` (with `mainFrame: false`) whether any rule
+  matches the frame URL. That covers every rule set the engine receives, generated rules included, with no generated
+  file to drift (builder's call; the plan pins it with tests). A unit test pins the Sourcepoint check to the vendored
   `sourcepoint-frame.ts`, so an engine update that changes it fails CI.
 - **Never in `about:blank` or `srcdoc` frames (A3, D1).** The engine bundle sets `match_about_blank: false`. The
   read-only `content.js` sets it to `true` (above).
