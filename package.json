@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build-autoconsent.mjs",
-    "test": "node --test test/**/*.test.js",
+    "test": "node --test \"test/**/*.test.js\"",
     "test:integration": "node test-consent-banners.cjs",
     "package": "node scripts/package.mjs",
     "smoke": "node scripts/smoke.mjs"
