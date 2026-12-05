@@ -76,16 +76,16 @@ function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
       await flush();
       return plain(reply);
     },
-    // webNavigation.onCommitted for a new top-level document of tab 1.
-    async commit(documentId, docUrl) {
+    // webNavigation.onCommitted for a new top-level document of tab 1, or of tabId.
+    async commit(documentId, docUrl, tabId = 1) {
       await chrome._.emit('webNavigation.onCommitted', {
-        tabId: 1, frameId: 0, parentFrameId: -1, documentId, url: docUrl, documentLifecycle: 'active',
+        tabId, frameId: 0, parentFrameId: -1, documentId, url: docUrl, documentLifecycle: 'active',
         frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
       });
       await flush();
     },
     record: async () => plain(await bg.get('CJTabs').getTab(1)),
-    policy: async () => plain(await bg.get('CJPolicy').forTab(1)),
+    policy: async (tabId = 1) => plain(await bg.get('CJPolicy').forTab(tabId)),
     // executeScript's calls so far: where they ran and with which style ids.
     styleRemovals: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript')
       .map((c) => plain({ target: c.args[0].target, args: c.args[0].args })),
@@ -105,6 +105,9 @@ function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
   };
   return h;
 }
+
+// The reasons of a policy decision.
+const names = (decision) => decision.reasons.map((r) => r.reason);
 
 // No style removal, no automatic pause and no mark, once every chain under way has ended.
 async function assertNothingDone(h, message) {
@@ -287,6 +290,91 @@ test('the record ends only at a top-level commit after until; Turn back on and R
     assert.equal(i.chrome._.storage.local.autoPauses, undefined);
     assert.equal((await i.policy()).mode, 'active');
   }
+});
+
+test('a tab left open past until, with no commit, still shows the automatic pause', async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(4500);
+  const { until } = h.autoPauses()[SITE];
+  await h.clock.advance(until + 3600000 - h.clock.now()); // an hour past until
+  const decision = await h.policy();
+  assert.deepEqual([decision.mode, names(decision)], ['banners-off', ['auto-page-covered']]);
+  assert.equal(h.autoPauses()[SITE].until, until, 'the record is still stored');
+});
+
+test('a commit at until keeps the record while another tab on the site relies on it; once that tab leaves, the next commit on the site ends it', async () => {
+  for (const leave of ['commits on another site', 'closes', 'commits on the site']) {
+    const h = setup();
+    // Tab 2 shows the site too, committed before until.
+    h.chrome._.addTab({ id: 2, windowId: 1, active: false, incognito: false, url: TOP_URL });
+    await h.commit('T2', TOP_URL, 2);
+    h.samples.push(COVERED(3), COVERED(3));
+    await h.bannerDone();
+    await h.clock.advance(4500);
+    const { until } = h.autoPauses()[SITE];
+    await h.clock.advance(until - h.clock.now());
+    await h.commit('C', NEXT_URL);
+    assert.equal(h.autoPauses()[SITE] && h.autoPauses()[SITE].until, until, `${leave}: tab 2 still relies on it`);
+    assert.deepEqual(names(await h.policy(2)), ['auto-page-covered'], `${leave}: tab 2 keeps the automatic pause`);
+    assert.equal((await h.policy(1)).mode, 'active', `${leave}: tab 1's new page, committed at until, is past it`);
+
+    if (leave === 'commits on the site') {
+      await h.commit('T2-next', 'https://shop.example/t2', 2);
+      assert.deepEqual(h.autoPauses(), {}, `${leave}: that commit ends it`);
+      continue;
+    }
+    if (leave === 'closes') await h.chrome._.emit('tabs.onRemoved', 2, { windowId: 1, isWindowClosing: false });
+    else await h.commit('T2-next', 'https://www.other.example/', 2);
+    await flush();
+    assert.equal(h.autoPauses()[SITE].until, until, `${leave}: it stays until a commit on the site`);
+    await h.commit('D', 'https://shop.example/d');
+    assert.deepEqual(h.autoPauses(), {}, `${leave}: the next commit on the site ends it`);
+  }
+});
+
+test('a late commit for the page the tab already shows does not end the pause that page relies on', async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(4500);
+  const { until } = h.autoPauses()[SITE];
+  await h.clock.advance(until + 1000 - h.clock.now());
+  await h.commit('A', TOP_URL); // document A again: the tab still shows the page committed before until
+  assert.equal(h.autoPauses()[SITE].until, until);
+  assert.deepEqual(names(await h.policy()), ['auto-page-covered']);
+  await h.commit('C', NEXT_URL);
+  assert.deepEqual(h.autoPauses(), {}, 'a new page on the site ends it');
+});
+
+test('in incognito the same rules hold in session storage, and only incognito tabs keep the record', async () => {
+  const h = setup({ incognito: true });
+  // Tab 2 shows the site in a regular window, tab 3 in incognito; both committed before until.
+  h.chrome._.addTab({ id: 2, windowId: 2, active: true, incognito: false, url: TOP_URL });
+  h.chrome._.addTab({ id: 3, windowId: 1, active: false, incognito: true, url: TOP_URL });
+  await h.commit('T2', TOP_URL, 2);
+  await h.commit('T3', TOP_URL, 3);
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(4500);
+  const session = () => plain(h.chrome._.storage.session.incognitoAutoPauses);
+  const { until } = session()[SITE];
+  assert.equal(h.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
+  await h.clock.advance(until + 1000 - h.clock.now());
+  assert.deepEqual(names(await h.policy()), ['auto-page-covered'], 'tab 1, open past until, keeps it');
+  assert.equal((await h.policy(2)).mode, 'active', 'a regular tab does not see an incognito pause');
+
+  await h.commit('C', NEXT_URL);
+  assert.equal(session()[SITE].until, until, 'incognito tab 3 still relies on it');
+  assert.deepEqual(names(await h.policy(3)), ['auto-page-covered']);
+  assert.equal((await h.policy()).mode, 'active', "tab 1's new page is past until");
+
+  await h.chrome._.emit('tabs.onRemoved', 3, { windowId: 1, isWindowClosing: false });
+  await flush();
+  await h.commit('D', 'https://shop.example/d');
+  assert.deepEqual(session(), {}, 'regular tab 2, on the site since before until, does not keep it');
+  assert.equal(h.chrome._.storage.local.autoPauses, undefined);
 });
 
 test('Turn back on ends the record at once, and the ! mark stays until the next page', async () => {

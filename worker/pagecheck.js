@@ -188,18 +188,30 @@ const CJPageCheck = (() => {
     return clearSite(tab.url, Boolean(tab.incognito));
   }
 
-  // A top-level commit on site (CJTabs.onTopCommit): the site's automatic pause goes
-  // once its 7 days are over. (The policy reads it as over from then on, commit or not:
-  // CookieJarPolicy.decide.)
+  // A top-level commit at now on site in tabId (CJTabs.onTopCommit, which has recorded
+  // it). The site's automatic pause holds in a tab until the tab's next commit after its
+  // until (CookieJarPolicy.decide), so the record goes once until has come, unless an
+  // open tab of the same cookie store shows a page of the site committed before until:
+  // there it still holds, and a later commit on the site ends it once no tab relies on
+  // it. (The committing tab's own page counts only when the commit did not change it: a
+  // late commit for the page it already shows.) The tab records and the pause are read
+  // in one writer task. A tab closed since changes nothing.
   async function expireOnCommit(tabId, site, now) {
     if (!site) return;
-    const record = await CJTabs.getTab(tabId);
-    const [area, key] = areaOf(Boolean(record && record.incognito));
-    await CJState.update(area, key, (all) => {
-      const pause = all && all[site];
-      if (!pause || typeof pause.until !== 'number' || now < pause.until) return all;
+    await CJState.writer.run(async () => {
+      const tabs = await CJTabs.getTabs();
+      const own = tabs[String(tabId)];
+      if (!own) return;
+      const incognito = Boolean(own.incognito);
+      const [area, key] = areaOf(incognito);
+      const all = (await CJState.get(area, key, {})) || {};
+      const pause = all[site];
+      if (!pause || typeof pause.until !== 'number' || now < pause.until) return;
+      const reliedOn = Object.values(tabs).some((tab) => Boolean(tab.incognito) === incognito
+        && tab.topSite === site && typeof tab.topCommittedAt === 'number' && tab.topCommittedAt < pause.until);
+      if (reliedOn) return;
       const { [site]: _ended, ...rest } = all;
-      return rest;
+      await chrome.storage[area].set({ [key]: rest });
     });
   }
 

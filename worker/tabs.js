@@ -23,7 +23,7 @@ const CJTabs = (() => {
 
   function newTab() {
     return {
-      incognito: false, topDocumentId: null, topUrl: null, topSite: null, frameSites: [], unknown: false,
+      incognito: false, topDocumentId: null, topUrl: null, topSite: null, topCommittedAt: null, frameSites: [], unknown: false,
       needsReload: false, mark: null, inflight: null, seenTopDocs: [], docs: {},
     };
   }
@@ -58,11 +58,16 @@ const CJTabs = (() => {
     || (!prerender && !(tab.seenTopDocs || []).includes(documentId));
 
   // The document at url becomes the tab's top page: what the record knew about the
-  // page before it (its frame sites and flags) goes.
+  // page before it (its frame sites and flags) goes. topCommittedAt is when that
+  // happened (a commit, a prerendered page shown, or a top-frame report that takes the
+  // top over): an automatic pause holds in the tab while its until is after it
+  // (CookieJarPolicy.decide). A record whose page did not come this way keeps null, as
+  // when the worker started with the page already open (flagTab).
   function takeTop(tab, documentId, url) {
     tab.topDocumentId = documentId;
     tab.topUrl = url;
     tab.topSite = siteOf(url);
+    tab.topCommittedAt = CJState.now();
     tab.frameSites = [];
     tab.unknown = false;
     tab.needsReload = false;
@@ -140,6 +145,11 @@ const CJTabs = (() => {
   async function getTab(tabId) {
     const tabs = await CJState.get('session', KEY, {});
     return tabs[String(tabId)] || null;
+  }
+
+  // Every open tab's record, by String(tabId).
+  function getTabs() {
+    return CJState.get('session', KEY, {});
   }
 
   // fn receives the tab's record (a new default one if there is none) and returns the
@@ -322,8 +332,9 @@ const CJTabs = (() => {
   // content.js reports it (prerender-activated); either can come first. So a commit
   // changes nothing for a document the record holds as prerendering (onActivated
   // takes it, with its frames' docs) or already has as its shown top document.
-  // The new page drops the tab's mark, and the badge follows; an automatic pause of its
-  // site whose 7 days are over ends (CJPageCheck.expireOnCommit).
+  // The new page drops the tab's mark, and the badge follows, and the tab's
+  // topCommittedAt is now (takeTop). An automatic pause of its site whose 7 days are
+  // over ends, unless an open tab still relies on it (CJPageCheck.expireOnCommit).
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
   // back/forward cache), else false. Never throws.
@@ -483,7 +494,7 @@ const CJTabs = (() => {
   const blockedCount = (tabId) => blocked.get(tabId) || 0;
 
   return {
-    getTab, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
+    getTab, getTabs, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
     refreshBadge, addBlocked, clearBlocked, blockedCount,

@@ -66,7 +66,7 @@ test('updateTab creates a record with the defaults; getTab reads it back', async
   const rec = await CJTabs.updateTab(3, (tab) => { tab.unknown = true; return tab; });
   assert.equal(rec.unknown, true);
   assert.deepEqual(await CJTabs.getTab(3), {
-    incognito: false, topDocumentId: null, topUrl: null, topSite: null, frameSites: [], unknown: true,
+    incognito: false, topDocumentId: null, topUrl: null, topSite: null, topCommittedAt: null, frameSites: [], unknown: true,
     needsReload: false, mark: null, inflight: null, seenTopDocs: [], docs: {},
   });
   assert.deepEqual(Object.keys(chrome._.storage.session.tabs), ['3'], 'session.tabs is keyed by String(tabId)');
@@ -76,7 +76,7 @@ test('recordInit from a top frame sets the top fields and creates the doc', asyn
   const { clock, CJTabs } = setup();
   await CJTabs.recordInit({ ...TOP, tab: { id: 7, incognito: true } }, { enabled: true, top: true, url: TOP.url });
   assert.deepEqual(await CJTabs.getTab(7), {
-    incognito: true, topDocumentId: 'DOC-TOP', topUrl: TOP.url, topSite: 'shop.test',
+    incognito: true, topDocumentId: 'DOC-TOP', topUrl: TOP.url, topSite: 'shop.test', topCommittedAt: clock.now(),
     frameSites: [], unknown: false, needsReload: false, mark: null, inflight: null, seenTopDocs: [],
     docs: {
       'DOC-TOP': {

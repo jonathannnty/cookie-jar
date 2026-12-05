@@ -87,13 +87,43 @@ for (const reason of ['auto-page-covered', 'auto-page-locked']) {
   });
 }
 
-test('an expired auto record is ignored; a record without until applies', () => {
-  const rec = (until) => ({ 'hackerrank.com': { reason: 'auto-page-locked', since: 1, until } });
-  assert.equal(P.decide({ ...base, autoPauses: rec(now) }).mode, 'active');
-  assert.equal(P.decide({ ...base, autoPauses: rec(now - 1) }).mode, 'active');
-  for (const until of [null, undefined]) {
-    const d = P.decide({ ...base, autoPauses: rec(until) });
-    assert.equal(d.mode, 'banners-off'); assert.equal(d.reasons[0].until, null);
+// An automatic pause holds in a tab until the tab's next top-level commit after its until
+// (spec 5.8 "Expiry", story F6): until is compared with the time the tab's page was
+// committed (tab.topCommittedAt), or with now when that is not known.
+const autoRec = (until) => ({ 'hackerrank.com': { reason: 'auto-page-locked', since: 1, until } });
+
+test("an auto record whose until passed after the tab's top commit still applies", () => {
+  const tab = { unknown: false, needsReload: false, topCommittedAt: now - 1000 };
+  for (const until of [now - 999, now - 1, now]) {
+    const d = P.decide({ ...base, tab, autoPauses: autoRec(until) });
+    assert.deepEqual([d.mode, ...names(d)], ['banners-off', 'auto-page-locked'], `until ${until}`);
+    assert.equal(d.reasons[0].until, until);
+  }
+});
+
+test("an auto record whose until passed before the tab's top commit does not apply", () => {
+  const tab = { unknown: false, needsReload: false, topCommittedAt: now - 1000 };
+  for (const until of [now - 1000, now - 1001, 1]) {
+    assert.equal(P.decide({ ...base, tab, autoPauses: autoRec(until) }).mode, 'active', `until ${until}`);
+  }
+});
+
+test('with no commit time, until is compared with now', () => {
+  for (const tab of [null, { unknown: false, needsReload: false }, { unknown: false, needsReload: false, topCommittedAt: null }]) {
+    const label = JSON.stringify(tab);
+    assert.equal(P.decide({ ...base, tab, autoPauses: autoRec(now) }).mode, 'active', label);
+    assert.equal(P.decide({ ...base, tab, autoPauses: autoRec(now - 1) }).mode, 'active', label);
+    assert.equal(P.decide({ ...base, tab, autoPauses: autoRec(now + 1) }).mode, 'banners-off', label);
+  }
+});
+
+test('a record without until applies', () => {
+  const tab = { unknown: false, needsReload: false, topCommittedAt: now - 1000 };
+  for (const input of [{}, { tab }]) {
+    for (const until of [null, undefined]) {
+      const d = P.decide({ ...base, ...input, autoPauses: autoRec(until) });
+      assert.equal(d.mode, 'banners-off'); assert.equal(d.reasons[0].until, null);
+    }
   }
 });
 

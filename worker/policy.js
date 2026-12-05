@@ -95,7 +95,11 @@ const CJPolicy = (() => {
       pausedSites: [...paused],
       autoPauses,
       tab: record && flagsApply(record, hint)
-        ? { unknown: Boolean(record.unknown) && !vouches(record, hint), needsReload: Boolean(record.needsReload) }
+        ? {
+          unknown: Boolean(record.unknown) && !vouches(record, hint),
+          needsReload: Boolean(record.needsReload),
+          topCommittedAt: typeof record.topCommittedAt === 'number' ? record.topCommittedAt : null,
+        }
         : null,
       access: 'ok',
     };

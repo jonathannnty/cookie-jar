@@ -59,8 +59,12 @@ const CookieJarPolicy = (() => {
     const topSite = siteOrNull(topUrl);
     const frameSite = siteOrNull(url);
     const paused = input.pausedSites || [];
+    // An automatic pause holds in a tab until the tab's next top-level commit after its
+    // until (spec 5.8 "Expiry"): until is compared with the time the tab's page was
+    // committed, tab.topCommittedAt, or with now when that is not known.
     const auto = topSite && input.autoPauses ? input.autoPauses[topSite] : null;
-    const autoLive = auto && (typeof auto.until !== 'number' || auto.until > now) ? auto : null;
+    const committedAt = tab && typeof tab.topCommittedAt === 'number' ? tab.topCommittedAt : now;
+    const autoLive = auto && (typeof auto.until !== 'number' || auto.until > committedAt) ? auto : null;
     const autoReason = autoLive && (autoLive.reason === 'auto-page-covered' || autoLive.reason === 'auto-page-locked')
       ? autoLive.reason : null;
 
