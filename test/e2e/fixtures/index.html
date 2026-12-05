@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Privacy notice</title>
+<!-- A Sourcepoint-style consent notice, framed by cmp-iframe.html as
+     index.html?message_id=1, the URL by which the engine's code rule
+     sourcepoint-frame.ts recognises its frame. That rule's detectPopup waits for a
+     .sp_choice_type_11 or .sp_choice_type_13 (with no paywall .sp_choice_type_9);
+     its optOut clicks the visible .sp_choice_type_13. A choice sets window.__choice
+     and posts 'sp-accept' or 'sp-reject' to the parent page. -->
+<style>
+  body { margin: 0; padding: 16px 24px; font: 15px/1.5 sans-serif; background: #fff; }
+  button { margin-right: 8px; padding: 6px 16px; }
+</style>
+</head>
+<body>
+<div class="message">
+  <p>We and our partners use cookies to personalise content and measure our audience.</p>
+  <button type="button" class="message-component message-button sp_choice_type_11">Accept</button>
+  <button type="button" class="message-component message-button sp_choice_type_13">Reject</button>
+</div>
+<script>
+  for (const [selector, choice] of [['.sp_choice_type_11', 'accept'], ['.sp_choice_type_13', 'reject']]) {
+    document.querySelector(selector).addEventListener('click', () => {
+      window.__choice = choice;
+      parent.postMessage(`sp-${choice}`, '*');
+    });
+  }
+</script>
+</body>
+</html>

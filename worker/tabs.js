@@ -5,6 +5,8 @@
 // Inside a record, each document the engine runs in is keyed by its documentId.
 const CJTabs = (() => {
   const KEY = 'tabs';
+  // How many of the tab's latest top-level documents seenTopDocs keeps.
+  const SEEN_TOP_DOCS = 20;
 
   // A URL's site (registrable domain); null when the URL has none.
   const siteOf = (url) => CookieJarSite.siteOf(url);
@@ -104,5 +106,47 @@ const CJTabs = (() => {
     }
   }
 
-  return { getTab, updateTab, isTopFrame, recordInit, recordEngine };
+  // webNavigation.onCommitted. A new top-level page (outermost frame, not a
+  // prerender: Task 8 handles activation) becomes the tab's top document: docs of
+  // other documents go, and so do the old page's flags. The change is queued on
+  // the writer at once, behind a task that reads incognito from the tab (kept
+  // when the tab cannot be read), so a policy read for the page's frames, which
+  // also goes through the writer, sees it. Never throws; resolves to null on failure.
+  async function onTopCommit(details) {
+    if (details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return null;
+    let incognito; // undefined: keep the record's
+    CJState.writer.run(() => chrome.tabs.get(details.tabId).then((tab) => { incognito = Boolean(tab.incognito); }, () => {}));
+    try {
+      return await updateTab(details.tabId, (tab) => {
+        const id = details.documentId;
+        tab.topDocumentId = id;
+        tab.topUrl = details.url;
+        tab.topSite = siteOf(details.url);
+        if (incognito !== undefined) tab.incognito = incognito;
+        tab.docs = tab.docs[id] ? { [id]: tab.docs[id] } : {};
+        tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== id), id].slice(-SEEN_TOP_DOCS);
+        tab.unknown = false;
+        tab.needsReload = false;
+        tab.mark = null;
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a top-level commit', e);
+      return null;
+    }
+  }
+
+  // tabs.onRemoved: the closed tab's record goes. Never throws.
+  async function onTabRemoved(tabId) {
+    try {
+      await CJState.update('session', KEY, (tabs) => {
+        if (tabs) delete tabs[String(tabId)];
+        return tabs;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not drop a closed tab\'s record', e);
+    }
+  }
+
+  return { getTab, updateTab, isTopFrame, recordInit, recordEngine, onTopCommit, onTabRemoved };
 })();

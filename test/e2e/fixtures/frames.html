@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Checkout</title>
+<!-- A checkout page whose frames the engine must leave alone:
+     - #preview: a cross-site preview of a shop page (preview.test/truyo.html), which
+       shows a Truyo-shaped banner;
+     - #acs: a 3-D Secure challenge stand-in (pay.test/truyo.html?acs=challenge) that
+       shows the same banner;
+     - #editor-blank: an about:blank frame in design mode, as rich-text editors use;
+     - #editor-srcdoc: a srcdoc frame whose body is contenteditable.
+     The editors' text is about cookie banners and carries cookie-ish classes.
+     window.__editors() returns each editor's body HTML and style count, and
+     window.__editorsWritten the HTML the page wrote into them. The page itself has
+     no banner. Like a live page, it changes the DOM every 100 ms. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  iframe { display: block; width: 480px; height: 240px; margin: 12px 0; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Checkout</h1>
+  <p>Last update: <span id="tick">0</span></p>
+  <iframe id="preview" title="Shop preview"></iframe>
+  <iframe id="acs" title="Card verification"></iframe>
+  <iframe id="editor-blank" title="Message editor"></iframe>
+  <iframe id="editor-srcdoc" title="Notes editor"></iframe>
+</main>
+<script>
+  document.getElementById('preview').src = `http://preview.test:${location.port}/truyo.html`;
+  document.getElementById('acs').src = `http://pay.test:${location.port}/truyo.html?acs=challenge`;
+
+  window.__editorsWritten = {
+    blank: '<p class="cookie-notice">Draft: new wording for our cookie consent banner.</p>',
+    srcdoc: '<div class="cookie-banner">Notes: the cookie banner covers the footer.</div>',
+  };
+  const blank = document.getElementById('editor-blank');
+  blank.contentDocument.designMode = 'on';
+  blank.contentDocument.body.innerHTML = window.__editorsWritten.blank;
+  const srcdoc = document.getElementById('editor-srcdoc');
+  srcdoc.srcdoc = `<!DOCTYPE html><body contenteditable="true">${window.__editorsWritten.srcdoc}</body>`;
+
+  window.__editors = () => Object.fromEntries([['blank', blank], ['srcdoc', srcdoc]].map(([name, frame]) => {
+    const doc = frame.contentDocument;
+    return [name, { html: doc.body.innerHTML, styles: doc.querySelectorAll('style').length }];
+  }));
+
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

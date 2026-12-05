@@ -1,0 +1,239 @@
+// The worker's wiring, driven through background.js's listeners against the chrome
+// stub: engine start and frame gating, documentId replies, tab records and routing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadBackground } from './helpers/load.js';
+import { createChrome } from './helpers/chrome-stub.js';
+import { createClock } from './helpers/clock.js';
+
+const TOP_URL = 'https://www.shop.example/cart';
+const TAB = { id: 1, incognito: false };
+const frame = (frameId, documentId, url) => ({ tab: TAB, frameId, documentId, url });
+const TOP = frame(0, 'DOC-TOP', TOP_URL);
+const WIDGET = frame(3, 'DOC-WIDGET', 'https://widget.example/w');
+const BLANK = frame(4, 'DOC-BLANK', 'about:blank');
+const SRCDOC = frame(5, 'DOC-SRCDOC', 'about:srcdoc');
+const SP = frame(6, 'DOC-SP', 'https://cdn.example/index.html?message_id=1');
+const CLYM = frame(7, 'DOC-CLYM', 'https://cf.clym-widget.net/latest/consent');
+const FRAMES = [TOP, WIDGET, BLANK, SRCDOC, SP, CLYM];
+
+// Values from the vm are copied into this realm before deepEqual.
+const plain = (value) => structuredClone(value);
+// Lets every queued promise chain finish: nothing here waits on a real timer.
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+const reasonsOf = (decision) => plain(decision).reasons.map((r) => r.reason);
+
+const commit = (over = {}) => ({
+  tabId: 1, frameId: 0, parentFrameId: -1, documentId: 'DOC-NEXT', url: 'https://www.news.example/story',
+  documentLifecycle: 'active', frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [], ...over,
+});
+
+function setup({ sync = {} } = {}) {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  Object.assign(chrome._.storage.sync, structuredClone(sync));
+  chrome._.addTab({ id: 1, windowId: 1, active: true, incognito: false, url: TOP_URL });
+  chrome._.setFrames(1, FRAMES.map((f) => ({
+    frameId: f.frameId, parentFrameId: f.frameId === 0 ? -1 : 0, documentId: f.documentId, url: f.url,
+  })));
+  const sent = [];
+  chrome._.onTabMessage((tabId, msg, options) => { sent.push(plain({ tabId, msg, options })); });
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  return {
+    chrome,
+    bg,
+    CJTabs: bg.get('CJTabs'),
+    // An engine message through background.js's listener; resolves with the tab messages it caused.
+    async engine(msg, sender) {
+      const before = sent.length;
+      await chrome._.emit('runtime.onMessage', msg, sender);
+      await flush();
+      return sent.slice(before);
+    },
+    doc: async (documentId, tabId = 1) => (await bg.get('CJTabs').getTab(tabId)).docs[documentId],
+    scriptRuns: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript'),
+  };
+}
+
+test('init: top frame gets enabled detect-only config, replied by documentId', async () => {
+  const h = setup();
+  const replies = await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  assert.equal(replies.length, 1);
+  const [{ tabId, msg, options }] = replies;
+  assert.equal(tabId, 1);
+  assert.deepEqual(options, { documentId: 'DOC-TOP' });
+  assert.equal(msg.type, 'initResp');
+  assert.equal(msg.config.enabled, true);
+  assert.equal(msg.config.autoAction, null);
+  assert.deepEqual(msg.config, plain(h.bg.get('CookieJarEngineConfig.build(true)')));
+  assert.deepEqual(msg.rules.autoconsent, []);
+  assert.ok(msg.rules.compact.r.length > 0, 'the top frame gets the generic rules');
+  const doc = await h.doc('DOC-TOP');
+  assert.equal(doc.engine.state, 'detecting');
+  assert.equal(doc.top, true);
+});
+
+test('init: unrelated sub-frame and about:blank-like frames get enabled:false', async () => {
+  const h = setup();
+  for (const sender of [WIDGET, BLANK, SRCDOC]) {
+    const [reply] = await h.engine({ type: 'init', url: sender.url }, sender);
+    assert.equal(reply.msg.config.enabled, false, sender.url);
+    assert.deepEqual(reply.options, { documentId: sender.documentId }, sender.url);
+    assert.equal((await h.doc(sender.documentId)).engine.state, 'disabled', sender.url);
+  }
+});
+
+test('init: Sourcepoint frame URL gets enabled:true', async () => {
+  const h = setup();
+  const [reply] = await h.engine({ type: 'init', url: SP.url }, SP);
+  assert.equal(reply.msg.config.enabled, true);
+  assert.equal(reply.msg.rules.compact.r.length, 0, 'no compact frame rule matched: the Sourcepoint check enabled it');
+  assert.equal((await h.doc('DOC-SP')).engine.state, 'detecting');
+});
+
+test('init: a sub-frame matching a compact frame rule gets enabled:true with that rule', async () => {
+  const h = setup();
+  const [reply] = await h.engine({ type: 'init', url: CLYM.url }, CLYM);
+  assert.equal(reply.msg.config.enabled, true);
+  assert.deepEqual(reply.msg.rules.compact.r.map((rule) => rule[1]), ['clym-tcf-frame']);
+});
+
+test('init: auto-reject off gives enabled:false', async () => {
+  const h = setup({ sync: { preferences: { autoConsent: { enabled: false } } } });
+  const [reply] = await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  assert.equal(reply.msg.config.enabled, false);
+  assert.equal(reply.msg.config.autoAction, null);
+  assert.equal((await h.doc('DOC-TOP')).engine.state, 'disabled');
+});
+
+test('eval from a stood-down frame answers false and runs nothing', async () => {
+  const h = setup();
+  const [init] = await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  assert.equal(init.msg.config.enabled, true, 'active at init');
+  await h.chrome.storage.sync.set({ pausedDomains: ['www.shop.example'] }); // a 1.1.2 pause, by hostname
+  const replies = await h.engine({ type: 'eval', id: 'E1', code: '', snippetId: 'EVAL_0' }, TOP);
+  assert.deepEqual(replies, [{ tabId: 1, msg: { id: 'E1', type: 'evalResp', result: false }, options: { documentId: 'DOC-TOP' } }]);
+  assert.equal(h.scriptRuns().length, 0);
+});
+
+test('eval from an active frame runs the snippet in that document only', async () => {
+  const h = setup();
+  h.chrome._.onExecuteScript((injection) => injection.target.documentIds.map((documentId) => ({ documentId, frameId: 0, result: true })));
+  const replies = await h.engine({ type: 'eval', id: 'E2', code: '', snippetId: 'EVAL_0' }, TOP);
+  const runs = h.scriptRuns();
+  assert.equal(runs.length, 1);
+  const [injection] = runs[0].args;
+  assert.deepEqual(plain(injection.target), { tabId: 1, documentIds: ['DOC-TOP'] });
+  assert.equal(injection.world, 'MAIN');
+  assert.equal(injection.func, h.bg.get('autoconsentEvalSnippets.EVAL_0'));
+  assert.deepEqual(replies, [{ tabId: 1, msg: { id: 'E2', type: 'evalResp', result: true }, options: { documentId: 'DOC-TOP' } }]);
+});
+
+test('cmpDetected records cmp-detected with its cmp', async () => {
+  const h = setup();
+  await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  assert.deepEqual(await h.engine({ type: 'cmpDetected', cmp: 'truyo', url: TOP_URL }, TOP), []);
+  const { engine } = await h.doc('DOC-TOP');
+  assert.deepEqual([engine.state, engine.cmp], ['cmp-detected', 'truyo']);
+});
+
+test('a top-level commit makes its document the top one, drops other docs and clears the flags', async () => {
+  const h = setup();
+  h.chrome._.addTab({ id: 1, windowId: 1, active: true, incognito: true, url: 'https://www.news.example/story' });
+  await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  await h.engine({ type: 'init', url: WIDGET.url }, WIDGET);
+  const earlier = Array.from({ length: 20 }, (_, i) => `SEEN-${i}`);
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { unknown: true, needsReload: true, mark: '!', seenTopDocs: earlier }));
+
+  await h.chrome._.emit('webNavigation.onCommitted', commit());
+  const tab = await h.CJTabs.getTab(1);
+  assert.deepEqual(
+    [tab.topDocumentId, tab.topUrl, tab.topSite, tab.incognito],
+    ['DOC-NEXT', 'https://www.news.example/story', 'news.example', true],
+  );
+  assert.deepEqual(tab.docs, {});
+  assert.deepEqual(tab.seenTopDocs, [...earlier.slice(1), 'DOC-NEXT']);
+  assert.deepEqual([tab.unknown, tab.needsReload, tab.mark], [false, false, null]);
+});
+
+test('a top-level commit keeps its own doc; sub-frame and prerender commits change nothing', async () => {
+  const h = setup();
+  const next = frame(0, 'DOC-NEXT', 'https://www.news.example/story');
+  h.chrome._.setFrames(1, [{ frameId: 0, parentFrameId: -1, documentId: 'DOC-NEXT', url: next.url }]);
+  await h.engine({ type: 'init', url: next.url }, next);
+  await h.chrome._.emit('webNavigation.onCommitted', commit());
+  await h.chrome._.emit('webNavigation.onCommitted', commit()); // the same document again
+  const tab = await h.CJTabs.getTab(1);
+  assert.deepEqual(Object.keys(tab.docs), ['DOC-NEXT']);
+  assert.equal(tab.docs['DOC-NEXT'].engine.state, 'detecting');
+  assert.deepEqual(tab.seenTopDocs, ['DOC-NEXT']);
+
+  await h.chrome._.emit('webNavigation.onCommitted', commit({ frameId: 2, parentFrameId: 0, documentId: 'DOC-SUB', url: WIDGET.url }));
+  await h.chrome._.emit('webNavigation.onCommitted', commit({ frameId: 9, documentId: 'DOC-PRE', url: 'https://other.example/', documentLifecycle: 'prerender' }));
+  assert.deepEqual(await h.CJTabs.getTab(1), tab);
+});
+
+test('a top-level commit keeps the previous incognito value when the tab cannot be read', async () => {
+  const h = setup();
+  await h.CJTabs.updateTab(9, (tab) => Object.assign(tab, { incognito: true })); // no tab 9 in the stub
+  await h.chrome._.emit('webNavigation.onCommitted', commit({ tabId: 9 }));
+  const tab = await h.CJTabs.getTab(9);
+  assert.deepEqual([tab.topDocumentId, tab.incognito], ['DOC-NEXT', true]);
+});
+
+test('closing a tab deletes its record and nothing else', async () => {
+  const h = setup();
+  await h.CJTabs.updateTab(1, (tab) => tab);
+  await h.CJTabs.updateTab(2, (tab) => tab);
+  await h.chrome._.emit('tabs.onRemoved', 1, { windowId: 1, isWindowClosing: false });
+  assert.deepEqual(Object.keys(h.chrome._.storage.session.tabs), ['2']);
+  await h.chrome._.emit('tabs.onRemoved', 5, { windowId: 1, isWindowClosing: false });
+  assert.deepEqual(Object.keys(h.chrome._.storage.session.tabs), ['2']);
+});
+
+test('popup messages are answered through CJMessages; other messages get no reply', async () => {
+  const h = setup();
+  const ask = async (msg) => plain(await h.chrome._.emit('runtime.onMessage', msg, {}));
+  assert.deepEqual(await ask({ type: 'GET_PAUSED_DOMAINS' }), { domains: [] });
+  assert.deepEqual(await ask({ type: 'PAUSE_DOMAIN', domain: 'www.shop.example' }), { ok: true });
+  assert.deepEqual(await ask({ type: 'GET_PAUSED_DOMAINS' }), { domains: ['www.shop.example'] });
+  assert.deepEqual(await ask({ type: 'RESUME_DOMAIN', domain: 'www.shop.example' }), { ok: true });
+  assert.deepEqual(h.chrome._.storage.sync.pausedDomains, []);
+  assert.deepEqual(await ask({ type: 'GET_TAB_BLOCKED_COUNT', tabId: 1 }), { count: 0 });
+
+  const [listener] = h.chrome._.listeners('runtime.onMessage');
+  for (const msg of [{ type: 'CONTENT_READY', legacyTraces: false }, { type: 'NOT_A_TYPE' }, null, { type: 'report', state: { lifecycle: 'started' } }]) {
+    let answered = false;
+    assert.equal(listener(msg, TOP, () => { answered = true; }), false, JSON.stringify(msg));
+    await flush();
+    assert.equal(answered, false, JSON.stringify(msg));
+  }
+});
+
+test('policy input: topUrl from the record, else the tab, else the frame; flags from the record', async () => {
+  const h = setup();
+  const P = h.bg.get('CJPolicy');
+  h.chrome._.addTab({ id: 2, windowId: 1, active: false, incognito: false, url: 'http://localhost:3000/' });
+  assert.deepEqual(reasonsOf(await P.forFrame(2, WIDGET.url)), ['local-site'], 'no record: the tab gives topUrl');
+  assert.deepEqual(reasonsOf(await P.forFrame(3, 'http://localhost:8080/x')), ['local-site'], 'no tab: the frame is its own top');
+  assert.deepEqual(reasonsOf(await P.forFrame(3, WIDGET.url)), []);
+
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { topUrl: 'http://localhost/', unknown: true }));
+  assert.deepEqual(reasonsOf(await P.forFrame(1, WIDGET.url)), ['tab-unknown', 'local-site'], 'the record wins over the tab');
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { topUrl: TOP_URL, unknown: false, needsReload: true }));
+  assert.deepEqual(reasonsOf(await P.forTab(1)), ['needs-reload']);
+
+  await h.chrome.storage.sync.set({ pausedDomains: ['www.shop.example', 'not a host', ''] });
+  assert.deepEqual(reasonsOf(await P.forTab(1)), ['needs-reload', 'paused-by-you'], '1.1.2 hostnames count as sites');
+});
+
+test('policy reads the tab record after changes already queued on the writer', async () => {
+  const h = setup();
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { topDocumentId: 'DOC-BLANK', topUrl: 'about:blank' }));
+  const committed = h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { topDocumentId: 'DOC-TOP', topUrl: TOP_URL }));
+  const [frameDecision, tabDecision] = await Promise.all([h.bg.get('CJPolicy').forFrame(1, TOP_URL), h.bg.get('CJPolicy').forTab(1)]);
+  await committed;
+  assert.equal(frameDecision.mode, 'active'); // a read ahead of the queued change gives 'not-web'
+  assert.equal(tabDecision.mode, 'active');
+});

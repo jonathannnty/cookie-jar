@@ -8,113 +8,17 @@ importScripts('./worker/state.js');
 importScripts('./vendor/tldts/tldts.bundle.js');
 importScripts('./utils/site.js');
 importScripts('./utils/signin-list.js');
+importScripts('./utils/policy.js');
+importScripts('./utils/engine-config.js');
 importScripts('./worker/tabs.js');
+importScripts('./worker/policy.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
+importScripts('./worker/engine.js');
+importScripts('./worker/messages.js');
 
 // Nothing to load at startup yet; startup work will chain onto this promise.
+// Every listener below is registered at top level and waits for it first.
 CJState.ready = Promise.resolve();
-
-// ── Autoconsent engine ───────────────────────────────────────────────────────
-// Vendored DuckDuckGo autoconsent (MPL-2.0). The isolated-world content bundle
-// detects the CMP and clicks "reject all"; this worker supplies rules/config and
-// runs the engine's fixed MAIN-world snippet functions (no eval / remote code).
-const AUTOCONSENT_MESSAGE_TYPES = new Set([
-  'init', 'eval', 'popupFound', 'optOutResult', 'optInResult',
-  'autoconsentDone', 'selfTestResult', 'autoconsentError', 'report', 'visualDelay',
-]);
-
-let _compactRules = null;
-
-async function loadAutoconsentRules() {
-  if (_compactRules) return;
-  _compactRules = await fetch(
-    chrome.runtime.getURL('vendor/autoconsent/rules/compact-rules.json'),
-  ).then(r => r.json());
-}
-
-function autoconsentConfig(prefs, enabled) {
-  return {
-    enabled,
-    autoAction: 'optOut', // reject-only: this extension never auto-accepts consent
-    disabledCmps: [],
-    enablePrehide: true,
-    enableCosmeticRules: true,
-    detectRetries: 20,
-    isMainWorld: false,
-    prehideTimeout: 2000,
-    visualTest: false,
-    logs: {
-      lifecycle: false, rulesteps: false, detectionsteps: false, evals: false,
-      errors: false, messages: false, waits: false,
-    },
-  };
-}
-
-async function isAutoconsentEnabledFor(hostname) {
-  if (CookieJarSigninList.isProviderHost(hostname)) return false;
-  const [prefs, paused] = await Promise.all([getPrefs(), getPausedDomains()]);
-  if (!prefs.autoConsent.enabled) return false;
-  if (paused.has(hostname)) return false;
-  return true;
-}
-
-function evalAutoconsentSnippet(tabId, frameId, snippetId) {
-  return chrome.scripting.executeScript({
-    target: { tabId, frameIds: [frameId] },
-    world: 'MAIN',
-    func: self.autoconsentEvalSnippets[snippetId],
-  });
-}
-
-async function handleAutoconsentMessage(msg, sender) {
-  if (!sender.tab) return;
-  const tabId = sender.tab.id;
-  const frameId = sender.frameId;
-  switch (msg.type) {
-    case 'init': {
-      const senderUrl = sender.url || `${sender.origin}/`;
-      let hostname;
-      try { hostname = new URL(senderUrl).hostname; } catch { return; }
-      await loadAutoconsentRules();
-      const prefs = await getPrefs();
-      const enabled = await isAutoconsentEnabledFor(hostname);
-      const top = await CJTabs.isTopFrame(sender);
-      const compact = self.autoconsentFilterCompactRules(_compactRules, {
-        url: senderUrl,
-        mainFrame: frameId === 0,
-      });
-      // Not awaited, but queued before the reply, so the writer records it ahead
-      // of every later engine message from this document.
-      CJTabs.recordInit(sender, { enabled, top, url: senderUrl });
-      chrome.tabs.sendMessage(tabId, {
-        type: 'initResp',
-        rules: { autoconsent: [], compact },
-        config: autoconsentConfig(prefs, enabled),
-      }, { frameId });
-      return;
-    }
-    case 'eval': {
-      const [res] = await evalAutoconsentSnippet(tabId, frameId, msg.snippetId);
-      chrome.tabs.sendMessage(tabId, { id: msg.id, type: 'evalResp', result: res.result }, { frameId });
-      return;
-    }
-    case 'popupFound':
-      CJTabs.recordEngine(sender, 'popup-found', { cmp: msg.cmp });
-      return;
-    case 'autoconsentDone':
-      CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
-      return;
-    case 'report': {
-      const state = msg.state ? CookieJarEngineState.fromLifecycle(msg.state.lifecycle) : null;
-      if (state) CJTabs.recordEngine(sender, state);
-      return;
-    }
-    // optOutResult / optInResult / selfTestResult / autoconsentError / visualDelay —
-    // acknowledged; no action needed.
-    default:
-      return;
-  }
-}
 
 // ── Per-tab blocked-cookie counts (in-memory, cleared on navigation) ──────
 const tabBlockedCounts = new Map();
@@ -139,21 +43,8 @@ function clearBadge(tabId) {
   try { updateBadge(tabId, 0); } catch (_) {}
 }
 
-// ── Storage helpers (prefs + customRules use sync; logs stay local) ────────
-async function getPrefs() {
-  try {
-    const sync = await chrome.storage.sync.get('preferences');
-    if (sync.preferences) return CookiePrefs.mergePrefs(sync.preferences);
-    const local = await chrome.storage.local.get('preferences');
-    if (local.preferences) {
-      await chrome.storage.sync.set({ preferences: local.preferences });
-    }
-    return CookiePrefs.mergePrefs(local.preferences);
-  } catch {
-    return CookiePrefs.mergePrefs(null);
-  }
-}
-
+// ── Storage helpers (customRules use sync; logs stay local) ────────────────
+// Prefs and paused domains are read through CJPolicy (worker/policy.js).
 async function getCustomRules() {
   try {
     const sync = await chrome.storage.sync.get('customRules');
@@ -166,19 +57,6 @@ async function getCustomRules() {
   } catch {
     return { domains: [], maxAgeDays: null, blockedPatterns: [] };
   }
-}
-
-async function getPausedDomains() {
-  try {
-    const data = await chrome.storage.sync.get('pausedDomains');
-    return new Set(data.pausedDomains || []);
-  } catch {
-    return new Set();
-  }
-}
-
-async function setPausedDomains(set) {
-  await chrome.storage.sync.set({ pausedDomains: [...set] });
 }
 
 // ── Cookie helpers ─────────────────────────────────────────────────────────
@@ -241,7 +119,7 @@ async function applyPreferences(url, tabId) {
     const urlObj = new URL(url);
     if (CookieJarSigninList.isProviderHost(urlObj.hostname)) return;
 
-    const [prefs, rules, paused] = await Promise.all([getPrefs(), getCustomRules(), getPausedDomains()]);
+    const [prefs, rules, paused] = await Promise.all([CJPolicy.getPrefs(), getCustomRules(), CJPolicy.getPausedDomains()]);
     if (!prefs.autoApply) return;
 
     if (paused.has(urlObj.hostname)) return;
@@ -281,6 +159,7 @@ async function applyPreferences(url, tabId) {
 
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(async (details) => {
+  await CJState.ready;
   if (details.reason === 'install') {
     await chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS });
     chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html') });
@@ -288,7 +167,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 });
 
 // ── Tab events ─────────────────────────────────────────────────────────────
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  await CJState.ready;
   if (changeInfo.status === 'loading') {
     clearBadge(tabId);
   }
@@ -301,17 +181,26 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  await CJState.ready;
   tabBlockedCounts.delete(tabId);
+  await CJTabs.onTabRemoved(tabId);
+});
+
+// A new top-level page: the tab record follows it (CJTabs.onTopCommit).
+chrome.webNavigation.onCommitted.addListener(async (details) => {
+  await CJState.ready;
+  await CJTabs.onTopCommit(details);
 });
 
 // ── Real-time cookie interception ──────────────────────────────────────────
 chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
+  await CJState.ready;
   if (removed) return;
   if (cause === 'expired' || cause === 'expired_overwrite' || cause === 'evicted') return;
 
   try {
-    const [prefs, rules, paused] = await Promise.all([getPrefs(), getCustomRules(), getPausedDomains()]);
+    const [prefs, rules, paused] = await Promise.all([CJPolicy.getPrefs(), getCustomRules(), CJPolicy.getPausedDomains()]);
     if (!prefs.autoApply) return;
 
     const domain = cookie.domain.replace(/^\./, '');
@@ -346,62 +235,21 @@ chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
   }
 });
 
-// ── Message handlers ───────────────────────────────────────────────────────
-chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (msg && AUTOCONSENT_MESSAGE_TYPES.has(msg.type)) {
-    handleAutoconsentMessage(msg, sender).catch(() => {});
+// ── Messages ───────────────────────────────────────────────────────────────
+// The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
+// they get no response here. All others go to CJMessages; the channel stays open
+// (return true) only for the types it answers.
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const type = msg && msg.type;
+  if (CJEngine.TYPES.has(type)) {
+    CJState.ready
+      .then(() => CJEngine.handle(msg, sender))
+      .catch((e) => console.warn('Cookie Jar: engine message failed', type, e));
     return false;
   }
-  switch (msg.type) {
-    case 'GET_COOKIES':
-      getClassifiedCookies(msg.url).then(cookies => reply({ cookies }));
-      return true;
-
-    case 'DELETE_COOKIE':
-      removeCookie(msg.cookie).then(ok => reply({ ok }));
-      return true;
-
-    case 'DELETE_CATEGORY':
-      getClassifiedCookies(msg.url).then(async cookies => {
-        const targets = cookies.filter(c => c.classification.category === msg.category);
-        let removed = 0;
-        for (const c of targets) {
-          if (await removeCookie(c)) removed++;
-        }
-        reply({ count: targets.length, removed });
-      });
-      return true;
-
-    case 'GET_TAB':
-      chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => reply({ tab: tab || null }));
-      return true;
-
-    case 'APPLY_PREFS':
-      applyPreferences(msg.url, msg.tabId).then(() => reply({ ok: true }));
-      return true;
-
-    case 'GET_TAB_BLOCKED_COUNT':
-      reply({ count: tabBlockedCounts.get(msg.tabId) || 0 });
-      return false;
-
-    case 'PAUSE_DOMAIN':
-      getPausedDomains().then(async set => {
-        set.add(msg.domain);
-        await setPausedDomains(set);
-        reply({ ok: true });
-      });
-      return true;
-
-    case 'RESUME_DOMAIN':
-      getPausedDomains().then(async set => {
-        set.delete(msg.domain);
-        await setPausedDomains(set);
-        reply({ ok: true });
-      });
-      return true;
-
-    case 'GET_PAUSED_DOMAINS':
-      getPausedDomains().then(set => reply({ domains: [...set] }));
-      return true;
-  }
+  if (!CJMessages.TYPES.has(type)) return false;
+  CJState.ready
+    .then(() => CJMessages.handle(msg, sender))
+    .then(sendResponse, (e) => console.warn('Cookie Jar: could not answer', type, e));
+  return true;
 });

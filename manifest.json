@@ -115,7 +115,7 @@
       "js": ["vendor/autoconsent/content.bundle.js"],
       "run_at": "document_start",
       "all_frames": true,
-      "match_about_blank": true
+      "match_about_blank": false
     }
   ],
   "web_accessible_resources": [

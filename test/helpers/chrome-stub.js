@@ -47,6 +47,8 @@ function createHandlers(ctl, fire) {
     'tabs.query': (filter = {}) => [...ctl.tabs.values()].filter((t) => matchesFilter(t, filter)).map(clone),
     'tabs.sendMessage': (tabId, msg, options) => (ctl.tabMessageHandler ? ctl.tabMessageHandler(tabId, msg, options) : undefined),
 
+    'scripting.executeScript': (injection) => (ctl.scriptHandler ? ctl.scriptHandler(injection) : undefined),
+
     'webNavigation.getAllFrames': ({ tabId }) => (ctl.frames.has(tabId) ? clone(ctl.frames.get(tabId)) : null),
     'webNavigation.getFrame': ({ tabId, frameId, documentId }) => {
       const found = (ctl.frames.get(tabId) || []).find((f) =>
@@ -133,6 +135,7 @@ export function createChrome({ clock } = {}) {
     frames: new Map(),
     cookies: [],
     tabMessageHandler: null,
+    scriptHandler: null,
     storage: { session: {}, local: {}, sync: {} },
     syncItemQuota: 8192,
   };
@@ -190,6 +193,8 @@ export function createChrome({ clock } = {}) {
     setFrames: (tabId, frames) => { ctl.frames.set(tabId, clone(frames)); },
     setCookies: (cookies) => { ctl.cookies = clone(cookies); },
     onTabMessage: (fn) => { ctl.tabMessageHandler = fn; },
+    // fn(injection) gives executeScript's results (an array of {documentId, frameId, result}).
+    onExecuteScript: (fn) => { ctl.scriptHandler = fn; },
   });
 
   return new Proxy({}, {

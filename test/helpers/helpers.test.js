@@ -100,6 +100,19 @@ test('tabs: get, query, sendMessage through onTabMessage', async () => {
   await assert.rejects(chrome.tabs.sendMessage(1, {}), /boom/);
 });
 
+test('scripting.executeScript answers through onExecuteScript', async () => {
+  const chrome = createChrome({ clock: createClock() });
+  assert.equal(await chrome.scripting.executeScript({ target: { tabId: 1 }, func: () => 1 }), undefined);
+  chrome._.onExecuteScript((injection) => injection.target.documentIds.map((documentId) => ({ documentId, frameId: 0, result: 42 })));
+  assert.deepEqual(
+    await chrome.scripting.executeScript({ target: { tabId: 1, documentIds: ['D0'] }, func: () => 1 }),
+    [{ documentId: 'D0', frameId: 0, result: 42 }],
+  );
+  chrome._.onExecuteScript(() => { throw new Error('No frame with id 3.'); });
+  await assert.rejects(chrome.scripting.executeScript({ target: { tabId: 1, frameIds: [3] }, func: () => 1 }), /No frame/);
+  assert.equal(chrome._.calls.filter((c) => c.api === 'scripting.executeScript').length, 3);
+});
+
 test('webNavigation frames', async () => {
   const chrome = createChrome({ clock: createClock() });
   const frames = [
