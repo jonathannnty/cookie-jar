@@ -10,6 +10,22 @@ const { CookieJarPolicy: P, CookiePrefs } = loadScripts(
 const ALL_PHASE1_REASONS = ['active', 'paused-by-you', 'auto-page-covered', 'auto-page-locked', 'signin-page',
   'local-site', 'tab-unknown', 'needs-reload', 'banners-off-by-you', 'cookies-off-by-you', 'not-web', 'no-access'];
 
+// Brief's reason -> action table, written out by hand (independent of the module).
+const EXPECTED_ACTIONS = {
+  'active': 'something-broken',
+  'paused-by-you': 'resume',
+  'auto-page-covered': 'turn-back-on',
+  'auto-page-locked': 'turn-back-on',
+  'local-site': 'run-on-local-sites',
+  'tab-unknown': 'reload-tab',
+  'needs-reload': 'reload-tab',
+  'signin-page': 'something-broken',
+  'banners-off-by-you': 'something-broken',
+  'not-web': 'something-broken',
+  'no-access': 'something-broken',
+  'cookies-off-by-you': 'turn-on',
+};
+
 const now = 1_000_000;
 const prefsWith = (over = {}) => {
   const p = CookiePrefs.mergePrefs({});
@@ -59,7 +75,7 @@ test('order: needs-reload > paused > auto > unknown > local > sign-in > banners-
   assert.deepEqual(names(d), expected);
   assert.deepEqual(plain(d.reasons.map((r) => r.until)), expected.map((r) => (r === 'auto-page-covered' ? now + 60000 : null)));
   assert.deepEqual(plain(d.actions.map((a) => a.reason)), expected);
-  assert.deepEqual(plain(d.actions.map((a) => a.action)), expected.map((r) => P.ACTIONS[r]));
+  assert.deepEqual(plain(d.actions.map((a) => a.action)), expected.map((r) => EXPECTED_ACTIONS[r]));
 });
 
 for (const reason of ['auto-page-covered', 'auto-page-locked']) {
@@ -115,6 +131,11 @@ test('an unparsable url does not throw and gives no site-based reason', () => {
 
 test('every reason has at least one action', () => {
   for (const r of ALL_PHASE1_REASONS) assert.ok(P.ACTIONS[r], r);
+});
+
+test('ACTIONS matches the brief table exactly', () => {
+  assert.deepEqual(plain(P.ACTIONS), EXPECTED_ACTIONS);
+  assert.deepEqual(ALL_PHASE1_REASONS.slice().sort(), Object.keys(EXPECTED_ACTIONS).sort());
 });
 
 test('cookieHeld scopes', () => {

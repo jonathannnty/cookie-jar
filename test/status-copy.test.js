@@ -20,17 +20,19 @@ const TEXT = {
   'not-web': "Cookie Jar doesn't run on this page",
   'no-access': 'Cookie Jar has no access to this page',
 };
-const LABEL = {
-  'something-broken': 'Something broken?', 'resume': 'Resume', 'turn-back-on': 'Turn back on',
-  'run-on-local-sites': 'Run on local sites', 'reload-tab': 'Reload this tab', 'turn-on': 'Turn on',
+// Expected action label per reason, written by hand (independent of the module's ACTIONS).
+const LABEL_FOR_REASON = {
+  'active': 'Something broken?', 'paused-by-you': 'Resume', 'auto-page-covered': 'Turn back on',
+  'auto-page-locked': 'Turn back on', 'signin-page': 'Something broken?', 'local-site': 'Run on local sites',
+  'tab-unknown': 'Reload this tab', 'needs-reload': 'Reload this tab', 'banners-off-by-you': 'Something broken?',
+  'cookies-off-by-you': 'Turn on', 'not-web': 'Something broken?', 'no-access': 'Something broken?',
 };
 
 test('every Phase 1 reason maps to text and its action label', () => {
   assert.equal(Object.keys(TEXT).length, 12);
   for (const [reason, text] of Object.entries(TEXT)) {
     assert.equal(S.text(reason, { site: 'hackerrank.com', incognito: false }), text, reason);
-    const action = P.ACTIONS[reason];
-    assert.equal(S.actionLabel(action), LABEL[action], reason);
+    assert.equal(S.actionLabel(P.ACTIONS[reason]), LABEL_FOR_REASON[reason], reason);
   }
 });
 
