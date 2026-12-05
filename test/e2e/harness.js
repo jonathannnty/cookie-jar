@@ -109,9 +109,12 @@ async function cleanUp(context, profile, extensionDir) {
 // such as 1.1.2, has none). That first start marks the open web tabs unknown, so a page
 // opened before it is done could stand down. waitReady: false resolves without waiting,
 // for a scenario about pages that load during that start.
+// open: a URL the browser's first tab starts loading at once, before the worker is
+// acquired, so the page is open when the worker first starts. Launch then also waits
+// for it to load, and gives that tab as `page` (null without open).
 // close() closes the browser and removes the profile and the prepared extension dir;
 // it never throws (see cleanUp).
-export async function launch({ extensionDir, withExtension = true, bfcache = false, firstRun = false, waitReady = true } = {}) {
+export async function launch({ extensionDir, withExtension = true, bfcache = false, firstRun = false, waitReady = true, open = null } = {}) {
   if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
     throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
   }
@@ -122,8 +125,11 @@ export async function launch({ extensionDir, withExtension = true, bfcache = fal
   if (bfcache) options.ignoreDefaultArgs = ['--disable-back-forward-cache'];
   let context;
   let sw = null;
+  let page = null;
   try {
     context = await chromium.launchPersistentContext(profile, options);
+    const opening = open ? openFirstTab(context, open) : null;
+    opening?.catch(() => {}); // awaited below; this only keeps an early failure from going unhandled
     if (withExtension) {
       sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
       if (!firstRun && !prepared.get(extensionDir)) {
@@ -131,6 +137,7 @@ export async function launch({ extensionDir, withExtension = true, bfcache = fal
       }
       if (waitReady) await sw.evaluate(() => (typeof CJState === 'undefined' ? undefined : CJState.ready));
     }
+    page = await opening;
   } catch (err) {
     // Clean up everything, but report the launch failure, not a cleanup failure.
     await cleanUp(context, profile, extensionDir);
@@ -140,8 +147,17 @@ export async function launch({ extensionDir, withExtension = true, bfcache = fal
     context,
     sw,
     extensionId: sw ? new URL(sw.url()).host : null,
+    page,
     close: () => cleanUp(context, profile, extensionDir),
   };
+}
+
+// The browser's first tab, once it has loaded url. The navigation starts as soon as the
+// tab is there.
+async function openFirstTab(context, url) {
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto(url);
+  return page;
 }
 
 // The Chrome tab id of a page, matched by URL. If several tabs show the URL,

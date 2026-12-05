@@ -16,9 +16,12 @@ const CJLifecycle = (() => {
   // How long a page has to answer the probe (runsContent); a busy page then counts as
   // one that did not answer.
   const PROBE_TIMEOUT_MS = 500;
-  // How long an install waits before the welcome page: preferences synced from another
+  // How long an install waits before the welcome page: settings synced from another
   // device arrive within it, and then this is no first install.
   const WELCOME_DELAY_MS = 5000;
+  // The window states that hold the welcome page back: fullscreen, and ChromeOS's locked
+  // fullscreen, which exam and quiz apps use.
+  const FULLSCREEN_STATES = new Set(['fullscreen', 'locked-fullscreen']);
   // The page scripts, in the manifest's order.
   const CONTENT_FILES = ['utils/page-check.js', 'content.js'];
 
@@ -195,19 +198,22 @@ const CJLifecycle = (() => {
     await Promise.all(flagged.map((tabId) => CJTabs.refreshBadge(tabId)));
   }
 
-  // The welcome page, on a true first install only: no synced preferences have arrived,
-  // the popup's first-open view has not been answered meanwhile, and no window is
-  // fullscreen. It opens in the background, and the first-open view is then marked as
-  // seen; otherwise nothing opens, and that view welcomes the person. Never rejects: a
-  // step that fails is logged, and the first-open view still welcomes.
+  // The welcome page, on a true first install only: no settings have arrived through
+  // sync (Cookie Jar's sync area holds no key at all, whichever settings another device
+  // keeps there), the popup's first-open view has not been answered meanwhile, and no
+  // window is fullscreen or locked fullscreen. It opens in the background, and the
+  // first-open view is then marked as seen; otherwise nothing opens, and that view
+  // welcomes the person. Never rejects: a step that fails is logged, and the first-open
+  // view still welcomes.
   async function welcome() {
     try {
-      const [preferences, notices, windows] = await Promise.all([
-        CJState.get('sync', 'preferences', null),
+      const [synced, notices, windows] = await Promise.all([
+        chrome.storage.sync.get(null),
         CJState.get('local', 'notices', null),
         chrome.windows.getAll(),
       ]);
-      if (preferences || (notices && notices.firstOpen) || windows.some((win) => win.state === 'fullscreen')) return;
+      if (Object.keys(synced).length || (notices && notices.firstOpen)
+        || windows.some((win) => FULLSCREEN_STATES.has(win.state))) return;
       await chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html'), active: false });
       await CJState.update('local', 'notices', (stored) => ({ ...stored, firstOpen: 'shown' }));
     } catch (e) {

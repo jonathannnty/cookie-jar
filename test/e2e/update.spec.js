@@ -1,4 +1,6 @@
-// Updates and reloads (story H2). Tabs open across an update keep their pages, and
+// Installs, updates and reloads (stories H1, H2). A first install opens the welcome page
+// in the background and writes nothing to sync; a page open while the worker first
+// starts is handled as any page is. Tabs open across an update keep their pages, and
 // what the old version did to them; Chrome gives them none of the new content
 // scripts. The new worker re-injects content.js, takes out 1.1.2's <style> elements,
 // and asks for a reload ('!') where 1.1.2's hiding remains. An update here is what
@@ -189,18 +191,43 @@ test('reload-reinject: after a reload, an open tab stands down until its re-inje
   await busy;
 });
 
-// Ruling R17 in a real browser: a page opened at once after a fresh install, without
-// waiting for the worker's first start (CJState.ready), has its banner rejected, since
-// the start's flags never hold a page this instance's scripts run in. The page commits
-// close to the end of that start, mostly just after it, so a run tests R17 only when
-// the start finds the page open.
-test('first-start-page: a page opened while the worker first starts has its banner rejected', { timeout: 90000 }, async (t) => {
-  const ctx = await launch({ extensionDir: await prepareExtension(), waitReady: false });
+// Ruling R17 in a real browser: after a fresh install, a page that is open when the
+// worker first starts, and already runs this instance's content scripts, has its banner
+// rejected, since the start's flags never hold such a page. The browser's first tab
+// starts loading it before the worker is up (launch's open). The run checks that the
+// page had loaded before the start wrote session `meta`, just before it read the open
+// tabs.
+test('first-start-page: a page open when the worker first starts has its banner rejected', { timeout: 90000 }, async (t) => {
+  const ctx = await launch({ extensionDir: await prepareExtension(), open: server.url('shop.test', '/truyo.html') });
   t.after(() => ctx.close());
-  const page = ctx.context.pages()[0] ?? await ctx.context.newPage(); // the browser's first tab
-  await page.goto(server.url('shop.test', '/truyo.html'));
+  const { page } = ctx;
+  const loadedAt = await page.evaluate(() => performance.timeOrigin + performance.getEntriesByType('navigation')[0].domContentLoadedEventEnd);
+  const { meta } = await ctx.sw.evaluate(() => chrome.storage.session.get('meta'));
+  assert.ok(loadedAt < meta.startedAt, `the page loaded ${Math.round(loadedAt - meta.startedAt)} ms after the worker's first start began`);
   const tab = await waitForSettled(ctx.sw, await tabIdOf(ctx.sw, page));
   assert.equal(tab.docs[tab.topDocumentId].engine.state, 'done');
   assert.equal(await page.locator('#truyo-consent-module').count(), 0);
   assert.match(await page.evaluate(() => document.cookie), /consent=rejected/);
+});
+
+// A first install as a person has it (launch's firstRun): within 8 s the welcome page
+// opens in a background tab, Cookie Jar's sync area is still empty, and the popup's
+// first-open view is marked as seen. A write to sync anywhere on the real start path
+// would hold the welcome page back.
+test('fresh-install-welcome: a first install opens the welcome page in the background and writes nothing to sync', { timeout: 60000 }, async (t) => {
+  const ctx = await launch({ extensionDir: await prepareExtension(), firstRun: true });
+  t.after(() => ctx.close());
+  const welcome = `chrome-extension://${ctx.extensionId}/fullpage/fullpage.html`;
+  const read = () => ctx.sw.evaluate(async (url) => ({
+    welcomeTabs: (await chrome.tabs.query({})).filter((tab) => [tab.url, tab.pendingUrl].includes(url)).map((tab) => ({ active: tab.active })),
+    synced: await chrome.storage.sync.get(null),
+    firstOpen: (await chrome.storage.local.get('notices')).notices?.firstOpen ?? null,
+  }), welcome);
+  const deadline = Date.now() + 8000;
+  let seen = await read();
+  while (!(seen.welcomeTabs.length && seen.firstOpen) && Date.now() < deadline) {
+    await sleep(200);
+    seen = await read();
+  }
+  assert.deepEqual(seen, { welcomeTabs: [{ active: false }], synced: {}, firstOpen: 'shown' });
 });

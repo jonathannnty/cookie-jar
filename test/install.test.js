@@ -71,20 +71,42 @@ test('fresh install opens the welcome page in the background after 5 s', async (
   assert.deepEqual(h.notices(), { firstOpen: 'shown' }, "the popup's first-open view does not welcome the person again");
 });
 
-test('synced preferences arriving means no welcome page', async () => {
+// An install, then settings from another device arriving through sync 2 s later, then
+// the 5 s check.
+async function syncedAfterInstall(settings) {
   const h = await started();
   await h.installed(INSTALL);
   await h.clock.advance(2000);
-  // Preferences from another device arrive through sync.
-  await h.chrome.storage.sync.set({ preferences: { mode: 'advanced' } });
+  await h.chrome.storage.sync.set(settings);
   await h.clock.advance(3000);
+  return h;
+}
+
+test('synced preferences arriving means no welcome page', async () => {
+  const h = await syncedAfterInstall({ preferences: { mode: 'advanced' } });
   assert.deepEqual(h.opened(), []);
   assert.equal(h.notices(), undefined, 'the popup shows its first-open view');
 });
 
-test('a fullscreen window means no welcome page', async () => {
+test('synced paused sites alone mean no welcome page', async () => {
+  const h = await syncedAfterInstall({ pausedSites: ['a.com'] });
+  assert.deepEqual(h.opened(), []);
+  assert.equal(h.notices(), undefined, 'the popup shows its first-open view');
+});
+
+test('synced custom rules alone mean no welcome page', async () => {
+  const h = await syncedAfterInstall({
+    customRules: { domains: [{ domain: 'a.com', overrides: { tracking: true } }], maxAgeDays: null, blockedPatterns: [] },
+  });
+  assert.deepEqual(h.opened(), []);
+  assert.equal(h.notices(), undefined, 'the popup shows its first-open view');
+});
+
+test('a fullscreen or locked-fullscreen window means no welcome page', async () => {
   const FULLSCREEN = { id: 2, state: 'fullscreen', incognito: false };
-  for (const windows of [[{ ...FULLSCREEN, id: 1 }], [NORMAL, FULLSCREEN]]) {
+  // ChromeOS's locked fullscreen, which exam and quiz apps use.
+  const LOCKED = { id: 1, state: 'locked-fullscreen', incognito: false };
+  for (const windows of [[{ ...FULLSCREEN, id: 1 }], [NORMAL, FULLSCREEN], [LOCKED]]) {
     const label = windows.map((w) => w.state).join(', ');
     const h = await started({ windows });
     await h.installed(INSTALL);
