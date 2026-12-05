@@ -295,6 +295,20 @@
           <span class="toggle-track"></span>
         </label>
       </div>
+
+      <div class="pref-row">
+        <div class="pref-row-info">
+          <div class="pref-icon" style="background:#E8F8F5">⚙️</div>
+          <div>
+            <div class="pref-name">Site preferences</div>
+            <div class="pref-desc">Remember settings like language and layout (functional cookies).</div>
+          </div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="simpleFunctional">
+          <span class="toggle-track"></span>
+        </label>
+      </div>
     </section>
 
     <!-- Advanced mode prefs -->
@@ -333,6 +347,9 @@
 
   <script src="../utils/cookie-classifier.js"></script>
   <script src="../utils/prefs.js"></script>
+  <script src="../vendor/tldts/tldts.bundle.js"></script>
+  <script src="../utils/site.js"></script>
+  <script src="../utils/cookie-rules.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

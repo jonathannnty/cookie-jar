@@ -1,19 +1,11 @@
 'use strict';
 
-const ALL_CATS = [
-  'session','authentication','tracking','third-party',
-  'analytics','advertising','functional','unknown'
-];
-let currentPrefs = null;
-
-async function loadAndSync() {
-  try {
-    const data = await chrome.storage.sync.get('preferences');
-    currentPrefs = CookiePrefs.mergePrefs(data.preferences);
-  } catch (e) {
-    currentPrefs = CookiePrefs.mergePrefs(null);
-  }
-  syncSettingsToggles();
+// An element with the given properties (className, textContent, ...) and children.
+// Stored strings reach the page only this way, as text.
+function make(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
 }
 
 // ── Central panel switcher ─────────────────────────────
@@ -62,28 +54,46 @@ document.querySelectorAll('[data-panel]').forEach(el => {
   });
 });
 
-// ── Back button: return to origin tab ──────────────────
-document.getElementById('btnBack')?.addEventListener('click', async () => {
+// ── Back button: return to the tab the full page came from ──
+// The popup opens the full page with that tab's id (?from=<tabId>). Back focuses the
+// tab's window, makes the tab active and closes the full page; with the tab gone, it
+// only closes. It never navigates, so nothing from an incognito tab reaches another
+// window or the disk.
+function originTabId() {
+  const from = new URLSearchParams(location.search).get('from');
+  return from !== null && /^\d+$/.test(from) ? Number(from) : null;
+}
+
+async function closeFullPage() {
   try {
-    const data = await chrome.storage.local.get('_originTabUrl');
-    const [currentTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (data._originTabUrl && currentTab?.id) {
-      chrome.tabs.update(currentTab.id, { url: data._originTabUrl });
-    } else if (currentTab?.id) {
-      chrome.tabs.remove(currentTab.id);
-    } else {
-      window.close();
+    const tab = await chrome.tabs.getCurrent();
+    if (tab) {
+      await chrome.tabs.remove(tab.id);
+      return;
     }
   } catch {
-    window.close();
+    // closed below
   }
+  window.close();
+}
+
+document.getElementById('btnBack')?.addEventListener('click', async () => {
+  const from = originTabId();
+  if (from !== null) {
+    try {
+      const tab = await chrome.tabs.get(from);
+      await chrome.windows.update(tab.windowId, { focused: true });
+      await chrome.tabs.update(from, { active: true });
+    } catch {
+      // The tab is gone: Back only closes.
+    }
+  }
+  await closeFullPage();
 });
 
 // ── Settings modal ─────────────────────────────────────
 const overlay    = document.getElementById('settingsOverlay');
 const closeBtn   = document.getElementById('btnSettingsClose');
-const advBtn     = document.getElementById('fpAdvBtn');
-const advSection = document.getElementById('fpAdvSection');
 
 document.getElementById('btnSettings')?.addEventListener('click', () => {
   overlay?.classList.remove('fp-hidden');
@@ -97,44 +107,49 @@ overlay?.addEventListener('click', (e) => {
   if (e.target === overlay) overlay.classList.add('fp-hidden');
 });
 
-advBtn?.addEventListener('click', () => {
-  const open = advSection.classList.toggle('open');
-  advBtn.classList.toggle('open', open);
-});
-
-function syncSettingsToggles() {
-  if (!currentPrefs) return;
-  overlay?.querySelectorAll('.fp-toggle input[data-cat]').forEach(input => {
-    const cat = input.dataset.cat;
-    input.checked = currentPrefs.categories[cat] !== false;
-  });
+// The popup's three rows, which act on all sites (CookieJarRows), each a cookie switch
+// named by its label. Per-category switches are in Options' Advanced mode.
+function buildRows() {
+  document.getElementById('fpRows')?.replaceChildren(...CookieJarRows.ROWS.map(({ id, flavour, label }) => {
+    const input = make('input', { type: 'checkbox', id: `fp-tog-${id}` });
+    input.setAttribute('aria-labelledby', `fp-label-${id}`);
+    input.addEventListener('change', () => changeRow(id, input.checked));
+    const toggle = make('label', { className: 'fp-toggle' }, input,
+      make('div', { className: 'fp-track' },
+        make('div', { className: 'fp-thumb' }, make('img', { src: `../icons/cookie-${flavour}.svg`, alt: '', loading: 'lazy' }))));
+    toggle.dataset.flavor = flavour;
+    return make('div', { className: 'fp-toggle-row' }, toggle,
+      make('span', { className: 'fp-toggle-label', id: `fp-label-${id}`, textContent: label }));
+  }));
 }
 
-let _toastTimer = null;
-function fpToast(msg) {
-  const el = document.getElementById('fpToast');
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.add('show');
-  clearTimeout(_toastTimer);
-  _toastTimer = setTimeout(() => el.classList.remove('show'), 2000);
+// Each row's switch shows the stored preferences.
+async function renderRows() {
+  let prefs;
+  try {
+    prefs = CookiePrefs.mergePrefs((await chrome.storage.sync.get('preferences')).preferences);
+  } catch {
+    prefs = CookiePrefs.mergePrefs(null);
+  }
+  for (const { id } of CookieJarRows.ROWS) {
+    const input = document.getElementById(`fp-tog-${id}`);
+    if (input) input.checked = CookieJarRows.isChecked(id, prefs);
+  }
 }
 
-async function onToggleChange(e) {
-  const cat = e.target.dataset.cat;
-  if (!cat) return;
-  const label = cat.charAt(0).toUpperCase() + cat.slice(1).replace(/-/g, ' ');
-  fpToast(e.target.checked ? `${label} allowed` : `${label} blocked`);
-  if (!currentPrefs) return;
-  currentPrefs.categories[cat] = e.target.checked;
-  try { await chrome.storage.sync.set({ preferences: currentPrefs }); } catch (e) { /* unavailable outside extension context */ }
+// A row changed: the stored preferences are read again and written with that one
+// change. The switches then show what is stored, so a failed write shows as such.
+async function changeRow(id, checked) {
+  try {
+    const { preferences } = await chrome.storage.sync.get('preferences');
+    await chrome.storage.sync.set({ preferences: CookieJarRows.withChange(id, checked, CookiePrefs.mergePrefs(preferences)) });
+  } finally {
+    await renderRows();
+  }
 }
 
-overlay?.querySelectorAll('.fp-toggle input[data-cat]').forEach(input => {
-  input.addEventListener('change', onToggleChange);
-});
-
-loadAndSync();
+buildRows();
+renderRows();
 
 // ── Stats panel ────────────────────────────────────────
 const mainWrapper = document.querySelector('.main-wrapper');
@@ -183,9 +198,17 @@ if (statsCanvas) {
 let chartHitData = null;
 const chartTooltip = document.getElementById('chartTooltip');
 
-function showTooltip(html, cx, cy) {
+// The tooltip: a dot in the series' colour (when there is one), the label and the
+// value, as text. Labels come from the blocked log (sites, categories).
+function showTooltip({ label, value, color }, cx, cy) {
   if (!chartTooltip) return;
-  chartTooltip.innerHTML = html;
+  const parts = [make('span', { className: 'tt-label', textContent: label }), make('strong', { textContent: value })];
+  if (color) {
+    const dot = make('span', { className: 'tt-dot', textContent: '●' });
+    dot.style.color = color;
+    parts.unshift(dot);
+  }
+  chartTooltip.replaceChildren(...parts);
   chartTooltip.classList.add('visible');
   const tw = chartTooltip.offsetWidth;
   const th = chartTooltip.offsetHeight;
@@ -212,10 +235,7 @@ if (statsCanvas) {
         if (d < minDist) { nearest = p; minDist = d; }
       }
       if (nearest) {
-        showTooltip(
-          `<span class="tt-label">${nearest.label}</span><strong>${nearest.value}</strong>`,
-          e.clientX, e.clientY
-        );
+        showTooltip({ label: nearest.label, value: nearest.value }, e.clientX, e.clientY);
       } else {
         hideTooltip();
       }
@@ -227,10 +247,7 @@ if (statsCanvas) {
         }
       }
       if (hit) {
-        showTooltip(
-          `<span class="tt-dot" style="color:${hit.color}">●</span><span class="tt-label">${hit.label}</span><strong>${hit.count}</strong>`,
-          e.clientX, e.clientY
-        );
+        showTooltip({ label: hit.label, value: hit.count, color: hit.color }, e.clientX, e.clientY);
       } else {
         hideTooltip();
       }
@@ -658,11 +675,9 @@ const PATTERN_PRESETS = [
   { pattern: 'MUID',   label: 'Microsoft Advertising',    why: 'Cross-site user ID for ad targeting on Bing, MSN, and partner sites' },
 ];
 
-const CAT_LABELS = {
-  session: 'Session', authentication: 'Auth', tracking: 'Tracking',
-  'third-party': '3rd Party', analytics: 'Analytics', advertising: 'Ads',
-  functional: 'Functional', unknown: 'Unknown',
-};
+// The categories a per-site rule has chips for; a rule decides no other category.
+const CHIP_CATS = ['tracking', 'advertising', 'analytics', 'functional'];
+const CAT_LABELS = { tracking: 'Tracking', advertising: 'Ads', analytics: 'Analytics', functional: 'Functional' };
 
 btnCustomize?.addEventListener('click', () => {
   if (customizeVisible) { showHome(); return; }
@@ -722,49 +737,37 @@ function renderCustomPatterns() {
   if (!container) return;
   const presetSet = new Set(PATTERN_PRESETS.map(p => p.pattern));
   const userPatterns = customRules.blockedPatterns.filter(p => !presetSet.has(p));
-  container.innerHTML = '';
-  userPatterns.forEach(p => {
-    const chip = document.createElement('span');
-    chip.className = 'cust-pattern-chip';
-    chip.innerHTML = `${p} <span class="cust-pattern-chip-remove">×</span>`;
-    chip.querySelector('.cust-pattern-chip-remove').addEventListener('click', async e => {
+  container.replaceChildren(...userPatterns.map(p => {
+    const remove = make('span', { className: 'cust-pattern-chip-remove', textContent: '×' });
+    remove.addEventListener('click', async e => {
       e.stopPropagation();
       const idx = customRules.blockedPatterns.indexOf(p);
       if (idx >= 0) customRules.blockedPatterns.splice(idx, 1);
       await saveCustomRules();
       renderCustomPatterns();
     });
-    container.appendChild(chip);
-  });
+    return make('span', { className: 'cust-pattern-chip' }, `${p} `, remove);
+  }));
 }
 
+// Each rule: its site, as text, and a chip per category it can decide.
 function renderDomainList() {
   const container = document.getElementById('custDomainList');
   if (!container) return;
-  container.innerHTML = '';
-  customRules.domains.forEach((rule, idx) => {
-    const item = document.createElement('div');
-    item.className = 'cust-domain-item';
-    const catsHtml = ALL_CATS.map(cat => {
-      const state = rule.overrides[cat];
-      const cls = state === true ? 'allow' : state === false ? 'block' : '';
-      return `<span class="cust-cat-chip ${cls}" data-cat="${cat}">${CAT_LABELS[cat]}</span>`;
-    }).join('');
-    item.innerHTML = `
-      <div class="cust-domain-header">
-        <span class="cust-domain-name">${rule.domain}</span>
-        <button class="cust-remove-btn">×</button>
-      </div>
-      <div class="cust-domain-cats">${catsHtml}</div>
-      <p class="cust-domain-hint">Tap a category to cycle: allow (green) → block (red) → inherit global</p>`;
-    item.querySelector('.cust-remove-btn').addEventListener('click', async () => {
+  container.replaceChildren(...customRules.domains.map((rule, idx) => {
+    const remove = make('button', { className: 'cust-remove-btn', textContent: '×' });
+    remove.addEventListener('click', async () => {
       customRules.domains.splice(idx, 1);
       await saveCustomRules();
       renderDomainList();
     });
-    item.querySelectorAll('.cust-cat-chip').forEach(chip => {
+    const chips = CHIP_CATS.map(cat => {
+      const state = rule.overrides[cat];
+      const chip = make('span', { className: 'cust-cat-chip', textContent: CAT_LABELS[cat] });
+      if (state === true) chip.classList.add('allow');
+      else if (state === false) chip.classList.add('block');
+      chip.dataset.cat = cat;
       chip.addEventListener('click', async () => {
-        const cat = chip.dataset.cat;
         const cur = rule.overrides[cat];
         if (cur === undefined) rule.overrides[cat] = true;
         else if (cur === true)  rule.overrides[cat] = false;
@@ -772,9 +775,13 @@ function renderDomainList() {
         await saveCustomRules();
         renderDomainList();
       });
+      return chip;
     });
-    container.appendChild(item);
-  });
+    return make('div', { className: 'cust-domain-item' },
+      make('div', { className: 'cust-domain-header' }, make('span', { className: 'cust-domain-name', textContent: rule.domain }), remove),
+      make('div', { className: 'cust-domain-cats' }, ...chips),
+      make('p', { className: 'cust-domain-hint', textContent: 'Tap a category to cycle: allow (green) → block (red) → inherit global' }));
+  }));
 }
 
 function renderCustomize() {
@@ -789,11 +796,24 @@ function renderCustomize() {
   updateCustRuleCount();
 }
 
+// The message under the site input; '' hides it.
+function showSiteMessage(message) {
+  const el = document.getElementById('custDomainError');
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = !message;
+}
+
+// A rule is kept for a site (eTLD+1): scheme, path, port and subdomains are dropped.
+// Text that names no site, such as a public suffix (co.uk), is not saved.
 custAddDomain?.addEventListener('click', async () => {
-  const raw = custDomainInput?.value.trim().toLowerCase();
-  if (!raw) return;
-  const domain = raw.replace(/^https?:\/\//, '').split('/')[0];
-  if (!domain || customRules.domains.find(d => d.domain === domain)) return;
+  const domain = CookieJarSite.normaliseSiteInput(custDomainInput?.value ?? '');
+  if (!domain) {
+    showSiteMessage('Enter a site like example.com');
+    return;
+  }
+  showSiteMessage('');
+  if (customRules.domains.find(d => d.domain === domain)) return;
   customRules.domains.push({ domain, overrides: {} });
   custDomainInput.value = '';
   await saveCustomRules();
@@ -801,6 +821,7 @@ custAddDomain?.addEventListener('click', async () => {
 });
 
 custDomainInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddDomain?.click(); });
+custDomainInput?.addEventListener('input', () => showSiteMessage(''));
 
 custPersistToggle?.addEventListener('change', async () => {
   customRules.maxAgeDays = custPersistToggle.checked ? (parseInt(custMaxDays?.value) || 30) : null;
@@ -1037,16 +1058,74 @@ document.getElementById('statsExportBtn')?.addEventListener('click', async () =>
 });
 
 // ── Export / Import settings ───────────────────────────
+// The same file as Options'. pausedSites: the sites paused outside incognito, this
+// device's unsynced ones included; the synced list alone if the worker does not
+// answer. pausedDomains: 1.1.2's paused hostnames, for 1.1.2 to read.
 document.getElementById('fpExportSettings')?.addEventListener('click', async () => {
   try {
-    const data = await chrome.storage.sync.get(['preferences', 'customRules']);
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const data = await chrome.storage.sync.get(['preferences', 'customRules', 'pausedSites', 'pausedDomains']);
+    let pausedSites = data.pausedSites || [];
+    try {
+      const pauses = await chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false });
+      if (Array.isArray(pauses?.sites)) pausedSites = pauses.sites;
+    } catch {
+      // keep the synced list
+    }
+    const payload = JSON.stringify({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      preferences: data.preferences || null,
+      customRules: data.customRules || null,
+      pausedSites,
+      pausedDomains: data.pausedDomains || [],
+    }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
     const url  = URL.createObjectURL(blob);
     const a    = Object.assign(document.createElement('a'), { href: url, download: `cookie-jar-settings-${new Date().toISOString().slice(0,10)}.json` });
     a.click();
     URL.revokeObjectURL(url);
   } catch (e) {}
 });
+
+// A settings file's contents, through the normalisers typed input goes through:
+// preferences merged, per-site rules keyed by site, and the paused sites of either
+// format (the worker checks each). Throws on a file that is not JSON or whose parts
+// are not the shapes Cookie Jar writes, before anything is written. (Options reads
+// files the same way.)
+function readSettingsFile(text) {
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const absent = (value) => value === undefined || value === null;
+  const file = JSON.parse(text);
+  if (!isObject(file)) throw new Error('not a settings file');
+  const { preferences, customRules, pausedSites, pausedDomains } = file;
+  if (!absent(preferences) && !(isObject(preferences) &&
+      ['categories', 'simple', 'autoConsent'].every((key) => absent(preferences[key]) || isObject(preferences[key])))) {
+    throw new Error('malformed preferences');
+  }
+  if (!absent(customRules) && !(isObject(customRules) && Array.isArray(customRules.domains) && Array.isArray(customRules.blockedPatterns))) {
+    throw new Error('malformed per-site rules');
+  }
+  if (![pausedSites, pausedDomains].every((list) => absent(list) || Array.isArray(list))) throw new Error('malformed pauses');
+  return {
+    preferences: absent(preferences) ? null : CookiePrefs.mergePrefs(preferences),
+    customRules: absent(customRules) ? null : CookieJarRules.migrateCustomRules(customRules).rules,
+    sites: [pausedSites, pausedDomains].filter(Array.isArray).flat(),
+  };
+}
+
+// Writes what readSettingsFile read. The pauses go first, through the worker
+// (IMPORT_PAUSES): unless it answers {ok: true}, nothing else is written and the
+// import fails.
+async function importSettings({ preferences, customRules, sites }) {
+  if (sites.length) {
+    const reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
+    if (reply?.ok !== true) throw new Error('the pauses were not imported');
+  }
+  const items = {};
+  if (preferences) items.preferences = preferences;
+  if (customRules) items.customRules = customRules;
+  if (Object.keys(items).length) await chrome.storage.sync.set(items);
+}
 
 document.getElementById('fpImportSettings')?.addEventListener('click', () => {
   document.getElementById('fpImportFile')?.click();
@@ -1057,10 +1136,8 @@ document.getElementById('fpImportFile')?.addEventListener('change', async functi
   if (!file) return;
   const btn = document.getElementById('fpImportSettings');
   try {
-    const data = JSON.parse(await file.text());
-    if (data.preferences) await chrome.storage.sync.set({ preferences: CookiePrefs.mergePrefs(data.preferences) });
-    if (data.customRules)  await chrome.storage.sync.set({ customRules: data.customRules });
-    await loadAndSync();
+    await importSettings(readSettingsFile(await file.text()));
+    await renderRows();
     await loadCustomRules();
     if (btn) { btn.textContent = '✓ Imported'; setTimeout(() => btn.textContent = '↑ Import Settings', 2000); }
   } catch (e) {
@@ -1085,7 +1162,7 @@ if (statsCanvas) {
       return norm(a) >= norm(s.startAngle) && norm(a) <= norm(s.endAngle);
     });
     if (slice) {
-      showTooltip(`<span class="tt-dot" style="color:${slice.color}">●</span><span class="tt-label">${slice.label}</span><strong>${slice.value}</strong>`, e.clientX, e.clientY);
+      showTooltip({ label: slice.label, value: slice.value, color: slice.color }, e.clientX, e.clientY);
     } else {
       hideTooltip();
     }

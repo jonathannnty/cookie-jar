@@ -1,15 +1,15 @@
 'use strict';
 
+// Necessary, Session and Authentication are the floor: Cookie Jar always keeps them,
+// in every mode, so they have no switch to turn off.
 const ADVANCED_DEFS = [
   { cat: 'necessary',     icon: '🔒', bg: '#EBF5EC', required: true,  label: 'Necessary',    desc: 'Core site functionality. Cannot be disabled.' },
-  { cat: 'session',       icon: '⏱️', bg: '#EBF3FA', required: false, label: 'Session',      desc: 'Temporary cookies deleted when you close your browser.' },
-  { cat: 'authentication',icon: '🔑', bg: '#F3EEF8', required: false, label: 'Authentication',desc: 'Keep you logged in and verify your identity.' },
+  { cat: 'session',       icon: '⏱️', bg: '#EBF3FA', required: true,  label: 'Session',      desc: 'Temporary cookies deleted when you close your browser.' },
+  { cat: 'authentication',icon: '🔑', bg: '#F3EEF8', required: true,  label: 'Authentication',desc: 'Keep you logged in and verify your identity.' },
   { cat: 'functional',    icon: '⚙️', bg: '#E8F8F5', required: false, label: 'Functional',   desc: 'Remember preferences like language, theme, and saved settings.' },
   { cat: 'analytics',     icon: '📊', bg: '#FDF0E8', required: false, label: 'Analytics',    desc: 'Measure site traffic and user behaviour.' },
   { cat: 'tracking',      icon: '👁️', bg: '#FDECEA', required: false, label: 'Tracking',     desc: 'Monitor your behaviour across sites to build ad profiles.' },
   { cat: 'advertising',   icon: '📢', bg: '#FDECEA', required: false, label: 'Advertising',  desc: 'Deliver targeted ads and measure conversions.' },
-  { cat: 'third-party',   icon: '🔗', bg: '#FEF5E7', required: false, label: 'Third-party',  desc: 'Set by a different domain than the site you\'re visiting.' },
-  { cat: 'unknown',       icon: '❓', bg: '#F2F3F4', required: false, label: 'Unknown',      desc: 'Purpose could not be automatically determined.' },
 ];
 
 let currentPrefs = { ...CookiePrefs.DEFAULT_PREFS };
@@ -29,6 +29,7 @@ async function load() {
   document.getElementById('autoApply').checked = currentPrefs.autoApply !== false;
   document.getElementById('runOnLocalSites').checked = currentPrefs.runOnLocalSites === true;
   document.getElementById('simpleOptional').checked = currentPrefs.simple.optional ?? false;
+  document.getElementById('simpleFunctional').checked = currentPrefs.simple.functional !== false;
 
   const autoConsentEnabled = currentPrefs.autoConsent?.enabled !== false;
   document.getElementById('autoConsentEnabled').checked = autoConsentEnabled;
@@ -64,7 +65,7 @@ function buildAdvancedRows() {
         <div>
           <div class="pref-name">${label}</div>
           <div class="pref-desc">${desc}</div>
-          ${required ? '<span class="tag tag-required">Always on</span>' : '<span class="tag tag-optional">Optional</span>'}
+          ${required ? '<span class="tag tag-required">Always kept</span>' : '<span class="tag tag-optional">Optional</span>'}
         </div>
       </div>
       <label class="toggle">
@@ -111,6 +112,11 @@ document.getElementById('autoConsentEnabled').addEventListener('change', e => {
 
 document.getElementById('simpleOptional').addEventListener('change', e => {
   currentPrefs.simple.optional = e.target.checked;
+  setStatus('Unsaved changes');
+});
+
+document.getElementById('simpleFunctional').addEventListener('change', e => {
+  currentPrefs.simple.functional = e.target.checked;
   setStatus('Unsaved changes');
 });
 
@@ -161,6 +167,46 @@ document.getElementById('btnExport')?.addEventListener('click', async () => {
 });
 
 // ── Import ─────────────────────────────────────────────
+// A settings file's contents, through the normalisers typed input goes through:
+// preferences merged, per-site rules keyed by site, and the paused sites of either
+// format (the worker checks each). Throws on a file that is not JSON or whose parts
+// are not the shapes Cookie Jar writes, before anything is written. (The full page
+// reads files the same way.)
+function readSettingsFile(text) {
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const absent = (value) => value === undefined || value === null;
+  const file = JSON.parse(text);
+  if (!isObject(file)) throw new Error('not a settings file');
+  const { preferences, customRules, pausedSites, pausedDomains } = file;
+  if (!absent(preferences) && !(isObject(preferences) &&
+      ['categories', 'simple', 'autoConsent'].every((key) => absent(preferences[key]) || isObject(preferences[key])))) {
+    throw new Error('malformed preferences');
+  }
+  if (!absent(customRules) && !(isObject(customRules) && Array.isArray(customRules.domains) && Array.isArray(customRules.blockedPatterns))) {
+    throw new Error('malformed per-site rules');
+  }
+  if (![pausedSites, pausedDomains].every((list) => absent(list) || Array.isArray(list))) throw new Error('malformed pauses');
+  return {
+    preferences: absent(preferences) ? null : CookiePrefs.mergePrefs(preferences),
+    customRules: absent(customRules) ? null : CookieJarRules.migrateCustomRules(customRules).rules,
+    sites: [pausedSites, pausedDomains].filter(Array.isArray).flat(),
+  };
+}
+
+// Writes what readSettingsFile read. The pauses go first, through the worker
+// (IMPORT_PAUSES): unless it answers {ok: true}, nothing else is written and the
+// import fails.
+async function importSettings({ preferences, customRules, sites }) {
+  if (sites.length) {
+    const reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
+    if (reply?.ok !== true) throw new Error('the pauses were not imported');
+  }
+  const items = {};
+  if (preferences) items.preferences = preferences;
+  if (customRules) items.customRules = customRules;
+  if (Object.keys(items).length) await chrome.storage.sync.set(items);
+}
+
 document.getElementById('btnImport')?.addEventListener('click', () => {
   document.getElementById('importFile').click();
 });
@@ -169,22 +215,7 @@ document.getElementById('importFile')?.addEventListener('change', async e => {
   const file = e.target.files?.[0];
   if (!file) return;
   try {
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    if (!parsed || typeof parsed !== 'object') throw new Error('Invalid format');
-    if (parsed.preferences) {
-      currentPrefs = CookiePrefs.mergePrefs(parsed.preferences);
-    
-      await chrome.storage.sync.set({ preferences: currentPrefs });
-    }
-    if (parsed.customRules) {
-      await chrome.storage.sync.set({ customRules: parsed.customRules });
-    }
-    // Pauses from either format join this device's, through the worker's site check.
-    const sites = [parsed.pausedSites, parsed.pausedDomains].filter(Array.isArray).flat();
-    if (sites.length) {
-      await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
-    }
+    await importSettings(readSettingsFile(await file.text()));
     await load();
     setStatus('Imported ✓', 2500);
   } catch {

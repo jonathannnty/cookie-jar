@@ -250,15 +250,16 @@
         <h3 class="cust-section-title">Per-Domain Rules</h3>
         <p class="cust-section-desc">Override global preferences for specific sites — for example, allow analytics on a trusted site but block it everywhere else.</p>
         <div class="cust-input-row">
-          <input type="text" class="cust-input" id="custDomainInput" placeholder="e.g. example.com">
+          <input type="text" class="cust-input" id="custDomainInput" placeholder="e.g. example.com" aria-describedby="custDomainError">
           <button class="cust-add-btn" id="custAddDomain">Add</button>
         </div>
+        <p class="cust-input-error" id="custDomainError" role="alert" hidden></p>
         <div class="cust-domain-list" id="custDomainList"></div>
       </div>
 
       <div class="cust-section">
         <h3 class="cust-section-title">Block Persistent Cookies</h3>
-        <p class="cust-section-desc">Block any cookie that persists longer than the chosen number of days, regardless of its category.</p>
+        <p class="cust-section-desc">Block any cookie that persists longer than the chosen number of days. Functional cookies and cookies Cookie Jar always keeps are not affected.</p>
         <div class="cust-persist-row">
           <label class="cust-persist-toggle">
             <input type="checkbox" id="custPersistToggle">
@@ -301,78 +302,8 @@
     <div class="fp-settings-body">
       <h3 class="fp-settings-subtitle">Set Your Cookie Preferences</h3>
 
-      <div class="fp-settings-grid">
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="choc">
-            <input type="checkbox" data-cat="session">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-choc.svg" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Session Cookies</span>
-        </div>
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="mm">
-            <input type="checkbox" data-cat="tracking">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-mm.svg" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Tracking Cookies</span>
-        </div>
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="matcha">
-            <input type="checkbox" data-cat="authentication">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-matcha.svg" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Authentication Cookies</span>
-        </div>
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="redvelvet">
-            <input type="checkbox" data-cat="third-party">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-redvelvet.png" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Third-Party Cookies</span>
-        </div>
-      </div>
-
-      <button class="fp-adv-btn" id="fpAdvBtn">
-        Advanced Settings
-        <span class="fp-chevron">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z"/>
-          </svg>
-        </span>
-      </button>
-
-      <div class="fp-adv-section" id="fpAdvSection">
-        <div class="fp-settings-grid">
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="matcha">
-              <input type="checkbox" data-cat="analytics">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-matcha.svg" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Analytics Cookies</span>
-          </div>
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="redvelvet">
-              <input type="checkbox" data-cat="advertising">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-redvelvet.png" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Advertising Cookies</span>
-          </div>
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="choc">
-              <input type="checkbox" data-cat="functional">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-choc.svg" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Functional Cookies</span>
-          </div>
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="mm">
-              <input type="checkbox" data-cat="unknown">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-mm.svg" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Unknown Cookies</span>
-          </div>
-        </div>
-      </div>
+      <!-- The popup's three rows, which act on all sites (fullpage.js builds them). -->
+      <div class="fp-settings-grid" id="fpRows"></div>
 
       <div class="fp-io-row">
         <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>
@@ -520,10 +451,12 @@
   </div>
 </div>
 
-<div class="fp-toast" id="fpToast"></div>
-
 <script src="../utils/cookie-classifier.js"></script>
 <script src="../utils/prefs.js"></script>
+<script src="../vendor/tldts/tldts.bundle.js"></script>
+<script src="../utils/site.js"></script>
+<script src="../utils/cookie-rules.js"></script>
+<script src="../utils/pref-rows.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>
