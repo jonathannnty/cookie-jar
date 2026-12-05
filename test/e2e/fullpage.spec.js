@@ -439,3 +439,17 @@ test('options-simple: Site preferences shows and saves simple.functional', { tim
   await until('simple.functional is saved', async () => (await readSync('preferences')).simple.functional === true);
   assert.deepEqual((await readSync('preferences')).categories, defaults.categories, 'no category written');
 });
+
+test('options-simple: the Simple card and rows say what they do', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'options/options.html');
+  const necessary = page.locator('#sectionSimple .pref-row', { has: page.locator('.pref-name', { hasText: /^Necessary Cookies$/ }) });
+  assert.deepEqual({
+    card: await page.locator('#modeSimpleCard .mode-card-desc').textContent(),
+    necessaryTags: await necessary.locator('.tag').allTextContents(),
+    optionalDesc: await page.locator('#sectionSimple .pref-row:has(#simpleOptional) .pref-desc').textContent(),
+  }, {
+    card: 'Necessary cookies are always kept. One toggle for Optional cookies and one for Site preferences. Great for most users.',
+    necessaryTags: ['Always kept'],
+    optionalDesc: 'Analytics, tracking and advertising.',
+  });
+});
