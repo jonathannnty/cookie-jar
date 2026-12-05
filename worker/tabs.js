@@ -6,10 +6,8 @@
 const CJTabs = (() => {
   const KEY = 'tabs';
 
-  // A URL's site. For now this is the hostname; null when the URL has none.
-  function siteOf(url) {
-    try { return new URL(url).hostname || null; } catch (_) { return null; }
-  }
+  // A URL's site (registrable domain); null when the URL has none.
+  const siteOf = (url) => CookieJarSite.siteOf(url);
 
   function newTab() {
     return {

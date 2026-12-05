@@ -12,7 +12,8 @@ test('listShipped includes the runtime files', () => {
     'manifest.json', 'background.js', 'content.js',
     'worker/state.js', 'worker/tabs.js',
     'utils/store.js', 'utils/engine-state.js',
-    'vendor/autoconsent/content.bundle.js',
+    'vendor/autoconsent/content.bundle.js', 'vendor/tldts/tldts.bundle.js',
+    'utils/site.js',
   ]) {
     assert.ok(shipped.includes(file), file);
   }

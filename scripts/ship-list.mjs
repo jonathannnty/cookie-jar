@@ -8,7 +8,7 @@ const REPO_ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Exactly the runtime files/dirs the manifest references.
 export const FILES = ['manifest.json', 'background.js', 'content.js'];
-export const DIRS = ['popup', 'options', 'fullpage', 'utils', 'worker', 'styles', 'vendor/autoconsent', 'figma/svg'];
+export const DIRS = ['popup', 'options', 'fullpage', 'utils', 'worker', 'styles', 'vendor/autoconsent', 'vendor/tldts', 'figma/svg'];
 // Icon assets the UI uses — manifest PNGs plus the cookie-*.svg thumbnails
 // referenced by popup/options. Excludes any dev-only HTML in icons/.
 const ICON_EXTS = new Set(['.png', '.svg']);

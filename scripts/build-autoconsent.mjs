@@ -48,3 +48,19 @@ if (existsSync(licenseSrc)) {
 }
 
 console.log('autoconsent build complete ->', outDir);
+
+// tldts (Public Suffix List) for site identity: one IIFE defining `var tldts`.
+const tldtsOut = path.join(root, 'vendor', 'tldts');
+mkdirSync(tldtsOut, { recursive: true });
+await build({
+  entryPoints: { 'tldts.bundle': path.join(root, 'src/tldts/entry.js') },
+  bundle: true,
+  format: 'iife',
+  globalName: 'tldts',
+  platform: 'browser',
+  target: 'chrome120',
+  outdir: tldtsOut,
+  legalComments: 'inline',
+});
+copyFileSync(path.join(root, 'node_modules', 'tldts', 'LICENSE'), path.join(tldtsOut, 'LICENSE'));
+console.log('tldts build complete ->', tldtsOut);

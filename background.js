@@ -5,6 +5,8 @@ importScripts('./utils/prefs.js');
 importScripts('./utils/store.js');
 importScripts('./utils/engine-state.js');
 importScripts('./worker/state.js');
+importScripts('./vendor/tldts/tldts.bundle.js');
+importScripts('./utils/site.js');
 importScripts('./worker/tabs.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 

@@ -4,7 +4,7 @@ import { loadScripts } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
-const SCRIPTS = ['utils/store.js', 'utils/engine-state.js', 'worker/state.js', 'worker/tabs.js'];
+const SCRIPTS = ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/store.js', 'utils/engine-state.js', 'worker/state.js', 'worker/tabs.js'];
 
 // Loads the worker modules against a chrome stub; `wrap` can replace parts of the stub.
 function setup({ wrap = (c) => c, warnings = null } = {}) {
@@ -76,11 +76,11 @@ test('recordInit from a top frame sets the top fields and creates the doc', asyn
   const { clock, CJTabs } = setup();
   await CJTabs.recordInit({ ...TOP, tab: { id: 7, incognito: true } }, { enabled: true, top: true, url: TOP.url });
   assert.deepEqual(await CJTabs.getTab(7), {
-    incognito: true, topDocumentId: 'DOC-TOP', topUrl: TOP.url, topSite: 'www.shop.test',
+    incognito: true, topDocumentId: 'DOC-TOP', topUrl: TOP.url, topSite: 'shop.test',
     frameSites: [], unknown: false, needsReload: false, mark: null, inflight: null, seenTopDocs: [],
     docs: {
       'DOC-TOP': {
-        frameId: 0, top: true, prerender: false, url: TOP.url, site: 'www.shop.test',
+        frameId: 0, top: true, prerender: false, url: TOP.url, site: 'shop.test',
         engine: { state: 'detecting', cmp: null, isCosmetic: false, at: clock.now() }, leftAlone: null,
       },
     },
@@ -96,7 +96,7 @@ test('recordInit from a sub-frame adds its doc and leaves the top fields alone',
   await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
   await CJTabs.recordInit({ ...SUB, documentId: 'DOC-SUB-2' }, { enabled: true, top: false, url: SUB.url });
   tab = await CJTabs.getTab(7);
-  assert.deepEqual([tab.topDocumentId, tab.topUrl, tab.topSite], ['DOC-TOP', TOP.url, 'www.shop.test']);
+  assert.deepEqual([tab.topDocumentId, tab.topUrl, tab.topSite], ['DOC-TOP', TOP.url, 'shop.test']);
   assert.deepEqual(tab.docs['DOC-SUB'], {
     frameId: 4, top: false, prerender: false, url: SUB.url, site: 'widget.test',
     engine: { state: 'disabled', cmp: null, isCosmetic: false, at: clock.now() }, leftAlone: null,

@@ -16,6 +16,7 @@
     "@duckduckgo/autoconsent": "18.14.0",
     "archiver": "^7.0.0",
     "esbuild": "^0.23.0",
-    "playwright": "^1.45.0"
+    "playwright": "^1.45.0",
+    "tldts": "7.6.4"
   }
 }
