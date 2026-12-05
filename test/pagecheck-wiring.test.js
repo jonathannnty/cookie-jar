@@ -260,6 +260,8 @@ test('the automatic pause takes the engine style off every frame of the other ta
   assert.deepEqual(h.styleRemovals(), [
     { target: { tabId: 1, documentIds: ['A'] }, args: STYLE },
     { target: { tabId: 2, documentIds: ['T2', 'T2F'] }, args: STYLE },
+    // Tab 2's own check, at its gate (5 s): the site's banners are off.
+    { target: { tabId: 2, documentIds: ['T2'] }, args: STYLE },
   ], 'not tab 3, where the site is only a frame, nor tab 4, in incognito');
   // The record and tab 1's mark are as tab 1's step back left them.
   assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + WEEK } });
@@ -270,6 +272,74 @@ test('the automatic pause takes the engine style off every frame of the other ta
   assert.equal(plain(await h.bg.get('CJTabs').getTab(2)).mark, null);
   const decision = await h.policy(2);
   assert.deepEqual([decision.mode, names(decision)], ['banners-off', ['auto-page-covered']]);
+});
+
+test("a banner action in another tab that lands after the sweep: that tab's check takes its own style off at its gate", async () => {
+  // The other tab's banner was decided while the policy was still active there, but its
+  // engine applies the hide (and reports done) only after tab 1's step back swept the
+  // site's tabs. With a stand-down reason beside the automatic pause, the same.
+  for (const standDown of [false, true]) {
+    const h = setup();
+    const PAGE_2 = 'https://shop.example/b';
+    const tab2 = { id: 2, windowId: 1, active: false, incognito: false, url: PAGE_2 };
+    const T2 = { tab: tab2, frameId: 0, documentId: 'T2', url: PAGE_2 };
+    h.chrome._.addTab(tab2);
+    h.chrome._.setFrames(2, [{ frameId: 0, parentFrameId: -1, documentId: 'T2', url: PAGE_2, documentLifecycle: 'active' }]);
+    await h.commit('T2', PAGE_2, 2);
+    h.samples.push(COVERED(3), COVERED(3));
+    await h.bannerDone(); // tab 1, at 0 s
+    await h.clock.advance(3500);
+    await h.message({ type: 'init', url: PAGE_2 }, T2);
+    await h.message({ type: 'popupFound', cmp: 'cwarn', url: PAGE_2 }, T2);
+    assert.deepEqual(h.sent('optOut').map((s) => s.tabId), [1, 2], 'both tabs were acted on');
+    await h.clock.advance(1000); // 4.5 s: tab 1 steps back, and the sweep reaches tab 2
+    const STYLE = [['autoconsent-css-rules']];
+    assert.deepEqual(h.styleRemovals(), [
+      { target: { tabId: 1, documentIds: ['A'] }, args: STYLE }, { target: { tabId: 2, documentIds: ['T2'] }, args: STYLE },
+    ]);
+    const pauses = h.autoPauses();
+    if (standDown) await h.bg.get('CJTabs').updateTab(2, (tab) => Object.assign(tab, { needsReload: true }));
+    const decision = await h.policy(2);
+    assert.deepEqual(names(decision), standDown ? ['needs-reload', 'auto-page-covered'] : ['auto-page-covered']);
+    // Only now does tab 2's engine report its banner done.
+    await h.message({ type: 'autoconsentDone', cmp: 'cwarn', isCosmetic: true, url: PAGE_2 }, T2);
+    await h.clock.advance(1500); // tab 2's check reaches its gate
+    assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 2, documentIds: ['T2'] }, args: STYLE }], `stand-down: ${standDown}`);
+    // Nothing else: no sample, no record, no mark.
+    await h.clock.advance(20000);
+    assert.equal(h.styleRemovals().length, 3);
+    assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').filter((s) => s.tabId === 2), []);
+    assert.deepEqual(h.autoPauses(), pauses, "tab 1's record, as its step back wrote it");
+    assert.equal(plain(await h.bg.get('CJTabs').getTab(2)).mark, null);
+  }
+});
+
+test("a document's done that comes while its tab steps back reaches the gate, not the finished check", async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone(); // A's banner, at 0 s
+  // The engine finds a banner in sub-frame B too, and Cookie Jar sends optOut there.
+  await h.message({ type: 'init', url: FRAME_URL }, h.B);
+  await h.message({ type: 'popupFound', cmp: 'cwarn', url: FRAME_URL }, h.B);
+  assert.deepEqual(h.sent('optOut').map((s) => s.options), [{ documentId: 'A' }, { documentId: 'B' }]);
+  // B's engine reports done while tab 1 steps back: as the step back takes the style off A.
+  let late = null;
+  h.chrome._.onExecuteScript(() => {
+    late = late || h.chrome._.emit('runtime.onMessage', { type: 'autoconsentDone', cmp: 'cwarn', isCosmetic: true, url: FRAME_URL }, h.B);
+    return undefined;
+  });
+  await h.clock.advance(4500);
+  assert.ok(late, 'B reported during the step back');
+  const STYLE = [['autoconsent-css-rules']];
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: STYLE }]);
+  await h.clock.advance(1500); // B's own check reaches its gate: the site's banners are off
+  assert.deepEqual(h.styleRemovals(), [
+    { target: { tabId: 1, documentIds: ['A'] }, args: STYLE }, { target: { tabId: 1, documentIds: ['B', 'A'] }, args: STYLE },
+  ]);
+  await h.clock.advance(20000);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2, "A's check sampled twice; B's sampled nothing");
+  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.equal(h.badges().filter((text) => text === '!').length, 1, 'one mark');
 });
 
 test("the automatic pause goes to the store of the tab as Chrome reports it, not the tab record's", async () => {

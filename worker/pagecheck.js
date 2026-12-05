@@ -10,8 +10,10 @@
 // steps back: the engine's style leaves, so the banner returns for the person; banner
 // handling is off for the site for 7 days (`autoPauses`), and the tab shows '!'. The
 // engine's style also leaves the other open tabs whose top page is on the site, as a
-// pause of the person's would. A local site gets the style removal only: no automatic
-// pause, so no mark. The page's own styles are never touched, and nothing unlocks it.
+// pause of the person's would; a tab whose engine acted too late for that sweep takes
+// its own style off when its check starts. A local site gets the style removal only:
+// no automatic pause, so no mark. The page's own styles are never touched, and
+// nothing unlocks it.
 // An automatic pause made in incognito lives in session `incognitoAutoPauses` only; the
 // store is the tab's as Chrome reports it (incognitoOf).
 const CJPageCheck = (() => {
@@ -134,7 +136,17 @@ const CJPageCheck = (() => {
 
   async function run(tabId, top, check) {
     await wait(SETTLE_MS);
-    if ((await CJPolicy.forTab(tabId)).mode !== 'active') return;
+    const { mode, reasons } = await CJPolicy.forTab(tabId);
+    // The site's banners went off automatically (another tab's check stepped back) after
+    // the engine here was let act: its style leaves this tab's documents too, as the
+    // step back's sweep would have taken it had it come later. A stand-down reason
+    // beside the pause changes nothing. Nothing is recorded and no mark comes: the
+    // policy's reason explains.
+    if (reasons.some((r) => AUTO_REASONS.has(r.reason))) {
+      await CJPauses.removeEngineStyles(tabId, [...new Set([...check.documentIds, top])], STYLE_IDS);
+      return;
+    }
+    if (mode !== 'active') return;
     const a = await sampleWhenLoaded(tabId, top);
     if (!a || a === GONE) return;
     await wait(GAP_MS);
@@ -148,14 +160,25 @@ const CJPageCheck = (() => {
       return Boolean(doc && doc.engine && doc.engine.isCosmetic);
     });
     const locked = cosmetic && a.locked === true && b.locked === true;
-    if (covered || locked) await stepBack(tabId, top, record, check.documentIds, covered ? 'auto-page-covered' : 'auto-page-locked');
+    if (!covered && !locked) return;
+    // The check ends here: a document of the page that reports done from now on starts
+    // its own, which stops at the gate above once the pause is written, and takes its
+    // style off. Joining this one, its style would stay.
+    end(top, check);
+    await stepBack(tabId, top, record, check.documentIds, covered ? 'auto-page-covered' : 'auto-page-locked');
+  }
+
+  // The check under way for the page whose top document is top ends, if it is check.
+  function end(top, check) {
+    if (checks.get(top) === check) checks.delete(top);
   }
 
   // autoconsentDone from documentId: the engine has acted on its banner. One check for
   // each page: a document of the page that reports while the check is under way joins
-  // it (its style leaves too, and its cosmetic action counts). Nothing for a document
-  // the tab's record no longer holds (its page is gone). Resolves when the check it
-  // started has ended, or at once when it joined one; never rejects.
+  // it (its style leaves too, and its cosmetic action counts), until the check steps
+  // back. Nothing for a document the tab's record no longer holds (its page is gone).
+  // Resolves when the check it started has ended, or at once when it joined one; never
+  // rejects.
   async function afterDone(tabId, documentId) {
     try {
       const record = await recordOf(tabId);
@@ -171,7 +194,7 @@ const CJPageCheck = (() => {
       try {
         await run(tabId, top, check);
       } finally {
-        checks.delete(top);
+        end(top, check);
       }
     } catch (e) {
       console.warn('Cookie Jar: the page check failed', e);
