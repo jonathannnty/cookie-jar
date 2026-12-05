@@ -491,26 +491,25 @@ const RESTORED_FRAMES = [
   frameOf(sender(9, 'PRE', 'https://prerendered.example/'), -1, 'prerender'),
 ];
 
+// Where CJPauses.removeEngineStyles ran executeScript so far.
+const styleRemovals = (h) => h.chrome._.calls.filter((c) => c.api === 'scripting.executeScript').map((c) => plain(c.args[0].target));
+
 test('a back/forward cache restore rebuilds frameSites and, on a stood-down site, removes engine styles', async () => {
   const h = setup({ sync: { pausedDomains: ['www.shop.example'] }, frames: RESTORED_FRAMES });
-  const removed = [];
-  h.bg.ctx.CJPauses = { removeEngineStyles: async (tabId, documentIds) => { removed.push([tabId, documentIds]); } };
   const frameReads = () => h.chrome._.calls.filter((c) => c.api === 'webNavigation.getAllFrames').length;
   await h.commit('A', TOP_URL);
   await h.commit('C', NEXT_URL);
   await h.commit('D', TOP_URL, { transitionQualifiers: ['forward_back'] }); // back, but to a new document
   assert.equal(frameReads(), 0, 'not a restore');
-  assert.deepEqual(removed, []);
+  assert.deepEqual(styleRemovals(h), []);
 
   await h.commit('A', TOP_URL, { transitionQualifiers: ['forward_back'] }); // A again, from the cache
   assert.deepEqual((await h.record()).frameSites, ['shop.example', 'widget.example']);
-  assert.deepEqual(removed, [[1, 'all']]);
+  assert.deepEqual(styleRemovals(h), [{ tabId: 1, allFrames: true }]);
 });
 
 test('pageshow from the cache in the top frame runs the restore; an active site keeps its styles', async () => {
   const h = setup({ frames: RESTORED_FRAMES });
-  const removed = [];
-  h.bg.ctx.CJPauses = { removeEngineStyles: async (tabId, documentIds) => { removed.push([tabId, documentIds]); } };
   await h.start();
   const [listener] = h.chrome._.listeners('runtime.onMessage');
   let answered = false;
@@ -518,16 +517,18 @@ test('pageshow from the cache in the top frame runs the restore; an active site 
   await flush();
   assert.equal(answered, false);
   assert.deepEqual((await h.record()).frameSites, ['shop.example', 'widget.example']);
-  assert.deepEqual(removed, []);
+  assert.deepEqual(styleRemovals(h), []);
 });
 
-test('a restore on a stood-down site before pauses can remove styles (Task 9) warns nothing', async (t) => {
+test('a restore whose style removal fails warns nothing', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
   const h = setup({ sync: { pausedDomains: ['www.shop.example'] }, frames: RESTORED_FRAMES });
+  h.chrome._.onExecuteScript(() => { throw new Error('Frame with ID 0 is showing error page'); });
   await h.commit('A', TOP_URL);
   await h.commit('C', NEXT_URL);
   await h.commit('A', TOP_URL, { transitionQualifiers: ['forward_back'] });
   assert.deepEqual((await h.record()).frameSites, ['shop.example', 'widget.example']);
+  assert.deepEqual(styleRemovals(h), [{ tabId: 1, allFrames: true }], 'the removal was tried');
   assert.equal(warn.mock.callCount(), 0);
 });
 

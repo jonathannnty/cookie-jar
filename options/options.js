@@ -124,13 +124,19 @@ document.getElementById('btnReset').addEventListener('click', async () => {
 });
 
 // ── Export ─────────────────────────────────────────────
+// pausedSites: the sites paused outside incognito, this device's unsynced ones
+// included. pausedDomains: 1.1.2's paused hostnames, for 1.1.2 to read.
 document.getElementById('btnExport')?.addEventListener('click', async () => {
-  const data = await chrome.storage.sync.get(['preferences', 'customRules', 'pausedDomains']);
+  const [data, pauses] = await Promise.all([
+    chrome.storage.sync.get(['preferences', 'customRules', 'pausedDomains']),
+    chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false }),
+  ]);
   const payload = JSON.stringify({
     version: 1,
     exportedAt: new Date().toISOString(),
     preferences: data.preferences || null,
     customRules: data.customRules || null,
+    pausedSites: pauses?.sites || [],
     pausedDomains: data.pausedDomains || [],
   }, null, 2);
   const blob = new Blob([payload], { type: 'application/json' });
@@ -163,8 +169,10 @@ document.getElementById('importFile')?.addEventListener('change', async e => {
     if (parsed.customRules) {
       await chrome.storage.sync.set({ customRules: parsed.customRules });
     }
-    if (Array.isArray(parsed.pausedDomains)) {
-      await chrome.storage.sync.set({ pausedDomains: parsed.pausedDomains });
+    // Pauses from either format join this device's, through the worker's site check.
+    const sites = [parsed.pausedSites, parsed.pausedDomains].filter(Array.isArray).flat();
+    if (sites.length) {
+      await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
     }
     await load();
     setStatus('Imported ✓', 2500);

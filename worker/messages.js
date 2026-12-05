@@ -6,10 +6,6 @@
 // removeCookie, applyPreferences, tabBlockedCounts) stay in background.js until
 // Tasks 11 and 13 move them.
 const CJMessages = (() => {
-  async function setPausedDomains(set) {
-    await chrome.storage.sync.set({ pausedDomains: [...set] });
-  }
-
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
     GET_COOKIES: async (msg) => ({ cookies: await getClassifiedCookies(msg.url) }),
@@ -23,28 +19,28 @@ const CJMessages = (() => {
       }
       return { count: targets.length, removed };
     },
+    // site: the tab's site (eTLD+1), or null; the popup needs no site code of its own.
     GET_TAB: async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-      return { tab: tab || null };
+      return { tab: tab || null, site: tab ? CookieJarSite.siteOf(tab.url) : null };
     },
     APPLY_PREFS: async (msg) => {
       await applyPreferences(msg.url, msg.tabId);
       return { ok: true };
     },
     GET_TAB_BLOCKED_COUNT: async (msg) => ({ count: tabBlockedCounts.get(msg.tabId) || 0 }),
-    PAUSE_DOMAIN: async (msg) => {
-      const set = await CJPolicy.getPausedDomains();
-      set.add(msg.domain);
-      await setPausedDomains(set);
+    // A pause or resume is one writer task, queued as the message arrives (nothing is
+    // awaited first), so a resume sent right after a pause, unawaited, ends resumed.
+    PAUSE_SITE: (msg) => CJPauses.pause(msg.tabId),
+    RESUME_SITE: async (msg) => {
+      await CJPauses.resume(msg.site, Boolean(msg.incognito));
       return { ok: true };
     },
-    RESUME_DOMAIN: async (msg) => {
-      const set = await CJPolicy.getPausedDomains();
-      set.delete(msg.domain);
-      await setPausedDomains(set);
+    GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
+    IMPORT_PAUSES: async (msg) => {
+      await CJPauses.importSites(msg.sites, msg.mode);
       return { ok: true };
     },
-    GET_PAUSED_DOMAINS: async () => ({ domains: [...await CJPolicy.getPausedDomains()] }),
   };
 
   // The types answered here. Any other message (CONTENT_READY, PAGE_EVENT, ...) gets no reply.

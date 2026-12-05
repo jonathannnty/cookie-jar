@@ -35,7 +35,7 @@ test('clock clearTimeout cancels a pending timer', async () => {
 
 test('sync storage rejects an item over the quota', async () => {
   const chrome = createChrome({ clock: createClock() });
-  await assert.rejects(chrome.storage.sync.set({ big: 'x'.repeat(9000) }), /QUOTA_BYTES_PER_ITEM/);
+  await assert.rejects(chrome.storage.sync.set({ big: 'x'.repeat(9000) }), /^Error: Resource::kQuotaBytesPerItem quota exceeded$/);
   assert.equal(chrome._.storage.sync.big, undefined);
 });
 

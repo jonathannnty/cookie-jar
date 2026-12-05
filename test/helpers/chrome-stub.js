@@ -83,7 +83,8 @@ function createHandlers(ctl, fire) {
       if (areaName === 'sync') {
         for (const [k, v] of Object.entries(items)) {
           if (JSON.stringify(k).length + JSON.stringify(v).length > ctl.syncItemQuota) {
-            throw new Error('QUOTA_BYTES_PER_ITEM quota exceeded');
+            // Chrome 149's text (older versions said 'QUOTA_BYTES_PER_ITEM quota exceeded').
+            throw new Error('Resource::kQuotaBytesPerItem quota exceeded');
           }
         }
       }

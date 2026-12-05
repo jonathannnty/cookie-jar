@@ -7,18 +7,20 @@ importScripts('./utils/engine-state.js');
 importScripts('./worker/state.js');
 importScripts('./vendor/tldts/tldts.bundle.js');
 importScripts('./utils/site.js');
+importScripts('./utils/pauses.js');
 importScripts('./utils/signin-list.js');
 importScripts('./utils/policy.js');
 importScripts('./utils/engine-config.js');
 importScripts('./worker/tabs.js');
 importScripts('./worker/policy.js');
+importScripts('./worker/pauses.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
 importScripts('./worker/messages.js');
 
-// Nothing to load at startup yet; startup work will chain onto this promise.
+// Startup work: 1.1.2's paused hostnames merge into pausedSites (it never rejects).
 // Every listener below is registered at top level and waits for it first.
-CJState.ready = Promise.resolve();
+CJState.ready = CJPauses.migrate();
 
 // ── Per-tab blocked-cookie counts (in-memory, cleared on navigation) ──────
 const tabBlockedCounts = new Map();
@@ -199,6 +201,13 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   await CJTabs.onTabReplaced(replacedTabId, tabId);
+});
+
+// Auto-reject turned off in sync preferences applies live: the engine's styles leave
+// open pages (CJPauses.onStorageChanged).
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  await CJState.ready;
+  await CJPauses.onStorageChanged(changes, area);
 });
 
 // ── Real-time cookie interception ──────────────────────────────────────────

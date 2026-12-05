@@ -195,15 +195,16 @@ test('closing a tab deletes its record and nothing else', async () => {
 test('popup messages are answered through CJMessages; other messages get no reply', async () => {
   const h = setup();
   const ask = async (msg) => plain(await h.chrome._.emit('runtime.onMessage', msg, {}));
-  assert.deepEqual(await ask({ type: 'GET_PAUSED_DOMAINS' }), { domains: [] });
-  assert.deepEqual(await ask({ type: 'PAUSE_DOMAIN', domain: 'www.shop.example' }), { ok: true });
-  assert.deepEqual(await ask({ type: 'GET_PAUSED_DOMAINS' }), { domains: ['www.shop.example'] });
-  assert.deepEqual(await ask({ type: 'RESUME_DOMAIN', domain: 'www.shop.example' }), { ok: true });
-  assert.deepEqual(h.chrome._.storage.sync.pausedDomains, []);
+  assert.deepEqual(await ask({ type: 'GET_PAUSES', incognito: false }), { sites: [], unsynced: [] });
+  assert.deepEqual(await ask({ type: 'PAUSE_SITE', tabId: 1 }), { site: 'shop.example', synced: true });
+  assert.deepEqual(await ask({ type: 'GET_PAUSES', incognito: false }), { sites: ['shop.example'], unsynced: [] });
+  assert.deepEqual(await ask({ type: 'RESUME_SITE', site: 'shop.example', incognito: false }), { ok: true });
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, []);
   assert.deepEqual(await ask({ type: 'GET_TAB_BLOCKED_COUNT', tabId: 1 }), { count: 0 });
 
   const [listener] = h.chrome._.listeners('runtime.onMessage');
-  for (const msg of [{ type: 'CONTENT_READY', legacyTraces: false }, { type: 'NOT_A_TYPE' }, null, { type: 'report', state: { lifecycle: 'started' } }]) {
+  const removed = [{ type: 'GET_PAUSED_DOMAINS' }, { type: 'PAUSE_DOMAIN', domain: 'www.shop.example' }, { type: 'RESUME_DOMAIN', domain: 'www.shop.example' }];
+  for (const msg of [{ type: 'CONTENT_READY', legacyTraces: false }, { type: 'NOT_A_TYPE' }, null, { type: 'report', state: { lifecycle: 'started' } }, ...removed]) {
     let answered = false;
     assert.equal(listener(msg, TOP, () => { answered = true; }), false, JSON.stringify(msg));
     await flush();

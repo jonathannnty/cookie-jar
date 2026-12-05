@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hardware store</title>
+<!-- A cookie warning the engine's cosmetic "cwarn" rule recognises: a fixed
+     #cwarn-box at the bottom of the page, holding #cwarn-button. The rule's opt-out
+     only hides the box, with the engine's style#autoconsent-css-rules. Every pageshow
+     is kept in window.__pageshows as {persisted, at}, so a scenario that goes back to
+     this page can tell whether it came from the back/forward cache, and when. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #cwarn-box { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hardware store</h1>
+  <p>Tools, parts and paint.</p>
+</main>
+<div id="cwarn-box">
+  <p>This site uses cookies.</p>
+  <button type="button" id="cwarn-button">OK</button>
+</div>
+<script>
+  window.__pageshows = [];
+  addEventListener('pageshow', (event) => { window.__pageshows.push({ persisted: event.persisted, at: Date.now() }); });
+</script>
+</body>
+</html>

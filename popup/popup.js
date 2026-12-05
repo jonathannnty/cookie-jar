@@ -37,6 +37,7 @@ const TOGGLE_CATS = {
 
 let currentPrefs = null;
 let currentTab   = null;
+let currentSite  = null; // the tab's site (eTLD+1), from GET_TAB
 
 // ── Helpers ────────────────────────────────────────────
 function bg(msg) {
@@ -81,8 +82,9 @@ function syncSettingsToggles() {
 
 // ── Load current tab info ──────────────────────────────
 async function loadTabInfo() {
-  const { tab } = await bg({ type: 'GET_TAB' });
+  const { tab, site } = await bg({ type: 'GET_TAB' });
   currentTab = tab;
+  currentSite = site || null;
 
   const label = document.getElementById('siteLabel');
   if (!tab?.url?.startsWith('http')) {
@@ -108,15 +110,16 @@ async function loadTabInfo() {
 }
 
 // ── Pause state ────────────────────────────────────────
+// A pause covers the tab's whole site. Incognito comes from the tab: the popup is
+// never an incognito page itself, even when opened from an incognito window.
 async function loadPauseState() {
   const btn = document.getElementById('btnPause');
   if (!btn) return;
-  if (!currentTab?.url?.startsWith('http')) return;
+  if (!currentTab?.url?.startsWith('http') || !currentSite) return;
 
   try {
-    const domain = new URL(currentTab.url).hostname;
-    const { domains } = await bg({ type: 'GET_PAUSED_DOMAINS' });
-    const paused = (domains || []).includes(domain);
+    const { sites } = await bg({ type: 'GET_PAUSES', incognito: Boolean(currentTab.incognito) });
+    const paused = (sites || []).includes(currentSite);
     btn.classList.toggle('paused', paused);
     btn.title = paused ? 'Resume protection on this site' : 'Pause protection on this site';
     btn.style.display = '';
@@ -126,20 +129,21 @@ async function loadPauseState() {
 }
 
 document.getElementById('btnPause')?.addEventListener('click', async () => {
-  if (!currentTab?.url?.startsWith('http')) return;
+  if (!currentTab?.url?.startsWith('http') || !currentSite) return;
   const btn = document.getElementById('btnPause');
-  const domain = new URL(currentTab.url).hostname;
   const wasPaused = btn.classList.contains('paused');
   if (wasPaused) {
-    await bg({ type: 'RESUME_DOMAIN', domain });
+    await bg({ type: 'RESUME_SITE', site: currentSite, incognito: Boolean(currentTab.incognito) });
     btn.classList.remove('paused');
     btn.title = 'Pause protection on this site';
-    toast(`Protection resumed on ${domain}`);
+    toast(`Protection resumed on ${currentSite}`);
   } else {
-    await bg({ type: 'PAUSE_DOMAIN', domain });
+    const reply = await bg({ type: 'PAUSE_SITE', tabId: currentTab.id });
+    if (!reply?.site) return; // the tab has no web page now
+    currentSite = reply.site;
     btn.classList.add('paused');
     btn.title = 'Resume protection on this site';
-    toast(`Protection paused on ${domain}`);
+    toast(`Protection paused on ${currentSite}`);
   }
 });
 

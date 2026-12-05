@@ -11,6 +11,8 @@ import { listShipped } from '../../scripts/ship-list.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const POLL_MS = 200;
+// How long cleanup waits for the browser to close before it moves on.
+const CLOSE_TIMEOUT_MS = 15000;
 // Extension dirs made by prepareExtension. The launch that uses one removes it
 // on close, so prepare a fresh dir for each launch.
 const prepared = new Set();
@@ -64,13 +66,25 @@ export async function prepareExtension({ ref } = {}) {
   return dir;
 }
 
+// context.close(), or a rejection once it has taken CLOSE_TIMEOUT_MS: a stuck Chromium
+// shutdown must not hang the run.
+function closeContext(context) {
+  if (!context) return undefined;
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`context.close() did not finish within ${CLOSE_TIMEOUT_MS} ms`)), CLOSE_TIMEOUT_MS);
+  });
+  return Promise.race([context.close(), timeout]).finally(() => clearTimeout(timer));
+}
+
 // Closes the browser, then removes the profile and the prepared extension dir. It never
 // throws, so cleanup can't fail or mask a scenario: every step runs, and any failures
-// are warned about once. A temp dir left behind (a Windows file lock) is acceptable.
+// (a close that hangs included) are warned about once. A temp dir left behind (a
+// Windows file lock) is acceptable.
 async function cleanUp(context, profile, extensionDir) {
   const errors = [];
   const steps = [
-    () => context?.close(),
+    () => closeContext(context),
     () => removeDir(profile),
     () => { if (prepared.delete(extensionDir)) removeDir(extensionDir); },
   ];
@@ -85,19 +99,22 @@ async function cleanUp(context, profile, extensionDir) {
 }
 
 // Chromium (new headless) with a temp profile; *.test hosts resolve to 127.0.0.1.
+// Playwright turns the back/forward cache off; bfcache: true keeps it on.
 // close() closes the browser and removes the profile and the prepared extension dir;
 // it never throws (see cleanUp).
-export async function launch({ extensionDir, withExtension = true } = {}) {
+export async function launch({ extensionDir, withExtension = true, bfcache = false } = {}) {
   if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
     throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
   }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cj-profile-'));
   const args = ['--host-resolver-rules=MAP *.test 127.0.0.1'];
   if (withExtension) args.unshift(`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`);
+  const options = { channel: 'chromium', headless: true, args };
+  if (bfcache) options.ignoreDefaultArgs = ['--disable-back-forward-cache'];
   let context;
   let sw = null;
   try {
-    context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true, args });
+    context = await chromium.launchPersistentContext(profile, options);
     if (withExtension) sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   } catch (err) {
     // Clean up everything, but report the launch failure, not a cleanup failure.

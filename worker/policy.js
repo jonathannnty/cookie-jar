@@ -2,10 +2,11 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The worker's policy decisions: builds the CookieJarPolicy.decide input for a
-// frame or a whole tab from storage and the tab record. forFrame and forTab read
-// the record through the writer, so never call them from inside a writer task.
-// Also the one home of the prefs and paused-domain readers, which the cookie code
-// in background.js uses too.
+// frame or a whole tab from storage, the tab record and the person's pauses
+// (CJPauses). forFrame and forTab read the record through the writer, so never call
+// them from inside a writer task. Also the one home of the prefs reader, and of the
+// 1.1.2 paused-hostname reader that the cookie code in background.js uses until it is
+// replaced.
 const CJPolicy = (() => {
   // Preferences live in sync storage; an older install kept them in local, so
   // they are copied to sync on first read.
@@ -31,11 +32,6 @@ const CJPolicy = (() => {
     } catch {
       return new Set();
     }
-  }
-
-  // The paused hostnames as sites (eTLD+1); entries that name no host are dropped.
-  async function pausedSites() {
-    return [...await getPausedDomains()].map((host) => CookieJarSite.siteOf(host)).filter(Boolean);
   }
 
   // The tab record, read behind every change already queued on the writer, so a
@@ -75,7 +71,10 @@ const CJPolicy = (() => {
   // The decide input for a frame at url, or for the top page when url is undefined.
   // A tab with no known top page counts the frame as its own top.
   async function inputFor(tabId, url, hint = {}) {
-    const [{ record, topUrl, incognito }, prefs, paused] = await Promise.all([topOf(tabId, hint), getPrefs(), pausedSites()]);
+    const [{ record, topUrl, incognito }, prefs] = await Promise.all([topOf(tabId, hint), getPrefs()]);
+    // Read once the record is, behind every change queued on the writer: a pause queued
+    // before this decision counts. Incognito pauses count only for an incognito tab.
+    const paused = await CJPauses.effective(incognito);
     const frameUrl = url === undefined ? topUrl : url;
     return {
       url: frameUrl,
@@ -83,7 +82,7 @@ const CJPolicy = (() => {
       incognito,
       now: CJState.now(),
       prefs,
-      pausedSites: paused,
+      pausedSites: [...paused],
       autoPauses: {}, // Tasks 9 to 14 add the auto records
       tab: record && flagsApply(record, hint) ? { unknown: Boolean(record.unknown), needsReload: Boolean(record.needsReload) } : null,
       access: 'ok',

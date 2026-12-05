@@ -162,11 +162,13 @@ const CJEngine = (() => {
   }
 
   // Frame sites again for a page back from the back/forward cache, and no engine
-  // styles left on it where Cookie Jar now stands down. CJPauses comes with Task 9.
+  // styles left on it where Cookie Jar now stands down: in all its frames when the
+  // tab's policy is not active, else in the frames of paused sites. A pause made while
+  // the page sat in the cache could not reach it there, so it applies now.
   async function onRestore(tabId, _documentId) {
     await CJTabs.refreshFrameSites(tabId);
-    if (typeof CJPauses === 'undefined') return;
     if ((await CJPolicy.forTab(tabId)).mode !== 'active') await CJPauses.removeEngineStyles(tabId, 'all');
+    else await CJPauses.removeEngineStylesInPausedFrames(tabId);
   }
 
   // content.js's PAGE_EVENT, from a page's top frame: the prerendered page is shown
