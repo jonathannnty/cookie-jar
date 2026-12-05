@@ -27,6 +27,7 @@ async function load() {
 
 
   document.getElementById('autoApply').checked = currentPrefs.autoApply !== false;
+  document.getElementById('runOnLocalSites').checked = currentPrefs.runOnLocalSites === true;
   document.getElementById('simpleOptional').checked = currentPrefs.simple.optional ?? false;
 
   const autoConsentEnabled = currentPrefs.autoConsent?.enabled !== false;
@@ -95,6 +96,11 @@ function applySavedToAdvanced() {
 // ── Listen for simple changes ──────────────────────────
 document.getElementById('autoApply').addEventListener('change', e => {
   currentPrefs.autoApply = e.target.checked;
+  setStatus('Unsaved changes');
+});
+
+document.getElementById('runOnLocalSites').addEventListener('change', e => {
+  currentPrefs.runOnLocalSites = e.target.checked;
   setStatus('Unsaved changes');
 });
 
