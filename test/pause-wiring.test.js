@@ -114,9 +114,57 @@ test('an incognito pause stays in session storage and does not hold regular cook
   assert.deepEqual(await h.message({ type: 'GET_PAUSES', incognito: false }), { sites: ['other.org'], unsynced: [] });
   assert.deepEqual(await h.message({ type: 'GET_PAUSES', incognito: true }), { sites: ['example.com', 'other.org'], unsynced: [] });
 
+  // Resuming it in incognito clears the incognito pause. No regular pause held the site,
+  // so there is no regular pause to lift for this session either.
   await h.message({ type: 'RESUME_SITE', site: 'example.com', incognito: true });
   assert.deepEqual(h.chrome._.storage.session.incognitoPauses, []);
+  assert.equal(h.chrome._.storage.session.incognitoResumes, undefined);
   assert.deepEqual(h.chrome._.storage.sync.pausedSites, ['other.org']);
+});
+
+test('in incognito, resuming a regular pause lifts it for this incognito session only (R14)', async () => {
+  const h = setup({ tabs: [
+    { id: 1, url: 'https://www.example.com/', incognito: true }, { id: 2, url: 'https://example.com/' },
+  ], sync: { pausedSites: ['example.com'] } });
+  await h.ready();
+  const pausedIn = async (incognito) => (await h.message({ type: 'GET_PAUSES', incognito })).sites;
+  const diskWrites = () => h.chrome._.calls.filter((c) => /^storage\.(sync|local)\.(set|remove|clear)$/.test(c.api)).length;
+  assert.deepEqual(await pausedIn(true), ['example.com'], 'a regular pause counts in incognito');
+
+  const writesBefore = diskWrites();
+  const localBefore = structuredClone(h.chrome._.storage.local);
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: 'example.com', incognito: true }), { ok: true });
+  assert.deepEqual(await pausedIn(true), [], 'resumed in incognito');
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, ['example.com']);
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, ['example.com'], 'the regular pause stays');
+  assert.deepEqual(h.chrome._.storage.local, localBefore, 'local is untouched');
+  assert.equal(diskWrites(), writesBefore, 'nothing learned in incognito is written to disk');
+  assert.deepEqual(await pausedIn(false), ['example.com'], 'still paused outside incognito');
+  assert.equal((await h.CJPauses.heldState('1')).pausedSites.has('example.com'), false);
+  assert.equal((await h.CJPauses.heldState('0')).pausedSites.has('example.com'), true);
+
+  // A pause from a regular window applies everywhere again.
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 2 }), { site: 'example.com', synced: true });
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, []);
+  assert.deepEqual(await pausedIn(true), ['example.com'], 'paused in incognito again');
+
+  // So does a pause made in incognito, and an import.
+  await h.message({ type: 'RESUME_SITE', site: 'example.com', incognito: true });
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 1 }), { site: 'example.com', synced: true });
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, []);
+  assert.deepEqual(h.chrome._.storage.session.incognitoPauses, ['example.com']);
+  await h.message({ type: 'RESUME_SITE', site: 'example.com', incognito: true });
+  assert.deepEqual(h.chrome._.storage.session.incognitoPauses, []);
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, ['example.com']);
+  assert.deepEqual(await h.message({ type: 'IMPORT_PAUSES', sites: ['example.com'], mode: 'merge' }), { ok: true });
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, []);
+  assert.deepEqual(await pausedIn(true), ['example.com']);
+
+  // A regular resume tidies the session list too.
+  await h.message({ type: 'RESUME_SITE', site: 'example.com', incognito: true });
+  await h.message({ type: 'RESUME_SITE', site: 'example.com', incognito: false });
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, []);
+  assert.deepEqual([await pausedIn(false), await pausedIn(true)], [[], []]);
 });
 
 test('pausing removes engine styles in every frame of tabs on that site, and in frames of that site elsewhere', async () => {
@@ -154,6 +202,21 @@ test('pausing removes engine styles in every frame of tabs on that site, and in 
   ] });
   assert.deepEqual(await i.message({ type: 'PAUSE_SITE', tabId: 5 }), { site: 'inco.org', synced: true });
   assert.deepEqual(i.scriptTargets(), [{ tabId: 5, documentIds: ['G'] }, { tabId: 7, documentIds: ['K'] }]);
+});
+
+test('a document gone since getAllFrames costs only itself its style removal', async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://paused.com/', frames: [
+    frame(0, -1, 'A', 'https://paused.com/'), frame(1, 0, 'AD', 'https://ads.example/rotating'), frame(2, 0, 'C', 'https://other.net/c'),
+  ] }] });
+  // The ad frame has navigated since: Chrome refuses any call that lists its old document.
+  h.chrome._.onExecuteScript(({ target }) => {
+    if ((target.documentIds || []).includes('AD')) throw new Error('No document with id AD in tab with id 1');
+  });
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 1 }), { site: 'paused.com', synced: true });
+  assert.deepEqual(h.scriptRuns().map((injection) => plain(injection.target)), [
+    { tabId: 1, documentIds: ['A', 'AD', 'C'] },
+    { tabId: 1, documentIds: ['A'] }, { tabId: 1, documentIds: ['AD'] }, { tabId: 1, documentIds: ['C'] },
+  ]);
 });
 
 test('turning auto-reject off removes engine styles in every open web tab', async () => {
@@ -194,6 +257,23 @@ test('a pause holds cookies of frame sites inside the paused tab (G4)', async ()
   const P = h.bg.get('CookieJarPolicy');
   assert.equal(P.cookieHeld({ domain: '.tracker.net', name: '_t', path: '/' }, held), true);
   assert.equal(P.cookieHeld({ domain: '.ads.example', name: '_a', path: '/' }, held), false);
+});
+
+test('heldState reads only the tabs of its own cookie store', async () => {
+  const h = setup({ tabs: [
+    { id: 1, url: 'https://www.paused.com/', incognito: true, frames: [
+      frame(0, -1, 'A', 'https://www.paused.com/'), frame(1, 0, 'B', 'https://px.tracker.net/p'),
+    ] },
+    { id: 2, url: 'https://www.unknown.org/', incognito: true },
+  ], sync: { pausedSites: ['paused.com'] } });
+  await h.ready();
+  await h.CJTabs.updateTab(2, (tab) => Object.assign(tab, { topUrl: 'https://www.unknown.org/', topSite: 'unknown.org', unknown: true }));
+  const regular = await h.CJPauses.heldState('0');
+  assert.deepEqual(plain(regular.pausedFrameSites), new Set(), 'an incognito tab under a regular pause holds no regular cookies');
+  assert.deepEqual(plain(regular.narrowSites), new Set(), 'nor does an unknown incognito tab');
+  const incognito = await h.CJPauses.heldState('1');
+  assert.equal(incognito.pausedFrameSites.has('tracker.net'), true);
+  assert.deepEqual(plain(incognito.narrowSites), new Set(['unknown.org']));
 });
 
 test('heldState: unknown tabs hold their top site narrowly; runOnLocalSites follows the pref', async () => {
@@ -261,6 +341,33 @@ test('importing pauses merges or replaces, through the site normaliser', async (
   assert.deepEqual(h.chrome._.storage.sync.pausedDomains, ['www.kept.com']);
   assert.deepEqual(h.chrome._.storage.local.unsyncedPauses, ['local.com']);
   assert.deepEqual(await h.effective(false), ['kept.com', 'local.com']);
+});
+
+test('a replace import without a list of sites is refused and writes nothing', async () => {
+  const h = setup({
+    sync: { pausedSites: ['kept.com'], pausedDomains: ['www.legacy.com'] }, local: { unsyncedPauses: ['local.com'] },
+  });
+  await h.ready();
+  const writes = () => h.chrome._.calls.filter((c) => /^storage\.\w+\.(set|remove|clear)$/.test(c.api)).length;
+  const before = writes();
+  for (const sites of [undefined, null, 'kept.com', { 0: 'kept.com' }]) {
+    const reply = await h.message({ type: 'IMPORT_PAUSES', sites, mode: 'replace' });
+    assert.equal(reply.ok, false, `sites: ${JSON.stringify(sites)}`);
+    assert.equal(typeof reply.error, 'string');
+  }
+  assert.equal(writes(), before, 'nothing written');
+  assert.deepEqual(await h.effective(false), ['kept.com', 'legacy.com', 'local.com']);
+});
+
+test('an import applies at once: engine styles leave the frames of newly paused sites', async () => {
+  const h = setup({ tabs: [
+    { id: 1, url: 'https://www.fresh.com/', frames: [frame(0, -1, 'A', 'https://www.fresh.com/')] },
+    { id: 2, url: 'https://old.com/', frames: [frame(0, -1, 'B', 'https://old.com/')] },
+    { id: 3, url: 'https://news.org/', frames: [frame(0, -1, 'C', 'https://news.org/'), frame(1, 0, 'D', 'https://fresh.com/w')] },
+  ], sync: { pausedSites: ['old.com'] } });
+  await h.ready();
+  assert.deepEqual(await h.message({ type: 'IMPORT_PAUSES', sites: ['fresh.com', 'old.com'], mode: 'merge' }), { ok: true });
+  assert.deepEqual(h.scriptTargets(), [{ tabId: 1, documentIds: ['A'] }, { tabId: 3, documentIds: ['D'] }], 'old.com was paused already');
 });
 
 test('GET_TAB names the active tab\'s site for the popup', async () => {

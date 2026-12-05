@@ -104,8 +104,10 @@ test('bfcache-pause: a page back from the cache loses the styles of a site pause
   const backStart = Date.now();
   await page.goBack({ waitUntil: 'commit' }); // a page restored from the cache fires no load
   await page.waitForFunction((since) => (window.__pageshows || []).some((p) => p.at >= since), backStart, { polling: 50, timeout: 10000 });
-  // The navigation entry is the document's first load, so a page restored from the cache
-  // still reads 'navigate' there; navigation.activation tells how it was last shown.
+  // Only a restore from the cache tests anything here: pageshow.persisted says so. The
+  // rest goes in the skip message. (The navigation entry is the document's first load,
+  // so a restored page still reads 'navigate' there; navigation.activation says
+  // 'traverse'. notRestoredReasons says why a page was loaded anew instead.)
   const back = await page.evaluate((since) => {
     const entry = performance.getEntriesByType('navigation')[0];
     return {
@@ -115,10 +117,9 @@ test('bfcache-pause: a page back from the cache loses the styles of a site pause
       notRestoredReasons: entry.notRestoredReasons ? JSON.parse(JSON.stringify(entry.notRestoredReasons)) : null,
     };
   }, backStart);
-  const wentBack = back.entryType === 'back_forward' || back.activationType === 'traverse';
-  if (!wentBack || back.shown.persisted !== true) {
-    t.skip(`the page was not restored from the back/forward cache (navigation entry: ${back.entryType}, `
-      + `activation: ${back.activationType}, pageshow.persisted: ${back.shown.persisted}, `
+  if (back.shown.persisted !== true) {
+    t.skip(`the page was not restored from the back/forward cache (pageshow.persisted: ${back.shown.persisted}, `
+      + `navigation entry: ${back.entryType}, activation: ${back.activationType}, `
       + `notRestoredReasons: ${JSON.stringify(back.notRestoredReasons)})`);
     return;
   }

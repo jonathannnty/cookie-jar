@@ -125,18 +125,23 @@ document.getElementById('btnReset').addEventListener('click', async () => {
 
 // ── Export ─────────────────────────────────────────────
 // pausedSites: the sites paused outside incognito, this device's unsynced ones
-// included. pausedDomains: 1.1.2's paused hostnames, for 1.1.2 to read.
+// included; the synced list alone if the worker does not answer. pausedDomains:
+// 1.1.2's paused hostnames, for 1.1.2 to read.
 document.getElementById('btnExport')?.addEventListener('click', async () => {
-  const [data, pauses] = await Promise.all([
-    chrome.storage.sync.get(['preferences', 'customRules', 'pausedDomains']),
-    chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false }),
-  ]);
+  const data = await chrome.storage.sync.get(['preferences', 'customRules', 'pausedSites', 'pausedDomains']);
+  let pausedSites = data.pausedSites || [];
+  try {
+    const pauses = await chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false });
+    if (Array.isArray(pauses?.sites)) pausedSites = pauses.sites;
+  } catch {
+    // keep the synced list
+  }
   const payload = JSON.stringify({
     version: 1,
     exportedAt: new Date().toISOString(),
     preferences: data.preferences || null,
     customRules: data.customRules || null,
-    pausedSites: pauses?.sites || [],
+    pausedSites,
     pausedDomains: data.pausedDomains || [],
   }, null, 2);
   const blob = new Blob([payload], { type: 'application/json' });

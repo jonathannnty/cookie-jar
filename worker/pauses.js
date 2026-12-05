@@ -3,16 +3,18 @@
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The person's own pauses, by site, and what they do at once. A pause goes to sync
 // `pausedSites`; to local `unsyncedPauses` when sync is full (reported as not
-// synced); and to session `incognitoPauses` when made in incognito. 1.1.2's sync
+// synced); and to session `incognitoPauses` when made in incognito. A regular pause
+// resumed in incognito is lifted for that incognito session only, in session
+// `incognitoResumes`: nothing learned in incognito is written to disk. 1.1.2's sync
 // `pausedDomains` still counts, and is kept for devices on 1.1.2. Each change is one
 // task on the writer. A pause, or auto-reject turned off, takes the engine's own
 // style elements (style#autoconsent-*) out of the pages it covers; nothing else on a
 // page is touched.
 const CJPauses = (() => {
   const P = CookieJarPauses;
+  const { listOf } = P;
   const ENGINE_STYLE_IDS = ['autoconsent-css-rules', 'autoconsent-prehide'];
   const siteOf = (url) => CookieJarSite.siteOf(url);
-  const listOf = (value) => (Array.isArray(value) ? value : []);
 
   // Chrome rejects a storage.sync write over a quota with a message that names it.
   // Chrome 149 says 'Resource::kQuotaBytesPerItem quota exceeded' (or kQuotaBytes, or
@@ -28,12 +30,12 @@ const CJPauses = (() => {
     if (changed.length) await chrome.storage[area].set(Object.fromEntries(changed));
   }
 
-  // Every stored list effective() reads; incognitoPauses only for incognito.
+  // Every stored list effective() reads; the session lists only for incognito.
   async function stored(incognito) {
     const [sync, local, session] = await Promise.all([
       chrome.storage.sync.get(['pausedSites', 'pausedDomains']),
       chrome.storage.local.get('unsyncedPauses'),
-      incognito ? chrome.storage.session.get('incognitoPauses') : {},
+      incognito ? chrome.storage.session.get(['incognitoPauses', 'incognitoResumes']) : {},
     ]);
     return { ...sync, ...local, ...session };
   }
@@ -65,6 +67,14 @@ const CJPauses = (() => {
     });
   }
 
+  // The regular pauses of sites hold in incognito again: the sites leave
+  // incognitoResumes. For a pause from a regular window and for an import; a regular
+  // resume tidies the list with it. Session storage is memory, not disk.
+  async function unlift(sites) {
+    const session = await chrome.storage.session.get('incognitoResumes');
+    await writeLists('session', session, { incognitoResumes: listOf(session.incognitoResumes).filter((s) => !sites.includes(s)) });
+  }
+
   // PAUSE_SITE: pauses the site of the tab's page. Finding the site and every write are
   // one writer task, queued as soon as this is called; the styles go after it. synced
   // is false only when sync was full and the pause stays on this device. A tab with no
@@ -77,20 +87,24 @@ const CJPauses = (() => {
       if (!site) return { site: null, synced: true, incognito: false };
       const incognito = Boolean(tab.incognito);
       if (incognito) {
-        const session = await chrome.storage.session.get('incognitoPauses');
-        await writeLists('session', session, { incognitoPauses: P.add(session.incognitoPauses, site) });
+        const session = await chrome.storage.session.get(['incognitoPauses', 'incognitoResumes']);
+        await writeLists('session', session, {
+          incognitoPauses: P.add(session.incognitoPauses, site), incognitoResumes: P.remove(session.incognitoResumes, site),
+        });
         return { site, synced: true, incognito };
       }
       const sync = await chrome.storage.sync.get('pausedSites');
+      let synced = true;
       try {
         await writeLists('sync', sync, { pausedSites: P.add(sync.pausedSites, site) });
-        return { site, synced: true, incognito };
       } catch (e) {
         if (!isQuotaError(e)) throw e;
         const local = await chrome.storage.local.get('unsyncedPauses');
         await writeLists('local', local, { unsyncedPauses: P.add(local.unsyncedPauses, site) });
-        return { site, synced: false, incognito };
+        synced = false;
       }
+      await unlift([site]);
+      return { site, synced, incognito };
     });
     return done.then(async ({ site, synced, incognito }) => {
       if (site) await removeEngineStylesForSite(site, incognito);
@@ -99,15 +113,22 @@ const CJPauses = (() => {
   }
 
   // RESUME_SITE: one writer task, queued as soon as this is called. In incognito the
-  // session pause goes. Otherwise the synced and unsynced pauses go, and so do 1.1.2's
-  // hostnames on the site, so the startup merge cannot bring the pause back.
+  // incognito pause goes, and a regular pause of the site is lifted for this incognito
+  // session only (incognitoResumes), with no sync or local write. Otherwise the synced
+  // and unsynced pauses go, and so do 1.1.2's hostnames on the site, so the startup
+  // merge cannot bring the pause back.
   function resume(site, incognito) {
     return CJState.writer.run(async () => {
       const s = siteOf(site);
       if (!s) return;
       if (incognito) {
-        const session = await chrome.storage.session.get('incognitoPauses');
-        await writeLists('session', session, { incognitoPauses: P.remove(session.incognitoPauses, s) });
+        const [regular, session] = await Promise.all([
+          effective(false), chrome.storage.session.get(['incognitoPauses', 'incognitoResumes']),
+        ]);
+        await writeLists('session', session, {
+          incognitoPauses: P.remove(session.incognitoPauses, s),
+          incognitoResumes: regular.has(s) ? P.add(session.incognitoResumes, s) : listOf(session.incognitoResumes),
+        });
         return;
       }
       const [sync, local] = await Promise.all([
@@ -117,27 +138,39 @@ const CJPauses = (() => {
         pausedSites: P.remove(sync.pausedSites, s), pausedDomains: P.legacyAfterResume(sync.pausedDomains, s),
       });
       await writeLists('local', local, { unsyncedPauses: P.remove(local.unsyncedPauses, s) });
+      await unlift([s]);
     });
   }
 
   // IMPORT_PAUSES: sites (typed or from a file) through normaliseSiteInput; anything
   // that is not a site is dropped. 'merge' adds them to pausedSites. 'replace' makes
-  // them pausedSites, and keeps only the legacy hostnames and unsynced pauses on them.
-  function importSites(sites, mode) {
-    return CJState.writer.run(async () => {
+  // them pausedSites, and keeps only the legacy hostnames and unsynced pauses on them;
+  // without a list of sites it is refused and writes nothing. Like a pause from a
+  // regular window, an import holds in incognito too and applies at once: after the
+  // writer task, the styles leave the frames of the sites it newly pauses.
+  // Resolves {ok: true}, or {ok: false, error}.
+  async function importSites(sites, mode) {
+    if (mode === 'replace' && !Array.isArray(sites)) return { ok: false, error: 'replace needs a list of sites' };
+    const newlyPaused = await CJState.writer.run(async () => {
       const list = listOf(sites).map((s) => CookieJarSite.normaliseSiteInput(s)).filter(Boolean).reduce(P.add, []);
-      const sync = await chrome.storage.sync.get(['pausedSites', 'pausedDomains']);
-      if (mode !== 'replace') {
-        await writeLists('sync', sync, { pausedSites: list.reduce(P.add, listOf(sync.pausedSites)) });
-        return;
+      const [data, session] = await Promise.all([stored(false), chrome.storage.session.get('incognitoResumes')]);
+      if (mode === 'replace') {
+        const keep = new Set(list);
+        await writeLists('sync', data, {
+          pausedSites: list, pausedDomains: listOf(data.pausedDomains).filter((host) => keep.has(siteOf(host))),
+        });
+        await writeLists('local', data, { unsyncedPauses: listOf(data.unsyncedPauses).filter((s) => keep.has(s)) });
+      } else {
+        await writeLists('sync', data, { pausedSites: list.reduce(P.add, listOf(data.pausedSites)) });
       }
-      const keep = new Set(list);
-      const local = await chrome.storage.local.get('unsyncedPauses');
-      await writeLists('sync', sync, {
-        pausedSites: list, pausedDomains: listOf(sync.pausedDomains).filter((host) => keep.has(siteOf(host))),
-      });
-      await writeLists('local', local, { unsyncedPauses: listOf(local.unsyncedPauses).filter((s) => keep.has(s)) });
+      await unlift(list);
+      // Not paused before, or paused but lifted in incognito until now.
+      const before = P.effective(data, false);
+      const lifted = listOf(session.incognitoResumes);
+      return list.filter((s) => !before.has(s) || lifted.includes(s));
     });
+    if (newlyPaused.length) await removeStylesReached(new Set(newlyPaused), false);
+    return { ok: true };
   }
 
   // Runs in the page (isolated world): takes out the engine's style elements by id.
@@ -149,12 +182,22 @@ const CJPauses = (() => {
 
   // Takes the engine's style elements (ids) out of the tab's documents, or out of all
   // its frames. A tab or document that is gone, or cannot be scripted, is no error.
+  // Chrome refuses a whole call when one listed document has gone (a frame that
+  // navigated since getAllFrames, such as a rotating ad): then each goes on its own.
   async function removeEngineStyles(tabId, documentIds, ids = ENGINE_STYLE_IDS) {
-    if (Array.isArray(documentIds) && !documentIds.length) return;
-    const target = documentIds === 'all' ? { tabId, allFrames: true } : { tabId, documentIds };
-    try {
-      await chrome.scripting.executeScript({ target, func: removeStyleElements, args: [ids] });
-    } catch (_) { /* gone, or not scriptable */ }
+    const run = async (target) => {
+      try {
+        await chrome.scripting.executeScript({ target, func: removeStyleElements, args: [ids] });
+        return true;
+      } catch (_) {
+        return false; // gone, or not scriptable
+      }
+    };
+    if (documentIds === 'all') {
+      await run({ tabId, allFrames: true });
+    } else if (documentIds.length && !await run({ tabId, documentIds }) && documentIds.length > 1) {
+      await Promise.all(documentIds.map((documentId) => run({ tabId, documentIds: [documentId] })));
+    }
   }
 
   // The tab's showing web frames that the pauses of `sites` reach: every one when its
@@ -179,13 +222,18 @@ const CJPauses = (() => {
     return tabs.filter((tab) => !incognitoOnly || tab.incognito);
   }
 
-  // A new pause of site: engine styles leave every frame it reaches, in every tab. A
-  // pause made in incognito reaches incognito tabs only.
-  async function removeEngineStylesForSite(site, incognitoOnly) {
-    const sites = new Set([site]);
+  // Engine styles leave every frame that pauses of `sites` reach, in every tab, or in
+  // incognito tabs only.
+  async function removeStylesReached(sites, incognitoOnly) {
     await Promise.all((await openTabs(incognitoOnly)).map(async (tab) => {
       await removeEngineStyles(tab.id, (await framesReached(tab.id, sites)).map((f) => f.documentId));
     }));
+  }
+
+  // A new pause of site: engine styles leave every frame it reaches, in every tab. A
+  // pause made in incognito reaches incognito tabs only.
+  function removeEngineStylesForSite(site, incognitoOnly) {
+    return removeStylesReached(new Set([site]), incognitoOnly);
   }
 
   // A page back from the back/forward cache, whose own site is not paused: engine
@@ -211,15 +259,18 @@ const CJPauses = (() => {
 
   // What Cookie Jar holds back from deletion in cookie store storeId ('0' is the
   // regular one; any other is incognito's), in CookieJarPolicy.cookieHeld's shape: the
-  // paused sites; the sites of the frames those pauses reach in open tabs (G4); the top
-  // sites of tabs whose state is unknown; and whether local sites run.
+  // paused sites; the sites of the frames those pauses reach (G4); the top sites of
+  // tabs whose state is unknown; and whether local sites run. A store's cookies come
+  // only from its own tabs (regular ones for '0', incognito ones otherwise), so only
+  // those count.
   async function heldState(storeId) {
+    const incognito = storeId !== '0';
     const [pausedSites, prefs, records, tabs] = await Promise.all([
-      effective(storeId !== '0'), CJPolicy.getPrefs(), CJState.get('session', 'tabs', {}), openTabs(),
+      effective(incognito), CJPolicy.getPrefs(), CJState.get('session', 'tabs', {}), openTabs(),
     ]);
     const pausedFrameSites = new Set();
     const narrowSites = new Set();
-    await Promise.all(tabs.map(async (tab) => {
+    await Promise.all(tabs.filter((tab) => Boolean(tab.incognito) === incognito).map(async (tab) => {
       for (const f of await framesReached(tab.id, pausedSites)) pausedFrameSites.add(siteOf(f.url));
       const record = records[String(tab.id)];
       // A record made before its page is known has no topSite yet: the tab's URL tells.

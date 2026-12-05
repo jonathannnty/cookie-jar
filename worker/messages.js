@@ -37,10 +37,8 @@ const CJMessages = (() => {
       return { ok: true };
     },
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
-    IMPORT_PAUSES: async (msg) => {
-      await CJPauses.importSites(msg.sites, msg.mode);
-      return { ok: true };
-    },
+    // {ok: true}, or {ok: false, error} for a replace without a list of sites.
+    IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),
   };
 
   // The types answered here. Any other message (CONTENT_READY, PAGE_EVENT, ...) gets no reply.
