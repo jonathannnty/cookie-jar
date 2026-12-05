@@ -144,3 +144,57 @@ test('migrateCustomRules: later wins, clean input unchanged, bad input passed th
   const nodomains = { maxAgeDays: 1 };
   assert.deepEqual(plain(R.migrateCustomRules(nodomains)), { rules: nodomains, changed: false });
 });
+
+// Fix round 1
+test('migrateCustomRules keeps override insertion order, so clean input is unchanged', () => {
+  const clean = { domains: [{ domain: 'a.com', overrides: { analytics: false, tracking: true } }], maxAgeDays: null, blockedPatterns: [] };
+  const out = R.migrateCustomRules(clean);
+  assert.equal(out.changed, false);
+  assert.deepEqual(plain(Object.keys(out.rules.domains[0].overrides)), ['analytics', 'tracking']);
+  const merged = R.migrateCustomRules({ domains: [
+    { domain: 'a.com', overrides: { functional: true, tracking: true } },
+    { domain: 'a.com', overrides: { analytics: false, tracking: false } },
+  ] });
+  assert.deepEqual(plain(Object.keys(merged.rules.domains[0].overrides)), ['functional', 'tracking', 'analytics']);
+  assert.equal(merged.rules.domains[0].overrides.tracking, false);
+});
+
+test('a rules entry with no domain never applies to a cookie with no site', () => {
+  const rules = { domains: [{ overrides: { tracking: true } }, { domain: null, overrides: { tracking: true } }] };
+  for (const site of [null, undefined]) {
+    assert.equal(R.shouldDelete({ category: 'tracking' }, simpleStrict, rules, { name: '_fbp', domain: '', site, now: NOW }), true);
+  }
+});
+
+test('shouldDelete tolerates missing prefs, missing ctx and non-string patterns', () => {
+  assert.equal(R.shouldDelete({ category: 'tracking' }, null, noRules, ctx('_fbp', '.x.com')), true); // defaults: Simple, optional off
+  assert.equal(R.shouldDelete({ category: 'functional' }, undefined, noRules, ctx('lang', '.x.com')), false);
+  assert.equal(R.shouldDelete({ category: 'tracking' }, simpleStrict, noRules, undefined), false);
+  assert.equal(R.shouldDelete({ category: 'tracking' }, simpleStrict, noRules, null), false);
+  const odd = { domains: [], maxAgeDays: null, blockedPatterns: [null, undefined, 5, {}] };
+  const optional = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  assert.equal(del('null', '.x.com', optional, odd), false);
+  assert.equal(del('undefined', '.x.com', optional, odd), false);
+  assert.equal(del('5', '.x.com', optional, odd), false);
+});
+
+test('advanced mode deletes a tracker when its category is off, keeps it when on', () => {
+  const adv = (v) => CookiePrefs.mergePrefs({ mode: 'advanced', categories: { tracking: v } });
+  assert.equal(del('_fbp', '.x.com', adv(false), noRules), true);
+  assert.equal(del('_fbp', '.x.com', adv(true), noRules), false);
+});
+
+test('every other category is kept: third-party and unknown, even with everything off', () => {
+  for (const category of ['third-party', 'unknown']) {
+    for (const prefs of [simpleStrict, advancedAllOff]) {
+      assert.equal(R.shouldDelete({ category }, prefs, noRules, ctx('whatever', '.x.com')), false, category);
+    }
+  }
+});
+
+test('age rule boundary is in days, with expirationDate in seconds and now in milliseconds', () => {
+  const prefs = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const rules = { domains: [], maxAgeDays: 30, blockedPatterns: [] };
+  assert.equal(del('_ga', '.x.com', prefs, rules, { expirationDate: days(30) - 60 }), false);
+  assert.equal(del('_ga', '.x.com', prefs, rules, { expirationDate: days(30) + 60 }), true);
+});
