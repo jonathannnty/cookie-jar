@@ -26,11 +26,14 @@ const CookieJarRules = (() => {
     return new RegExp('^' + escaped + '$', 'i');
   }
 
-  // A pattern a person may add, typed or imported: a string with at least 3 literal
-  // characters (the wildcards * and ? do not count), so *, .* and ab are not (spec 5.5,
-  // patterns that match everything). Stored patterns are not checked again.
+  // A pattern a person may add, typed or imported (spec 5.5, no pattern that matches
+  // everything): an exact cookie name of any length (fr, _ga), or a pattern with a
+  // wildcard (* or ?) and at least 3 other characters (__utm*), so *, .*, ab* and *a*
+  // are not. Stored patterns are not checked again.
   function isAcceptablePattern(pattern) {
-    return typeof pattern === 'string' && pattern.replace(/[*?]/g, '').length >= 3;
+    if (typeof pattern !== 'string' || pattern === '') return false;
+    if (!/[*?]/.test(pattern)) return true;
+    return pattern.replace(/[*?]/g, '').length >= 3;
   }
 
   // customRules.blockedPatterns as RegExps, skipping entries that are not strings. A

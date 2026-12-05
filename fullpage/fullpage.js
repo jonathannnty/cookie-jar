@@ -853,12 +853,12 @@ custMaxDays?.addEventListener('change', async () => {
   }
 });
 
-// A pattern that would match every cookie (fewer than 3 literal characters, such as *
-// or .*) is not saved.
+// A pattern that would match every cookie (a wildcard with fewer than 3 other
+// characters, such as * or .*) is not saved; an exact name of any length is.
 custAddPattern?.addEventListener('click', async () => {
   const p = custPatternInput?.value.trim() ?? '';
   if (!CookieJarRules.isAcceptablePattern(p)) {
-    showMessage('custPatternError', 'Enter a pattern with at least 3 letters or digits, like _ga');
+    showMessage('custPatternError', 'Use a full cookie name, or a pattern with at least 3 letters or digits, like _ga or __utm*');
     return;
   }
   showMessage('custPatternError', '');

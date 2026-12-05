@@ -92,11 +92,11 @@ test('blocked pattern uses glob semantics and deletes non-floor cookies', () => 
   assert.equal(R.patternToRegex('a(b)').test('a(b)'), true);
 });
 
-test('isAcceptablePattern: a pattern needs 3 literal characters, so none matches everything', () => {
-  for (const pattern of ['*', '.*', 'ab']) assert.equal(R.isAcceptablePattern(pattern), false, pattern);
-  for (const pattern of ['_ga', '__utm*']) assert.equal(R.isAcceptablePattern(pattern), true, pattern);
-  // `?` is a wildcard too, and anything that is not a string is no pattern.
-  for (const pattern of ['a?b*', '???', 42, null, undefined, ['_ga']]) assert.equal(R.isAcceptablePattern(pattern), false, String(pattern));
+test('isAcceptablePattern: an exact name of any length, or a wildcard pattern with 3 literal characters', () => {
+  for (const pattern of ['fr', '_ga', '__utm*']) assert.equal(R.isAcceptablePattern(pattern), true, pattern);
+  for (const pattern of ['*', '.*', 'ab*', '*a*']) assert.equal(R.isAcceptablePattern(pattern), false, pattern);
+  // `?` is a wildcard too; an empty name, and anything that is not a string, is no pattern.
+  for (const pattern of ['a?b*', '???', '', 42, null, undefined, ['_ga']]) assert.equal(R.isAcceptablePattern(pattern), false, String(pattern));
 });
 
 test('per-site chip decides before patterns and mode', () => {

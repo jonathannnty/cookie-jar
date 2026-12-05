@@ -353,16 +353,16 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
   assert.equal(await page.locator('.cust-pattern-chip').count(), 0);
 });
 
-test('fullpage-rules: a pattern that would match everything shows "Enter a pattern with at least 3 letters or digits, like _ga" and saves nothing', { timeout: 60000 }, async (t) => {
+test('fullpage-rules: a pattern that would match everything shows "Use a full cookie name, or a pattern with at least 3 letters or digits, like _ga or __utm*" and saves nothing', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
   const page = await openRules(t);
   const message = page.locator('#custPatternError');
-  for (const typed of ['*', '.*', 'ab']) {
+  for (const typed of ['*', '.*', 'ab*']) {
     await page.fill('#custPatternInput', typed);
     await page.click('#custAddPattern');
     await message.waitFor();
-    assert.equal(await message.textContent(), 'Enter a pattern with at least 3 letters or digits, like _ga', typed);
+    assert.equal(await message.textContent(), 'Use a full cookie name, or a pattern with at least 3 letters or digits, like _ga or __utm*', typed);
     assert.equal(await readSync('customRules'), undefined, `${typed}: nothing saved`);
     assert.equal(await page.locator('.cust-pattern-chip').count(), 0, `${typed}: no pattern shows`);
   }
@@ -456,15 +456,16 @@ for (const which of ['options', 'fullpage']) {
     }
   });
 
-  test(`${which}-import: patterns that would match everything or are not text are dropped, and the age rule is kept only as a whole number of days`, { timeout: 60000 }, async (t) => {
+  test(`${which}-import: patterns that would match everything or are not text are dropped, exact names are kept, and the age rule is kept only as a whole number of days`, { timeout: 60000 }, async (t) => {
     t.after(() => removeSync('customRules'));
     const page = await openExtensionPage(t, IMPORTS[which].path);
     for (const maxAgeDays of ['30', -5, undefined]) {
-      const customRules = { domains: [], blockedPatterns: ['*', '.*', 'ab', 42, '_ga', '__utm*'] };
+      // fr is the full page's Facebook Advertising preset: an exact name, kept however short.
+      const customRules = { domains: [], blockedPatterns: ['*', '.*', 'ab*', '*a*', 42, 'fr', '_ga', '__utm*'] };
       if (maxAgeDays !== undefined) customRules.maxAgeDays = maxAgeDays;
       const texts = await importOn(page, which, { version: 1, customRules });
       assert.ok(texts.includes(IMPORTS[which].ok), `success shows: ${JSON.stringify(texts)}`);
-      assert.deepEqual(await readSync('customRules'), { domains: [], maxAgeDays: null, blockedPatterns: ['_ga', '__utm*'] },
+      assert.deepEqual(await readSync('customRules'), { domains: [], maxAgeDays: null, blockedPatterns: ['fr', '_ga', '__utm*'] },
         `maxAgeDays ${JSON.stringify(maxAgeDays)}`);
     }
   });
