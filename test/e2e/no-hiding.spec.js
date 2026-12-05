@@ -92,7 +92,7 @@ test('unknown-banner: a banner no rule knows stays visible and clickable', { tim
 
 // Both arms start from an equally quiet browser, because startup biased the result unevenly
 // (medians: extension 0.567 s loading at once vs 0.474 s after 2 s; none 0.514 s vs 0.555 s).
-// QUIET_MS also covers a welcome page that opens 5 s after install. Then every page is
+// QUIET_MS lets the browser's and the worker's start-up work settle. Then every page is
 // closed and heavy.html loads in a fresh one.
 const QUIET_MS = 8000;
 

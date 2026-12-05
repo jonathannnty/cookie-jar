@@ -91,18 +91,12 @@ test('console-clean: pages log nothing about the extension', { timeout: 90000 },
   }
 });
 
-// Sets preferences.autoConsent.enabled in sync storage, where the options page keeps it.
-// It first waits for the preferences that onInstalled stores, so they cannot replace these.
+// Sets preferences.autoConsent.enabled in sync storage, where the options page keeps it,
+// merged as Options merges it (an install stores no preferences).
 async function setAutoReject(enabled) {
   await ctx.sw.evaluate(async (on) => {
-    for (;;) {
-      const { preferences } = await chrome.storage.sync.get('preferences');
-      if (preferences) {
-        await chrome.storage.sync.set({ preferences: { ...preferences, autoConsent: { ...preferences.autoConsent, enabled: on } } });
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
+    const prefs = CookiePrefs.mergePrefs((await chrome.storage.sync.get('preferences')).preferences);
+    await chrome.storage.sync.set({ preferences: { ...prefs, autoConsent: { ...prefs.autoConsent, enabled: on } } });
   }, enabled);
 }
 

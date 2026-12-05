@@ -188,3 +188,19 @@ test('reload-reinject: after a reload, an open tab stands down until its re-inje
   assert.equal(record.docs[record.topDocumentId].contentReady, true, 'its re-injected content.js reported');
   await busy;
 });
+
+// Ruling R17 in a real browser: a page opened at once after a fresh install, without
+// waiting for the worker's first start (CJState.ready), has its banner rejected, since
+// the start's flags never hold a page this instance's scripts run in. The page commits
+// close to the end of that start, mostly just after it, so a run tests R17 only when
+// the start finds the page open.
+test('first-start-page: a page opened while the worker first starts has its banner rejected', { timeout: 90000 }, async (t) => {
+  const ctx = await launch({ extensionDir: await prepareExtension(), waitReady: false });
+  t.after(() => ctx.close());
+  const page = ctx.context.pages()[0] ?? await ctx.context.newPage(); // the browser's first tab
+  await page.goto(server.url('shop.test', '/truyo.html'));
+  const tab = await waitForSettled(ctx.sw, await tabIdOf(ctx.sw, page));
+  assert.equal(tab.docs[tab.topDocumentId].engine.state, 'done');
+  assert.equal(await page.locator('#truyo-consent-module').count(), 0);
+  assert.match(await page.evaluate(() => document.cookie), /consent=rejected/);
+});

@@ -256,7 +256,7 @@ test('update with auto-reject off queues the banners-visible notice once', async
   const on = setup({ tabs: [] });
   await on.start();
   await on.emit('runtime.onInstalled', UPDATE);
-  assert.equal(on.chrome._.storage.local.notices, undefined, 'auto-reject on: no notice');
+  assert.deepEqual(on.chrome._.storage.local.notices, { firstOpen: 'shown' }, 'auto-reject on: no banners notice');
 });
 
 test('policy reasons: tab-unknown, then needs-reload, each with reload-tab', async () => {

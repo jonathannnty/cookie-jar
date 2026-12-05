@@ -16,6 +16,9 @@ const CJLifecycle = (() => {
   // How long a page has to answer the probe (runsContent); a busy page then counts as
   // one that did not answer.
   const PROBE_TIMEOUT_MS = 500;
+  // How long an install waits before the welcome page: preferences synced from another
+  // device arrive within it, and then this is no first install.
+  const WELCOME_DELAY_MS = 5000;
   // The page scripts, in the manifest's order.
   const CONTENT_FILES = ['utils/page-check.js', 'content.js'];
 
@@ -192,17 +195,40 @@ const CJLifecycle = (() => {
     await Promise.all(flagged.map((tabId) => CJTabs.refreshBadge(tabId)));
   }
 
-  // runtime.onInstalled. An update with auto-reject off queues the popup's notice that
-  // banners now stay visible (once: a notice already there is kept). After an update
-  // from 1.x, the tabs that hold 1.1.2's stylesheet need a reload; versions after it
-  // add none. An install keeps today's first run (Task 18 replaces it).
+  // The welcome page, on a true first install only: no synced preferences have arrived,
+  // the popup's first-open view has not been answered meanwhile, and no window is
+  // fullscreen. It opens in the background, and the first-open view is then marked as
+  // seen; otherwise nothing opens, and that view welcomes the person. Never rejects: a
+  // step that fails is logged, and the first-open view still welcomes.
+  async function welcome() {
+    try {
+      const [preferences, notices, windows] = await Promise.all([
+        CJState.get('sync', 'preferences', null),
+        CJState.get('local', 'notices', null),
+        chrome.windows.getAll(),
+      ]);
+      if (preferences || (notices && notices.firstOpen) || windows.some((win) => win.state === 'fullscreen')) return;
+      await chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html'), active: false });
+      await CJState.update('local', 'notices', (stored) => ({ ...stored, firstOpen: 'shown' }));
+    } catch (e) {
+      console.warn('Cookie Jar: could not open the welcome page', e);
+    }
+  }
+
+  // runtime.onInstalled. An install writes nothing, and the welcome page may open 5 s
+  // later. An update marks the popup's first-open view as seen, since the person has
+  // used Cookie Jar before; with auto-reject off, it also queues the popup's notice that
+  // banners now stay visible (once each: a notice already there is kept). After an
+  // update from 1.x, the tabs that hold 1.1.2's stylesheet need a reload; versions
+  // after it add none.
   async function onInstalled({ reason, previousVersion } = {}) {
     if (reason === 'install') {
-      await CJState.writer.run(() => chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS }));
-      chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html') });
+      setTimeout(welcome, WELCOME_DELAY_MS);
       return;
     }
     if (reason !== 'update') return;
+    await CJState.update('local', 'notices', (notices) => (
+      notices && notices.firstOpen ? notices : { ...notices, firstOpen: 'shown' }));
     const prefs = await CJPolicy.getPrefs();
     if (prefs.autoConsent.enabled === false) {
       await CJState.update('local', 'notices', (notices) => (

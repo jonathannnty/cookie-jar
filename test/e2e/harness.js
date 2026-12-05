@@ -13,9 +13,10 @@ const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const POLL_MS = 200;
 // How long cleanup waits for the browser to close before it moves on.
 const CLOSE_TIMEOUT_MS = 15000;
-// Extension dirs made by prepareExtension. The launch that uses one removes it
-// on close, so prepare a fresh dir for each launch.
-const prepared = new Set();
+// Extension dirs made by prepareExtension, each with the git ref it holds (null for the
+// working tree). The launch that uses one removes it on close, so prepare a fresh dir
+// for each launch.
+const prepared = new Map();
 
 const removeDir = (dir) => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 
@@ -62,7 +63,7 @@ export async function prepareExtension({ ref } = {}) {
     removeDir(dir);
     throw err;
   }
-  prepared.add(dir);
+  prepared.set(dir, ref || null);
   return dir;
 }
 
@@ -100,12 +101,17 @@ async function cleanUp(context, profile, extensionDir) {
 
 // Chromium (new headless) with a temp profile; *.test hosts resolve to 127.0.0.1.
 // Playwright turns the back/forward cache off; bfcache: true keeps it on.
+// In a working-tree build (not one from a ref, such as 1.1.2), the popup's first-open
+// view is marked as seen as soon as the worker is up, so the welcome page that a fresh
+// install may open 5 s later (CJLifecycle) cannot open during a scenario; firstRun:
+// true leaves the profile as a fresh install has it.
 // Resolves once the worker has done its startup work (CJState.ready; a build before it,
 // such as 1.1.2, has none). That first start marks the open web tabs unknown, so a page
-// opened before it is done could stand down.
+// opened before it is done could stand down. waitReady: false resolves without waiting,
+// for a scenario about pages that load during that start.
 // close() closes the browser and removes the profile and the prepared extension dir;
 // it never throws (see cleanUp).
-export async function launch({ extensionDir, withExtension = true, bfcache = false } = {}) {
+export async function launch({ extensionDir, withExtension = true, bfcache = false, firstRun = false, waitReady = true } = {}) {
   if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
     throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
   }
@@ -120,7 +126,10 @@ export async function launch({ extensionDir, withExtension = true, bfcache = fal
     context = await chromium.launchPersistentContext(profile, options);
     if (withExtension) {
       sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
-      await sw.evaluate(() => (typeof CJState === 'undefined' ? undefined : CJState.ready));
+      if (!firstRun && !prepared.get(extensionDir)) {
+        await sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+      }
+      if (waitReady) await sw.evaluate(() => (typeof CJState === 'undefined' ? undefined : CJState.ready));
     }
   } catch (err) {
     // Clean up everything, but report the launch failure, not a cleanup failure.
