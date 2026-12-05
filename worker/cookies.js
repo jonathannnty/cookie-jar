@@ -10,11 +10,10 @@
 // by its exact URL, store and partition, takes every cookie of that name the URL
 // carries, so it goes ahead only if each of those passes both checks too. Each cookie
 // counts only once Chrome no longer has it: in the local log for the regular store
-// only, and on the badge of every tab of its store whose top host the cookie's own
-// domain matches. Its partition plays no part, so a partitioned or other third-party
-// cookie counts only on a tab on its own domain, never on the page that embeds it, as
-// in 1.1.2. Batches run one at a time. The queue is in memory: a worker that stops
-// drops it, and the next time the site sets the cookie it is queued again.
+// only, and on the badge of every tab of its store whose top site, or one of whose
+// frame sites (spec 5.5, "Badge"), is the site of the cookie's own domain. Its
+// partition plays no part. Batches run one at a time. The queue is in memory: a worker
+// that stops drops it, and the next time the site sets the cookie it is queued again.
 const CJCookies = (() => {
   const LOG_CAP = 50000;
 
@@ -193,27 +192,31 @@ const CJCookies = (() => {
     }).catch(() => {});
   }
 
-  // Whether the cookie's own domain matches host: host is its domain or, unless the
-  // cookie is host-only, a subdomain of it. The cookie's partition plays no part.
-  function domainMatches(host, cookie) {
-    const domain = hostOfCookie(cookie);
-    const hostOnly = typeof cookie.hostOnly === 'boolean' ? cookie.hostOnly : !String(cookie.domain || '').startsWith('.');
-    return host === domain || (!hostOnly && host.endsWith('.' + domain));
+  // The sites a tab's deletions are counted for (spec 5.5, "Badge"): its top site, the
+  // record's (else its URL's, when the record does not know its page yet), and the sites
+  // its frames show (the record's frameSites).
+  function sitesOf(tab, records) {
+    const record = records[String(tab.id)];
+    const top = (record && record.topSite) || CookieJarSite.siteOf(tab.url);
+    return new Set([top, ...((record && record.frameSites) || [])].filter(Boolean));
   }
 
   // Confirmed deletions ({cookie, category}): on the badge of each tab of the cookie's
-  // store (regular tabs for '0', incognito ones otherwise) whose top host its domain
-  // matches, one refresh per tab (showDeleted joins them), and, for the regular store
-  // only, in the log (time now).
+  // store (regular tabs for '0', incognito ones otherwise) whose top site, or one of
+  // whose frame sites, is the cookie's site, one refresh per tab (showDeleted joins
+  // them), and, for the regular store only, in the log (time now).
   async function count(deleted, now) {
     if (!deleted.length) return;
     let tabs = [];
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* no badge to count on */ }
+    let records = {};
+    try { records = (await CJTabs.getTabs()) || {}; } catch (_) { /* their URLs tell */ }
+    const sites = new Map(tabs.map((tab) => [tab.id, sitesOf(tab, records)]));
     for (const { cookie } of deleted) {
       const incognito = (cookie.storeId || '0') !== '0';
+      const site = CookieJarSite.siteOf(cookie.domain);
       for (const tab of tabs) {
-        const host = CookieJarSite.hostOf(tab.url);
-        if (Boolean(tab.incognito) === incognito && host && domainMatches(host, cookie)) showDeleted(tab.id, 1);
+        if (Boolean(tab.incognito) === incognito && site && sites.get(tab.id).has(site)) showDeleted(tab.id, 1);
       }
     }
     await appendBlockedLog(deleted.filter(({ cookie }) => (cookie.storeId || '0') === '0')

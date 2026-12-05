@@ -21,6 +21,67 @@ const CJMessages = (() => {
     }
   }
 
+  // The tab's record, read behind every change already queued on the writer. Never from
+  // inside a writer task.
+  const recordOf = (tabId) => CJState.writer.run(() => CJTabs.getTab(tabId));
+
+  // Whether the page in the record's top document has reported (content.js or the
+  // engine): the record holds a doc for it.
+  const reported = (record) => Boolean(record && record.topDocumentId && record.docs[record.topDocumentId]);
+
+  // The policy's decision for the tab's page, as CJPolicy.forTab gives it. A web page
+  // that has not reported is probed first: when Chrome refuses the probe, Cookie Jar has
+  // no access to the page; else content.js goes in again (CJLifecycle.reinjectTab), and
+  // the tab stands down (tab-unknown) until content.js reports. A sign-in provider's
+  // page is never probed: Cookie Jar's scripts stay out of it.
+  async function decisionFor(tabId, url) {
+    const web = /^https?:\/\//i.test(url || '') && !CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url));
+    if (web && !reported(await recordOf(tabId))) {
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, func: () => 1 });
+      } catch (_) {
+        return CookieJarPolicy.decide({ url, topUrl: url, now: CJState.now(), access: 'none' });
+      }
+      await CJLifecycle.reinjectTab(tabId);
+    }
+    return CJPolicy.forTab(tabId);
+  }
+
+  // Why a banner was left alone, in the order spec 5.9 names them.
+  const LEFT_ALONE = ['typing', 'paused'];
+
+  // The notes under the status line: each reason a banner on the page was left alone
+  // for; while the site is paused, the other sites the tab's frames show, which the
+  // pause holds too; and in incognito, that Cookie Jar's restart reset the session's
+  // pauses.
+  async function notesFor(tabId, site, incognito, paused) {
+    const [record, meta] = await Promise.all([recordOf(tabId), CJState.get('session', 'meta', null)]);
+    const docs = Object.values((record && record.docs) || {});
+    const notes = LEFT_ALONE.filter((why) => docs.some((doc) => doc.leftAlone === why)).map((why) => ({ kind: 'left-alone', why }));
+    const top = (record && record.topSite) || site;
+    const others = paused && record ? (record.frameSites || []).filter((frameSite) => frameSite !== top) : [];
+    if (others.length) notes.push({ kind: 'also-holding', sites: others });
+    if (incognito && meta && meta.incognitoReset) notes.push({ kind: 'incognito-reset' });
+    return notes;
+  }
+
+  // GET_SITE_STATUS: the popup's view of the tab. The site, URL and incognito are the
+  // tab's as Chrome reports them; mode, reasons and actions the decision's, untouched.
+  // While the site is paused, the record's frame sites are read again first: they are
+  // otherwise rebuilt only when a page returns from the back/forward cache.
+  async function siteStatus(tabId) {
+    let tab = null;
+    try { tab = await chrome.tabs.get(tabId); } catch (_) { /* gone */ }
+    const url = (tab && tab.url) || null;
+    const incognito = Boolean(tab && tab.incognito);
+    const site = CookieJarSite.siteOf(url);
+    const { mode, reasons, actions } = await decisionFor(tabId, url);
+    const paused = reasons.some((r) => r.reason === 'paused-by-you');
+    if (paused) await CJTabs.refreshFrameSites(tabId);
+    const notes = await notesFor(tabId, site, incognito, paused);
+    return { site, url, incognito, mode, reasons, actions, notes, paused };
+  }
+
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
     GET_COOKIES: async (msg) => ({ cookies: await pageCookies(msg.url, msg.tabId) }),
@@ -36,9 +97,13 @@ const CJMessages = (() => {
       return { ok: true };
     },
     GET_TAB_BLOCKED_COUNT: async (msg) => ({ count: CJTabs.blockedCount(msg.tabId) }),
-    // The popup's "Reload this tab" (tab-unknown, needs-reload): {ok: false} when the tab
-    // cannot be reloaded (gone).
+    GET_SITE_STATUS: (msg) => siteStatus(msg.tabId),
+    // The popup's "Reload this tab" (tab-unknown, needs-reload) and "Reload page":
+    // {ok: false} when the tab cannot be reloaded (gone), or none is named:
+    // chrome.tabs.reload() with no id reloads the window's active tab, which the person
+    // did not choose.
     RELOAD_TAB: async (msg) => {
+      if (!Number.isInteger(msg.tabId)) return { ok: false };
       try {
         await chrome.tabs.reload(msg.tabId);
         return { ok: true };

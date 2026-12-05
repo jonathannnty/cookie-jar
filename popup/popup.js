@@ -1,43 +1,26 @@
 'use strict';
 
+// The popup: what Cookie Jar is doing on the active tab and why (the status line,
+// from GET_SITE_STATUS), with an action for each reason; the three rows, which act on
+// all sites (CookieJarRows); and "Something broken?". The tab is resolved once, and
+// every message carries it. The popup is never an incognito page itself, even when
+// opened from an incognito window: incognito is the tab's, from the status.
+
 const COOKIE_INFO = {
-  session: {
-    body: 'Session cookies are temporary cookies that help websites remember you while you browse — like keeping your cart full or staying logged in. Close your browser and poof, they\'re gone.',
+  banners: {
+    body: 'On all sites: Cookie Jar rejects the cookie banners it recognises, so you don\'t have to click through them. Turn this off and banners are left for you to answer.',
   },
-  authentication: {
-    body: 'Auth cookies keep you signed in between pages so you don\'t have to type your password all over again. Think of them as a little "yep, it\'s you" note the site holds onto.',
-  },
-  tracking: {
-    body: 'Tracking cookies follow your trail across different websites to build a picture of what you\'re into. They note what you click and how long you stay — then share that with ad networks.',
-  },
-  'third-party': {
-    body: 'Third-party cookies come from other domains — like social share buttons or embedded videos — not the site you\'re actually on. They can quietly track your browsing across many sites at once.',
-  },
-  analytics: {
-    body: 'Analytics cookies help sites figure out which pages people love, where they drop off, and how long they hang around. Usually pretty harmless, but they can still build a fuzzy picture of who you are.',
-  },
-  advertising: {
-    body: 'Advertising cookies are what make ads follow you around the internet. They log your browsing history and measure ad clicks — then that info gets spread across hundreds of ad networks.',
+  trackers: {
+    body: 'On all sites: Cookie Jar deletes tracking, advertising and analytics cookies a few seconds after a site sets them. Sign-in and other essential cookies are always kept.',
   },
   functional: {
-    body: 'Functional cookies remember your preferences — like your language or color theme — so you don\'t have to reconfigure things every visit. Low risk, just a little memory of how you like things.',
-  },
-  necessary: {
-    body: 'Necessary cookies are the ones that keep a website running at all. They handle logins, page navigation, and form submissions. Without them, the site would basically break.',
+    body: 'On all sites: functional cookies remember your preferences, like your language or layout, so you don\'t have to set them again every visit. Turn this off and Cookie Jar deletes them too.',
   },
 };
 
-// Map popup toggle IDs to category names
-const TOGGLE_CATS = {
-  'tog-session':    'session',
-  'tog-auth':       'authentication',
-  'tog-tracking':   'tracking',
-  'tog-thirdparty': 'third-party',
-};
-
-let currentPrefs = null;
-let currentTab   = null;
-let currentSite  = null; // the tab's site (eTLD+1), from GET_TAB
+let tabId = null;  // the active tab, resolved once
+let status = null; // the last GET_SITE_STATUS reply
+let renders = 0;   // render() calls so far: only the latest one draws
 
 // ── Helpers ────────────────────────────────────────────
 function bg(msg) {
@@ -51,120 +34,242 @@ function toast(msg) {
   setTimeout(() => el.classList.remove('show'), 2000);
 }
 
+const byId = (id) => document.getElementById(id);
+
+// An element with the given properties (className, textContent, ...) and children.
+function make(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+const reasonsOf = () => (status ? status.reasons.map((r) => r.reason) : []);
+// A page Cookie Jar does not act on at all.
+const notActing = () => reasonsOf().some((reason) => reason === 'not-web' || reason === 'no-access');
+
 // ── Preferences ────────────────────────────────────────
-async function loadPrefs() {
+async function readPrefs() {
   try {
-    const data = await chrome.storage.sync.get('preferences');
-    currentPrefs = CookiePrefs.mergePrefs(data.preferences);
+    const { preferences } = await chrome.storage.sync.get('preferences');
+    return CookiePrefs.mergePrefs(preferences);
   } catch {
-    currentPrefs = CookiePrefs.mergePrefs(null);
+    return CookiePrefs.mergePrefs(null);
   }
 }
 
-// ── Apply prefs to main toggles ────────────────────────
-function syncMainToggles() {
-  for (const [id, cat] of Object.entries(TOGGLE_CATS)) {
-    const el = document.getElementById(id);
-    if (!el) continue;
-    el.checked = currentPrefs.categories[cat] !== false;
-  }
-  const acToggle = document.getElementById('autoConsentToggle');
-  if (acToggle) acToggle.checked = currentPrefs.autoConsent?.enabled !== false;
+// Reads the stored preferences again, merged, and writes change(prefs). A failed read
+// writes nothing.
+async function writePrefs(change) {
+  const { preferences } = await chrome.storage.sync.get('preferences');
+  await chrome.storage.sync.set({ preferences: change(CookiePrefs.mergePrefs(preferences)) });
 }
 
-// ── Apply prefs to settings modal toggles ─────────────
-function syncSettingsToggles() {
-  document.querySelectorAll('.settings-toggle input[data-cat]').forEach(input => {
-    const cat = input.dataset.cat;
-    input.checked = currentPrefs.categories[cat] !== false;
+// ── Rows (all sites) ───────────────────────────────────
+function buildRows() {
+  const list = byId('rows');
+  CookieJarRows.ROWS.forEach(({ id, flavour, label }, i) => {
+    if (i) list.append(make('div', { className: 'toggle-divider' }));
+    const input = make('input', { type: 'checkbox', id: `tog-${id}` });
+    input.setAttribute('aria-labelledby', `label-${id}`);
+    input.addEventListener('change', () => changeRow(id, input.checked));
+    const toggle = make('label', { className: 'cookie-toggle' }, input,
+      make('div', { className: 'cookie-track' },
+        make('div', { className: 'cookie-thumb' }, make('img', { src: `../icons/cookie-${flavour}.svg`, alt: '' }))));
+    toggle.dataset.flavor = flavour;
+    const info = make('button', { type: 'button', className: 'info-btn' }, make('img', { src: '../figma/svg/InfoIcon.svg', alt: 'Info' }));
+    info.addEventListener('mouseenter', () => showPopover(id, info));
+    info.addEventListener('mouseleave', hidePopover);
+    list.append(make('div', { className: 'toggle-row' }, toggle, make('span', { className: 'toggle-label', id: `label-${id}`, textContent: label }), info));
   });
 }
 
-// ── Load current tab info ──────────────────────────────
-async function loadTabInfo() {
-  const { tab, site } = await bg({ type: 'GET_TAB' });
-  currentTab = tab;
-  currentSite = site || null;
+async function renderRows() {
+  const prefs = await readPrefs();
+  for (const { id } of CookieJarRows.ROWS) byId(`tog-${id}`).checked = CookieJarRows.isChecked(id, prefs);
+}
 
-  const label = document.getElementById('siteLabel');
-  if (!tab?.url?.startsWith('http')) {
-    if (label) label.textContent = '';
-    return;
-  }
-
+// A row changed: its setting is written, and the open page's cookies are judged again
+// under a changed cookie row.
+async function changeRow(id, checked) {
   try {
-    const url = new URL(tab.url);
+    await writePrefs((prefs) => CookieJarRows.withChange(id, checked, prefs));
+    if (id !== 'banners' && status && status.url) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
+  } finally {
+    await render();
+  }
+}
+
+// ── Status line ────────────────────────────────────────
+// The status actions, by name; reason is the reason of the row it is on.
+const ACTIONS = {
+  resume: () => bg({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
+  'turn-back-on': (reason) => bg({ type: 'TURN_BACK_ON', tabId, reason }),
+  'run-on-local-sites': async () => {
+    await writePrefs((prefs) => ({ ...prefs, runOnLocalSites: true }));
+    toast('On for local sites. Reload the tab to apply.');
+  },
+  'reload-tab': () => bg({ type: 'RELOAD_TAB', tabId }),
+  'turn-on': async () => {
+    await writePrefs((prefs) => (prefs.autoApply === false
+      ? { ...prefs, autoApply: true }
+      : CookieJarRows.withChange('trackers', true, prefs)));
+    await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
+  },
+};
+
+async function runAction(action, reason) {
+  try {
+    await ACTIONS[action](reason);
+  } finally {
+    await render();
+  }
+}
+
+// One row per reason, top first ('active' when there is none): the dot, the text and
+// the reason's actions. "Something broken?" is the one link on the right, in every state.
+function renderStatus() {
+  const { mode, reasons, actions, site, incognito } = status;
+  const shown = reasons.length ? reasons.map((r) => r.reason) : ['active'];
+  byId('statusRows').replaceChildren(...shown.map((reason) => {
+    const buttons = actions.filter((a) => a.reason === reason && a.action !== 'something-broken').map((a) => {
+      const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(a.action) });
+      button.addEventListener('click', () => runAction(a.action, a.reason));
+      return button;
+    });
+    const dot = make('span', { className: `status-dot status-dot--${mode}` });
+    dot.setAttribute('aria-hidden', 'true');
+    return make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' },
+      make('span', { className: 'status-text', textContent: CookieJarStatus.text(reason, { site, incognito }) }), ...buttons));
+  }));
+  byId('btnBroken').classList.remove('hidden');
+  byId('statusNotes').replaceChildren(...status.notes.map((note) => CookieJarStatus.noteText(note)).filter(Boolean)
+    .map((text) => make('p', { className: 'status-note', textContent: text })));
+}
+
+// ‖ pauses or resumes the whole site; there is none to pause where Cookie Jar does not act.
+function renderPause() {
+  const btn = byId('btnPause');
+  btn.classList.toggle('hidden', notActing());
+  btn.classList.toggle('paused', status.paused);
+  btn.title = status.paused ? 'Resume protection on this site' : 'Pause protection on this site';
+}
+
+// "{site} · {n} blocked", or the page's cookie count while nothing was deleted; empty
+// without a web page.
+async function siteLabel({ site, url }) {
+  if (!site || !/^https?:/i.test(url || '')) return '';
+  try {
     const [{ cookies }, { count }] = await Promise.all([
-      bg({ type: 'GET_COOKIES', url: tab.url, tabId: tab.id }),
-      bg({ type: 'GET_TAB_BLOCKED_COUNT', tabId: tab.id }),
+      bg({ type: 'GET_COOKIES', url, tabId }),
+      bg({ type: 'GET_TAB_BLOCKED_COUNT', tabId }),
     ]);
-    const counts = CookieClassifier.countByGroup(cookies || []);
-    if (label) {
-      label.textContent = count > 0
-        ? `${url.hostname} · ${count} blocked`
-        : `${url.hostname} · ${counts.total} cookie${counts.total === 1 ? '' : 's'}`;
-    }
+    const total = CookieClassifier.countByGroup(cookies || []).total;
+    return count > 0 ? `${site} · ${count} blocked` : `${site} · ${total} cookie${total === 1 ? '' : 's'}`;
   } catch {
-    if (label) label.textContent = '';
+    return '';
   }
 }
 
-// ── Pause state ────────────────────────────────────────
-// A pause covers the tab's whole site. Incognito comes from the tab: the popup is
-// never an incognito page itself, even when opened from an incognito window.
-async function loadPauseState() {
-  const btn = document.getElementById('btnPause');
-  if (!btn) return;
-  if (!currentTab?.url?.startsWith('http') || !currentSite) return;
+// Everything that shows the tab's state and the settings, again from the worker and storage.
+async function render() {
+  const seq = ++renders;
+  const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId }), renderRows()]);
+  if (seq !== renders || !next) return;
+  status = next;
+  renderStatus();
+  renderPause();
+  const label = await siteLabel(next);
+  if (seq === renders) byId('siteLabel').textContent = label;
+}
 
+byId('btnPause').addEventListener('click', async () => {
+  if (!status) return;
+  const { site, incognito, paused } = status;
   try {
-    const { sites } = await bg({ type: 'GET_PAUSES', incognito: Boolean(currentTab.incognito) });
-    const paused = (sites || []).includes(currentSite);
-    btn.classList.toggle('paused', paused);
-    btn.title = paused ? 'Resume protection on this site' : 'Pause protection on this site';
-    btn.style.display = '';
-  } catch {
-    // leave hidden if background is unavailable
+    if (paused) {
+      await bg({ type: 'RESUME_SITE', tabId, site, incognito });
+      toast(`Protection resumed on ${site}`);
+    } else {
+      const reply = await bg({ type: 'PAUSE_SITE', tabId });
+      if (reply?.site) toast(`Protection paused on ${reply.site}`);
+    }
+  } finally {
+    await render();
   }
+});
+
+// The tab's page finished loading (a reload, say): the status line follows it.
+chrome.tabs.onUpdated.addListener((id, changeInfo) => {
+  if (id === tabId && changeInfo.status === 'complete') render();
+});
+
+// ── One-time notices ───────────────────────────────────
+// The first-open view, then the notice that banners stay visible, each in place of
+// the rows until it is answered.
+async function renderNotices() {
+  const { notices } = await chrome.storage.local.get('notices');
+  const firstOpen = !notices?.firstOpen;
+  const bannersVisible = !firstOpen && notices?.bannersVisible === 'pending';
+  byId('firstOpen').classList.toggle('hidden', !firstOpen);
+  byId('noticeBanners').classList.toggle('hidden', !bannersVisible);
+  byId('rows').classList.toggle('hidden', firstOpen || bannersVisible);
 }
 
-document.getElementById('btnPause')?.addEventListener('click', async () => {
-  if (!currentTab?.url?.startsWith('http') || !currentSite) return;
-  const btn = document.getElementById('btnPause');
-  const wasPaused = btn.classList.contains('paused');
-  if (wasPaused) {
-    await bg({ type: 'RESUME_SITE', site: currentSite, incognito: Boolean(currentTab.incognito) });
-    btn.classList.remove('paused');
-    btn.title = 'Pause protection on this site';
-    toast(`Protection resumed on ${currentSite}`);
-  } else {
-    const reply = await bg({ type: 'PAUSE_SITE', tabId: currentTab.id });
-    if (!reply?.site) return; // the tab has no web page now
-    currentSite = reply.site;
-    btn.classList.add('paused');
-    btn.title = 'Resume protection on this site';
-    toast(`Protection paused on ${currentSite}`);
+async function noticeShown(key) {
+  const { notices } = await chrome.storage.local.get('notices');
+  await chrome.storage.local.set({ notices: { ...notices, [key]: 'shown' } });
+  await renderNotices();
+}
+
+byId('btnGotIt').addEventListener('click', () => noticeShown('firstOpen'));
+byId('btnNoticeOk').addEventListener('click', () => noticeShown('bannersVisible'));
+
+// ── "Something broken?" ────────────────────────────────
+// A non-modal sheet: it traps nothing, Escape closes it, and focus goes back to the link.
+const sheet = byId('brokenSheet');
+const SHEET_STEPS = {
+  ask: ['btnSheetPause', 'btnSheetCancel'],
+  paused: ['btnSheetReload', 'btnSheetDone'],
+  'not-acting': ['btnSheetDone'],
+};
+
+function sheetStep(step, site) {
+  const text = {
+    ask: () => `Pause Cookie Jar on ${site}? It stops changing this site right away.`,
+    paused: () => CookieJarStatus.text('paused-by-you', { site, incognito: status.incognito }),
+    'not-acting': () => 'Cookie Jar is not acting on this page.',
+  }[step];
+  byId('brokenText').textContent = text();
+  for (const id of Object.values(SHEET_STEPS).flat()) byId(id).classList.toggle('hidden', !SHEET_STEPS[step].includes(id));
+  byId(SHEET_STEPS[step][0]).focus();
+}
+
+byId('btnBroken').addEventListener('click', () => {
+  if (!status) return;
+  sheet.show();
+  sheetStep(notActing() ? 'not-acting' : status.paused ? 'paused' : 'ask', status.site);
+});
+
+byId('btnSheetPause').addEventListener('click', async () => {
+  const reply = await bg({ type: 'PAUSE_SITE', tabId });
+  sheetStep(reply?.site ? 'paused' : 'not-acting', reply?.site);
+  await render();
+});
+
+function closeSheet() {
+  sheet.close();
+  byId('btnBroken').focus();
+}
+
+byId('btnSheetReload').addEventListener('click', () => bg({ type: 'RELOAD_TAB', tabId }));
+byId('btnSheetCancel').addEventListener('click', closeSheet);
+byId('btnSheetDone').addEventListener('click', closeSheet);
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && sheet.open) {
+    event.preventDefault();
+    closeSheet();
   }
-});
-
-// ── Auto-consent toggle → update prefs immediately ─────
-document.getElementById('autoConsentToggle')?.addEventListener('change', async e => {
-  currentPrefs.autoConsent.enabled = e.target.checked;
-  await chrome.storage.sync.set({ preferences: currentPrefs });
-  toast(e.target.checked ? 'Auto-reject banners on' : 'Auto-reject banners off');
-});
-
-// ── Main toggle changes → update prefs immediately ─────
-Object.keys(TOGGLE_CATS).forEach(id => {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.addEventListener('change', async () => {
-    const cat = TOGGLE_CATS[id];
-    currentPrefs.categories[cat] = el.checked;
-    await chrome.storage.sync.set({ preferences: currentPrefs });
-    if (currentTab?.url) await bg({ type: 'APPLY_PREFS', url: currentTab.url, tabId: currentTab.id });
-    toast(el.checked ? `${cat} allowed` : `${cat} blocked`);
-  });
 });
 
 // ── Info popover (hover-triggered) ────────────────────
@@ -212,56 +317,20 @@ function hidePopover() {
   }, 80);
 }
 
-document.querySelectorAll('.info-btn').forEach(btn => {
-  btn.addEventListener('mouseenter', () => showPopover(btn.dataset.cat, btn));
-  btn.addEventListener('mouseleave', hidePopover);
-});
-
-// ── Settings modal ─────────────────────────────────────
-const settingsOverlay = document.getElementById('settingsOverlay');
-
-
-document.getElementById('btnSettingsCancel').addEventListener('click', () => {
-  settingsOverlay.classList.remove('visible');
-  syncMainToggles(); // revert visual
-});
-
-document.getElementById('btnSettingsSave').addEventListener('click', async () => {
-  // Collect settings modal values
-  document.querySelectorAll('.settings-toggle input[data-cat]').forEach(input => {
-    currentPrefs.categories[input.dataset.cat] = input.checked;
-  });
-
-  await chrome.storage.sync.set({ preferences: currentPrefs });
-  if (currentTab?.url) await bg({ type: 'APPLY_PREFS', url: currentTab.url, tabId: currentTab.id });
-
-  settingsOverlay.classList.remove('visible');
-  syncMainToggles();
-  toast('Preferences saved ✓');
-});
-
-// ── Advanced settings toggle ───────────────────────────
-const advBtn     = document.getElementById('advancedToggleBtn');
-const advSection = document.getElementById('advancedSection');
-
-advBtn.addEventListener('click', () => {
-  const open = advSection.classList.toggle('open');
-  advBtn.classList.toggle('open', open);
-});
-
-// ── Full page link ─────────────────────────────────────
-document.getElementById('btnFullPage').addEventListener('click', async () => {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab?.url?.startsWith('http')) {
-    await chrome.storage.local.set({ _originTabUrl: tab.url });
-  }
-  chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html') });
+// ── Full page ──────────────────────────────────────────
+// Its Back returns to this tab (?from=).
+byId('btnFullPage').addEventListener('click', () => {
+  const from = Number.isInteger(tabId) ? `?from=${tabId}` : '';
+  chrome.tabs.create({ url: chrome.runtime.getURL(`fullpage/fullpage.html${from}`) });
 });
 
 // ── Boot ───────────────────────────────────────────────
 (async () => {
-  await loadPrefs();
-  syncMainToggles();
-  await loadTabInfo();
-  loadPauseState();
+  const brokenLabel = CookieJarStatus.actionLabel('something-broken');
+  byId('btnBroken').textContent = brokenLabel;
+  byId('brokenTitle').textContent = brokenLabel;
+  buildRows();
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  tabId = tab ? tab.id : null;
+  await Promise.all([renderNotices(), render()]);
 })();

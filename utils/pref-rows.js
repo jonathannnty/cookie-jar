@@ -1,0 +1,52 @@
+'use strict';
+
+// Global namespace for MV3 compatibility (importScripts / <script src>)
+// The popup's three cookie rows, which act on all sites (spec 5.9): each row's
+// flavour and label, whether it shows checked, and the preferences a change of it
+// gives. prefs are as CookiePrefs.mergePrefs gives them; nothing here reads or writes
+// storage, and a change returns new preferences without touching its input.
+const CookieJarRows = (() => {
+  const ROWS = [
+    { id: 'banners', flavour: 'choc', label: 'Auto-reject banners' },
+    { id: 'trackers', flavour: 'mm', label: 'Block trackers & ads' },
+    { id: 'functional', flavour: 'matcha', label: 'Keep site preferences' },
+  ];
+  // The Advanced categories the trackers row stands for.
+  const TRACKERS = ['tracking', 'advertising', 'analytics'];
+
+  const advanced = (prefs) => prefs.mode === 'advanced';
+
+  // Banners: auto-reject is on. Trackers: Simple deletes optional cookies; Advanced
+  // deletes all three tracker categories. Site preferences: functional cookies are
+  // kept, in the mode in use.
+  function isChecked(id, prefs) {
+    if (id === 'banners') return Boolean(prefs.autoConsent.enabled);
+    if (id === 'trackers') {
+      return advanced(prefs) ? TRACKERS.every((category) => prefs.categories[category] === false) : !prefs.simple.optional;
+    }
+    if (id === 'functional') {
+      return advanced(prefs) ? prefs.categories.functional !== false : prefs.simple.functional !== false;
+    }
+    return false;
+  }
+
+  // prefs with the row checked or not: the one field it stands for, in the mode in use
+  // (all three tracker categories in Advanced).
+  function withChange(id, checked, prefs) {
+    const on = Boolean(checked);
+    if (id === 'banners') return { ...prefs, autoConsent: { ...prefs.autoConsent, enabled: on } };
+    if (id === 'trackers') {
+      return advanced(prefs)
+        ? { ...prefs, categories: { ...prefs.categories, ...Object.fromEntries(TRACKERS.map((category) => [category, !on])) } }
+        : { ...prefs, simple: { ...prefs.simple, optional: !on } };
+    }
+    if (id === 'functional') {
+      return advanced(prefs)
+        ? { ...prefs, categories: { ...prefs.categories, functional: on } }
+        : { ...prefs, simple: { ...prefs.simple, functional: on } };
+    }
+    return { ...prefs };
+  }
+
+  return { ROWS, isChecked, withChange };
+})();

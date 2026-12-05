@@ -264,7 +264,7 @@ test('one removal that takes deletable siblings counts each of them once', async
     { ts: t, domain: 'shop.com', category: 'tracking' },
   ]);
   const CJTabs = h.bg.get('CJTabs');
-  assert.deepEqual([CJTabs.blockedCount(1), CJTabs.blockedCount(2)], [2, 1], 'www.shop.com shows both, shop.com its own');
+  assert.deepEqual([CJTabs.blockedCount(1), CJTabs.blockedCount(2)], [2, 2], "both are shop.com's: each of its tabs shows both");
   // .shop.com's own item came due in the same batch and found nothing: no second count.
   await h.clock.advance(60000);
   assert.equal(h.removals().length, 1);
@@ -479,28 +479,47 @@ test('one timer: set for the next item due, none while nothing waits', async () 
   assert.equal(h.timers(), 0);
 });
 
-test('a deletion counts on each tab of its store whose top host the cookie domain-matches', async () => {
+// A tab record (CJTabs) whose top page is on topSite, with the sites of its frames.
+const recordOn = (topSite, frameSites = [topSite]) => ({
+  incognito: false, topDocumentId: 'D', topUrl: `https://${topSite}/`, topSite, topCommittedAt: 0, frameSites,
+  unknown: false, needsReload: false, mark: null, inflight: null, seenTopDocs: ['D'], docs: {},
+});
+
+test("a deletion counts on each tab of its store whose top site, or one of whose frame sites, is the cookie's site", async () => {
   const h = setup({
     tabs: [
       { id: 1, url: 'https://www.shop.com/' }, { id: 2, url: 'https://shop.com/cart' },
       { id: 3, url: 'https://othershop.com/' }, { id: 4, url: 'https://shop.com/', incognito: true },
+      { id: 5, url: 'https://news.org/' }, { id: 6, url: 'https://blog.org/' },
+      // Chrome shows a shop.com URL the tab has not committed yet: it still shows elsewhere.net.
+      { id: 7, url: 'https://shop.com/' },
     ],
+    session: {
+      tabs: {
+        1: recordOn('shop.com'), 3: recordOn('othershop.com'), 5: recordOn('news.org', ['news.org', 'tracker.net']),
+        6: recordOn('blog.org'), 7: recordOn('elsewhere.net'),
+      }, // tabs 2 and 4 have no record: their URL's site is their top site
+    },
   });
-  const CJTabs = h.bg.get('CJTabs');
-  const counts = () => [1, 2, 3, 4].map((id) => CJTabs.blockedCount(id));
+  const ids = [1, 2, 3, 4, 5, 6, 7];
+  const counts = () => ids.map((id) => h.bg.get('CJTabs').blockedCount(id));
   await h.set(cookie('_fbp', '.shop.com'));
   await h.clock.advance(5000);
-  assert.deepEqual(counts(), [1, 1, 0, 0], 'shop.com and its subdomains, in its own store');
-  await h.set(cookie('_gcl_au', 'www.shop.com')); // host-only
+  assert.deepEqual(counts(), [1, 1, 0, 0, 0, 0, 0], "on the site's tabs, in its own store");
+  await h.set(cookie('_gcl_au', 'cdn.shop.com')); // host-only, on a host no tab shows
   await h.clock.advance(5000);
-  assert.deepEqual(counts(), [2, 1, 0, 0], 'a host-only cookie: its host only');
-  await h.set(cookie('_gcl_au', 'shop.com')); // host-only: not sent to www.shop.com
+  assert.deepEqual(counts(), [2, 2, 0, 0, 0, 0, 0], "a host-only cookie: its site's tabs too");
+  await h.set(cookie('_fbp', '.tracker.net'));
   await h.clock.advance(5000);
-  assert.deepEqual(counts(), [2, 2, 0, 0], 'a host-only cookie: not its subdomains');
+  assert.deepEqual(counts(), [2, 2, 0, 0, 1, 0, 0], 'a frame site: the tab whose frame shows it, and no other');
   await h.set(cookie('_fbp', '.shop.com', { storeId: '1' }));
   await h.clock.advance(5000);
-  assert.deepEqual(counts(), [2, 2, 0, 1], 'an incognito cookie: incognito tabs only');
-  assert.deepEqual([1, 2, 3, 4].map((id) => h.badges(id)), [['1', '2'], ['1', '2'], [], ['1']]);
+  assert.deepEqual(counts(), [2, 2, 0, 1, 1, 0, 0], 'an incognito cookie: incognito tabs only');
+  assert.deepEqual(ids.map((id) => h.badges(id)), [['1', '2'], ['1', '2'], [], ['1'], ['1'], [], []]);
+  // The popup's "N blocked" shows the same counts.
+  const shown = [];
+  for (const tabId of ids) shown.push((await h.message({ type: 'GET_TAB_BLOCKED_COUNT', tabId })).count);
+  assert.deepEqual(shown, [2, 2, 0, 1, 1, 0, 0]);
 });
 
 test('20 deletions for one tab in the same tick make one badge refresh, with the final count', async () => {
@@ -533,14 +552,14 @@ test('a badge refresh asked for while one is pending joins it', async () => {
   });
   await h.set(cookie('_ga_1', '.shop.com'));
   await h.set(cookie('_ga_2', '.shop.com'));
-  await h.set(cookie('_gcl_au', 'shop.com')); // host-only: shop.com's tab only
+  await h.set(cookie('_gcl_au', 'shop.com')); // host-only, and still shop.com's: both tabs
   await h.clock.advance(5000); // one batch
   assert.equal(h.removals().length, 3);
   assert.deepEqual([h.badges(1), h.badges(2)], [[], []], 'pending behind the busy writer');
   release();
   await flush();
-  assert.deepEqual(asked, [[1, 3], [2, 2]], 'one refresh asked for per tab');
-  assert.deepEqual([h.badges(1), h.badges(2)], [['3'], ['2']], 'one refresh per tab, with the final count');
+  assert.deepEqual(asked, [[1, 3], [2, 3]], 'one refresh asked for per tab');
+  assert.deepEqual([h.badges(1), h.badges(2)], [['3'], ['3']], 'one refresh per tab, with the final count');
 });
 
 test('siblings that come due 1 ms apart while the writer is busy are counted once each', async () => {
@@ -555,7 +574,7 @@ test('siblings that come due 1 ms apart while the writer is busy are counted onc
   await h.clock.advance(0);
   // www.shop.com's removal takes both; .shop.com's own item then finds nothing.
   assert.deepEqual(h.chrome._.storage.local.blockedLog.map((e) => e.domain), ['www.shop.com', 'shop.com']);
-  assert.equal(h.bg.get('CJTabs').blockedCount(1), 2, 'both are sent to www.shop.com');
+  assert.equal(h.bg.get('CJTabs').blockedCount(1), 2, "both are shop.com's");
   assert.deepEqual(h.removals().map((d) => d.url), ['http://www.shop.com/']);
   assert.equal(h.calls('cookies.get').length, 2, 'the .shop.com item was read again too');
   assert.deepEqual(h.left(), []);
