@@ -11,7 +11,8 @@ const CookieJarStatus = (() => {
     'local-site': () => 'Local site: Cookie Jar stays out of the way',
     'tab-unknown': () => 'Cookie Jar just updated: waiting for this tab',
     'needs-reload': () => 'Reload this tab to finish updating Cookie Jar',
-    'banners-off-by-you': () => 'Active here (banners left to you on all sites)',
+    // "Active here" only while no other reason shows: beside one, the short form.
+    'banners-off-by-you': (_site, others) => (others ? 'Banners left to you on all sites' : 'Active here (banners left to you on all sites)'),
     'cookies-off-by-you': () => 'Trackers are not deleted on any site (your settings)',
     'not-web': () => "Cookie Jar doesn't run on this page",
     'no-access': () => 'Cookie Jar has no access to this page',
@@ -27,10 +28,11 @@ const CookieJarStatus = (() => {
     'turn-on': 'Turn on',
   };
 
-  function text(reason, { site, incognito } = {}) {
+  // The reason's text. others: other reasons show beside this one.
+  function text(reason, { site, incognito, others = false } = {}) {
     const make = TEXTS[reason];
     if (!make) return '';
-    return make(site) + (incognito && INCOGNITO_SUFFIXED.has(reason) ? ' (this incognito session)' : '');
+    return make(site, others) + (incognito && INCOGNITO_SUFFIXED.has(reason) ? ' (this incognito session)' : '');
   }
 
   function actionLabel(action) {

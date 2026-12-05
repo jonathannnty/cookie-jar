@@ -115,7 +115,8 @@ chrome.cookies.onChanged.addListener(async (info) => {
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
 // they get no response here; nor do content.js's reports (CONTENT_READY, to
 // CJLifecycle) and page events. All others go to CJMessages; the channel stays
-// open (return true) only for the types it answers.
+// open (return true) only for the types it answers, and every one of them gets a
+// reply: undefined when the handler fails (logged), so no sender waits for good.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const type = msg && msg.type;
   if (CJEngine.TYPES.has(type)) {
@@ -139,7 +140,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!CJMessages.TYPES.has(type)) return false;
   CJState.ready
     .then(() => CJMessages.handle(msg, sender))
-    .then(sendResponse, (e) => console.warn('Cookie Jar: could not answer', type, e));
+    .then(sendResponse, (e) => {
+      console.warn('Cookie Jar: could not answer', type, e);
+      sendResponse(undefined);
+    });
   return true;
 });
 

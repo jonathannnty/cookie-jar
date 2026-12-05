@@ -29,19 +29,40 @@ const CJMessages = (() => {
   // engine): the record holds a doc for it.
   const reported = (record) => Boolean(record && record.topDocumentId && record.docs[record.topDocumentId]);
 
+  // How long a page has to answer the probe, as CJLifecycle's own gives it.
+  const PROBE_TIMEOUT_MS = 500;
+
+  // Whether Chrome lets a script run in the tab's page: 'ok', 'refused', or 'busy' when
+  // the page has not answered within PROBE_TIMEOUT_MS (it is there, but busy).
+  async function probe(tabId) {
+    const answered = (async () => {
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, func: () => 1 });
+        return 'ok';
+      } catch (_) {
+        return 'refused';
+      }
+    })();
+    let timer;
+    const busy = new Promise((resolve) => { timer = setTimeout(() => resolve('busy'), PROBE_TIMEOUT_MS); });
+    try {
+      return await Promise.race([answered, busy]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // The policy's decision for the tab's page, as CJPolicy.forTab gives it. A web page
   // that has not reported is probed first: when Chrome refuses the probe, Cookie Jar has
-  // no access to the page; else content.js goes in again (CJLifecycle.reinjectTab), and
-  // the tab stands down (tab-unknown) until content.js reports. A sign-in provider's
-  // page is never probed: Cookie Jar's scripts stay out of it.
+  // no access to the page; else (a busy page too) content.js goes in again
+  // (CJLifecycle.reinjectTab, which flags the tab and does not wait for the
+  // injection), and the tab stands down (tab-unknown) until content.js reports. So
+  // the decision comes within about a second, however busy the page. A sign-in
+  // provider's page is never probed: Cookie Jar's scripts stay out of it.
   async function decisionFor(tabId, url) {
     const web = /^https?:\/\//i.test(url || '') && !CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url));
     if (web && !reported(await recordOf(tabId))) {
-      try {
-        await chrome.scripting.executeScript({ target: { tabId }, func: () => 1 });
-      } catch (_) {
-        return CookieJarPolicy.decide({ url, topUrl: url, now: CJState.now(), access: 'none' });
-      }
+      if (await probe(tabId) === 'refused') return CookieJarPolicy.decide({ url, topUrl: url, now: CJState.now(), access: 'none' });
       await CJLifecycle.reinjectTab(tabId);
     }
     return CJPolicy.forTab(tabId);
@@ -51,15 +72,17 @@ const CJMessages = (() => {
   const LEFT_ALONE = ['typing', 'paused'];
 
   // The notes under the status line: each reason a banner on the page was left alone
-  // for; while the site is paused, the other sites the tab's frames show, which the
-  // pause holds too; and in incognito, that Cookie Jar's restart reset the session's
-  // pauses.
+  // for; while the site is paused, the other sites the tab's frames show now
+  // (CJTabs.showingSites, read without writing), which the pause holds too; and in
+  // incognito, that Cookie Jar's restart reset the session's pauses.
   async function notesFor(tabId, site, incognito, paused) {
-    const [record, meta] = await Promise.all([recordOf(tabId), CJState.get('session', 'meta', null)]);
+    const [record, meta, showing] = await Promise.all([
+      recordOf(tabId), CJState.get('session', 'meta', null), paused ? CJTabs.showingSites(tabId) : null,
+    ]);
     const docs = Object.values((record && record.docs) || {});
     const notes = LEFT_ALONE.filter((why) => docs.some((doc) => doc.leftAlone === why)).map((why) => ({ kind: 'left-alone', why }));
     const top = (record && record.topSite) || site;
-    const others = paused && record ? (record.frameSites || []).filter((frameSite) => frameSite !== top) : [];
+    const others = (showing || []).filter((frameSite) => frameSite !== top);
     if (others.length) notes.push({ kind: 'also-holding', sites: others });
     if (incognito && meta && meta.incognitoReset) notes.push({ kind: 'incognito-reset' });
     return notes;
@@ -67,9 +90,6 @@ const CJMessages = (() => {
 
   // GET_SITE_STATUS: the popup's view of the tab. The site, URL and incognito are the
   // tab's as Chrome reports them; mode, reasons and actions the decision's, untouched.
-  // While the site is paused, the record's frame sites are read again first, from the
-  // frames showing now (CJTabs.refreshFrameSites): the list sub-frame commits build
-  // (CJTabs.onFrameCommit) keeps the sites of frames that have gone since.
   async function siteStatus(tabId) {
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { /* gone */ }
@@ -78,7 +98,6 @@ const CJMessages = (() => {
     const site = CookieJarSite.siteOf(url);
     const { mode, reasons, actions } = await decisionFor(tabId, url);
     const paused = reasons.some((r) => r.reason === 'paused-by-you');
-    if (paused) await CJTabs.refreshFrameSites(tabId);
     const notes = await notesFor(tabId, site, incognito, paused);
     return { site, url, incognito, mode, reasons, actions, notes, paused };
   }

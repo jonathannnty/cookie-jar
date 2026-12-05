@@ -21,6 +21,10 @@ const COOKIE_INFO = {
 let tabId = null;  // the active tab, resolved once
 let status = null; // the last GET_SITE_STATUS reply
 let renders = 0;   // render() calls so far: only the latest one draws
+let shownRows = ''; // what the status rows show now, so a render that changes nothing leaves them
+
+// What the popup says when the worker sends no answer (undefined) to a change.
+const NO_REPLY = 'Cookie Jar did not respond. Try again.';
 
 // ── Helpers ────────────────────────────────────────────
 function bg(msg) {
@@ -126,21 +130,32 @@ async function runAction(action, reason) {
 }
 
 // One row per reason, top first ('active' when there is none): the dot, the text and
-// the reason's actions. "Something broken?" is the one link on the right, in every state.
+// the reason's actions. Each text knows whether other reasons show beside it. The rows
+// are in a live region, so they are replaced only when what they show changes.
+// "Something broken?" is the one link on the right, in every state.
 function renderStatus() {
   const { mode, reasons, actions, site, incognito } = status;
   const shown = reasons.length ? reasons.map((r) => r.reason) : ['active'];
-  byId('statusRows').replaceChildren(...shown.map((reason) => {
-    const buttons = actions.filter((a) => a.reason === reason && a.action !== 'something-broken').map((a) => {
-      const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(a.action) });
-      button.addEventListener('click', () => runAction(a.action, a.reason));
-      return button;
-    });
-    const dot = make('span', { className: `status-dot status-dot--${mode}` });
-    dot.setAttribute('aria-hidden', 'true');
-    return make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' },
-      make('span', { className: 'status-text', textContent: CookieJarStatus.text(reason, { site, incognito }) }), ...buttons));
+  const rows = shown.map((reason) => ({
+    reason,
+    text: CookieJarStatus.text(reason, { site, incognito, others: shown.length > 1 }),
+    actions: actions.filter((a) => a.reason === reason && a.action !== 'something-broken').map((a) => a.action),
   }));
+  const rowsKey = JSON.stringify([mode, rows]);
+  if (rowsKey !== shownRows) {
+    shownRows = rowsKey;
+    byId('statusRows').replaceChildren(...rows.map(({ reason, text, actions: names }) => {
+      const buttons = names.map((action) => {
+        const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(action) });
+        button.addEventListener('click', () => runAction(action, reason));
+        return button;
+      });
+      const dot = make('span', { className: `status-dot status-dot--${mode}` });
+      dot.setAttribute('aria-hidden', 'true');
+      return make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' },
+        make('span', { className: 'status-text', textContent: text }), ...buttons));
+    }));
+  }
   byId('btnBroken').classList.remove('hidden');
   byId('statusNotes').replaceChildren(...status.notes.map((note) => CookieJarStatus.noteText(note)).filter(Boolean)
     .map((text) => make('p', { className: 'status-note', textContent: text })));
@@ -170,11 +185,17 @@ async function siteLabel({ site, url }) {
   }
 }
 
-// Everything that shows the tab's state and the settings, again from the worker and storage.
+// Everything that shows the tab's state and the settings, again from the worker and
+// storage. With no status from the worker, what shows stays, and "Something broken?"
+// shows: it can pause the site all the same.
 async function render() {
   const seq = ++renders;
   const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId }), renderRows()]);
-  if (seq !== renders || !next) return;
+  if (seq !== renders) return;
+  if (!next) {
+    byId('btnBroken').classList.remove('hidden');
+    return;
+  }
   status = next;
   renderStatus();
   renderPause();
@@ -187,8 +208,8 @@ byId('btnPause').addEventListener('click', async () => {
   const { site, incognito, paused } = status;
   try {
     if (paused) {
-      await bg({ type: 'RESUME_SITE', tabId, site, incognito });
-      toast(`Protection resumed on ${site}`);
+      const reply = await bg({ type: 'RESUME_SITE', tabId, site, incognito });
+      if (reply?.ok) toast(`Protection resumed on ${site}`);
     } else {
       const reply = await bg({ type: 'PAUSE_SITE', tabId });
       if (reply?.site) toast(`Protection paused on ${reply.site}`);
@@ -201,6 +222,18 @@ byId('btnPause').addEventListener('click', async () => {
 // The tab's page finished loading (a reload, say): the status line follows it.
 chrome.tabs.onUpdated.addListener((id, changeInfo) => {
   if (id === tabId && changeInfo.status === 'complete') render();
+});
+
+// While the tab waits for content.js (tab-unknown), the status line follows the tab's
+// record (session `tabs`, by tab id), which content.js's report changes with no load
+// event. A burst of changes renders once.
+let recordTimer = null;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.tabs || !reasonsOf().includes('tab-unknown')) return;
+  const key = String(tabId);
+  if (JSON.stringify(changes.tabs.oldValue?.[key]) === JSON.stringify(changes.tabs.newValue?.[key])) return;
+  clearTimeout(recordTimer);
+  recordTimer = setTimeout(render, 200);
 });
 
 // ── One-time notices ───────────────────────────────────
@@ -232,11 +265,13 @@ const SHEET_STEPS = {
   paused: ['btnSheetReload', 'btnSheetDone'],
   'not-acting': ['btnSheetDone'],
 };
+// The tab the sheet is about, as it opened: {site, incognito}.
+let sheetTab = null;
 
-function sheetStep(step, site) {
+function sheetStep(step, site = sheetTab.site) {
   const text = {
     ask: () => `Pause Cookie Jar on ${site}? It stops changing this site right away.`,
-    paused: () => CookieJarStatus.text('paused-by-you', { site, incognito: status.incognito }),
+    paused: () => CookieJarStatus.text('paused-by-you', { site, incognito: sheetTab.incognito }),
     'not-acting': () => 'Cookie Jar is not acting on this page.',
   }[step];
   byId('brokenText').textContent = text();
@@ -244,15 +279,30 @@ function sheetStep(step, site) {
   byId(SHEET_STEPS[step][0]).focus();
 }
 
-byId('btnBroken').addEventListener('click', () => {
-  if (!status) return;
+// The sheet is about the status's site; with no status, about the tab's site as the
+// worker gives it (GET_TAB), so a page Cookie Jar breaks can always be paused.
+byId('btnBroken').addEventListener('click', async () => {
+  if (status) {
+    sheetTab = { site: status.site, incognito: status.incognito };
+    sheet.show();
+    sheetStep(notActing() ? 'not-acting' : status.paused ? 'paused' : 'ask');
+    return;
+  }
+  const reply = await bg({ type: 'GET_TAB' });
+  if (!reply) {
+    toast(NO_REPLY);
+    return;
+  }
+  sheetTab = { site: reply.site, incognito: Boolean(reply.tab && reply.tab.incognito) };
   sheet.show();
-  sheetStep(notActing() ? 'not-acting' : status.paused ? 'paused' : 'ask', status.site);
+  sheetStep(reply.site ? 'ask' : 'not-acting');
 });
 
+// A pause with no answer keeps the question, and says so.
 byId('btnSheetPause').addEventListener('click', async () => {
   const reply = await bg({ type: 'PAUSE_SITE', tabId });
-  sheetStep(reply?.site ? 'paused' : 'not-acting', reply?.site);
+  if (reply) sheetStep(reply.site ? 'paused' : 'not-acting', reply.site);
+  else toast(NO_REPLY);
   await render();
 });
 

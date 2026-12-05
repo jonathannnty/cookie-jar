@@ -7,6 +7,7 @@
 // listeners against the chrome stub.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { loadBackground } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
@@ -15,6 +16,9 @@ import { createClock } from './helpers/clock.js';
 const plain = (value) => (value === undefined ? undefined : structuredClone(value));
 // Lets every queued promise chain finish: nothing here waits on a timer.
 const flush = () => new Promise((resolve) => setImmediate(resolve));
+// promise's value, or NO_REPLY when it has not settled within 2 s of real time.
+const NO_REPLY = Symbol('no reply');
+const within = (promise) => Promise.race([promise, delay(2000, NO_REPLY, { ref: false })]);
 
 const SHOP = 'https://shop.com/';
 
@@ -108,7 +112,7 @@ test('notes: banners left alone for typing or a pause, once each; frame sites on
     { kind: 'left-alone', why: 'typing' }, { kind: 'left-alone', why: 'paused' },
     { kind: 'also-holding', sites: ['cmp.net', 'tracker.net'] },
   ]);
-  assert.deepEqual((await paused.record(1)).frameSites, ['shop.com', 'cmp.net', 'tracker.net'], 'read from getAllFrames now');
+  assert.deepEqual((await paused.record(1)).frameSites, ['shop.com', 'old.net'], 'read from getAllFrames, and nothing written');
 
   // Not paused: no frame sites are held, so none are named.
   const active = setup({ tabs: [{ id: 1, url: SHOP, frames }], records: { 1: recordAt(SHOP, 'shop.com', { docs }) } });
@@ -156,6 +160,36 @@ test('no record and executeScript works: tab-unknown and content.js injected', a
   assert.deepEqual(plain(scripts[0].target), { tabId: 1 }, 'the probe');
   assert.ok(Array.isArray(scripts[1].files) && scripts[1].files.includes('content.js'), 'then content.js (CJLifecycle.reinjectTab)');
   assert.equal((await h.record(1)).unknown, true);
+});
+
+test('a probe the page does not answer within 500 ms: the reply comes, and shows tab-unknown', async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://x.com/', frames: [frame(0, -1, 'X', 'https://x.com/')] }] });
+  h.chrome._.onExecuteScript(() => new Promise(() => {})); // a busy page: no script in it ever finishes
+  const reply = within(h.status(1));
+  await h.clock.advance(500); // the probe gives up: the page is there, but busy
+  await h.clock.advance(500); // and so does CJLifecycle's own, before it flags the tab
+  const status = await reply;
+  assert.notEqual(status, NO_REPLY, 'a reply came');
+  assert.deepEqual(names(status), ['tab-unknown']);
+  assert.equal((await h.record(1)).unknown, true);
+  assert.ok(h.scripts().some((s) => Array.isArray(s.files) && s.files.includes('content.js')), 'content.js is on its way');
+});
+
+test('a message whose handler fails still gets a reply (undefined), and the failure is logged', async () => {
+  const h = setup();
+  h.bg.get('CJMessages').handle = () => Promise.reject(new Error('handler failed'));
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (...args) => warnings.push(args);
+  let reply;
+  try {
+    reply = await within(h.message({ type: 'GET_SITE_STATUS', tabId: 1 }));
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(reply, undefined, 'a reply came, with nothing in it');
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0].at(-1)), /handler failed/);
 });
 
 test('chrome:// tab: not-web without probing', async () => {

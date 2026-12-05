@@ -21,6 +21,16 @@ const CJTabs = (() => {
   // by tabId. In memory: a worker restart starts the counts again.
   const blocked = new Map();
 
+  // The sites onFrameCommit knows the tab's record lists for the page it shows (its top
+  // site and frame sites), by tabId, so a page full of frames of a few sites queues
+  // nothing for most of them. In memory: a worker that starts again knows none, and its
+  // first commit of each site queues one task that writes nothing when the record lists
+  // the site already. A top-level commit starts the tab's set again with the new page's
+  // site. Whatever else can take a site off the record's list forgets the set: a
+  // prerendered page shown, the frame sites read again, a top document taken over by a
+  // report, the tab closed or replaced.
+  const listed = new Map();
+
   function newTab() {
     return {
       incognito: false, topDocumentId: null, topUrl: null, topSite: null, topCommittedAt: null, frameSites: [], unknown: false,
@@ -202,6 +212,7 @@ const CJTabs = (() => {
           if (tab.topDocumentId !== sender.documentId) {
             takeTop(tab, sender.documentId, url);
             tab.incognito = Boolean(sender.tab.incognito);
+            listed.delete(sender.tab.id);
           }
           tab.unknown = false;
           markChanged = tab.mark !== mark;
@@ -240,6 +251,7 @@ const CJTabs = (() => {
             takeTop(tab, sender.documentId, url);
             tab.incognito = Boolean(sender.tab.incognito);
             Object.assign(tab, reported);
+            listed.delete(sender.tab.id);
           }
           tab.unknown = false;
         }
@@ -337,9 +349,12 @@ const CJTabs = (() => {
   // over ends, unless an open tab still relies on it (CJPageCheck.expireOnCommit).
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
-  // back/forward cache), else false. Never throws.
+  // back/forward cache), else false. The sites onFrameCommit knows for the tab start
+  // again at once, with the page's own (listed), so a frame of the new page that
+  // commits next is recorded behind this change. Never throws.
   async function onTopCommit(details) {
     if (details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return false;
+    listed.set(details.tabId, new Set([siteOf(details.url)].filter(Boolean)));
     let incognito; // undefined: keep the record's
     CJState.writer.run(() => chrome.tabs.get(details.tabId).then((tab) => { incognito = Boolean(tab.incognito); }, () => {}));
     let restored = false;
@@ -377,6 +392,7 @@ const CJTabs = (() => {
   // documentIds whose banners were waiting for this (pendingPopup, now cleared). As with
   // a commit, the tab's mark goes and the badge follows. Never throws.
   async function onActivated(tabId, documentId, url) {
+    listed.delete(tabId);
     let frames = null;
     try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
     const showing = (frames || []).filter((f) => f.documentLifecycle === 'active').map((f) => f.documentId);
@@ -407,33 +423,58 @@ const CJTabs = (() => {
   // joins the record's frameSites, so the deletions of that site count on the tab's
   // badge (CJCookies). Not a frame of a prerendering page (not showing yet), nor one
   // without a web site (about:blank, data:, srcdoc and the like), nor one on the tab's
-  // top site, which counts already. A site the record holds already changes nothing,
-  // and nothing is written (CJState.update), so a page full of ad frames costs a write
-  // per new site, not per frame. The tab's next top-level page starts the list again
-  // (takeTop). Never throws.
+  // top site, which counts already. A site the tab is known to list (listed) queues
+  // nothing; any other queues one writer task (addFrameSite), so a page full of ad
+  // frames costs a task per new site, not per frame. The tab's next top-level page
+  // starts the list again (takeTop). Never throws.
   async function onFrameCommit(details) {
     if (details.parentFrameId === -1 || details.documentLifecycle === 'prerender') return;
     if (!/^https?:\/\//i.test(details.url || '')) return;
     const site = siteOf(details.url);
     if (!site) return;
+    const known = listed.get(details.tabId) || new Set();
+    if (known.has(site)) return;
+    listed.set(details.tabId, known.add(site));
     try {
-      await updateTab(details.tabId, (tab) => {
-        const sites = tab.frameSites || [];
-        if (site !== tab.topSite && !sites.includes(site)) tab.frameSites = [...sites, site];
-        return tab;
-      });
+      await addFrameSite(details.tabId, site);
     } catch (e) {
+      known.delete(site); // the next commit of the site tries again
       console.warn('Cookie Jar: could not record a frame\'s site', e);
     }
   }
 
-  // frameSites: the sites of the tab's frames that are showing now, as getAllFrames
-  // lists them (a prerendering page is not showing). Never throws.
-  async function refreshFrameSites(tabId) {
+  // site joins the tab's frameSites, unless it is the record's top site or listed
+  // already: one writer task, which writes only on a change. A closed tab gets no
+  // record; a tab without one gets one.
+  function addFrameSite(tabId, site) {
+    return CJState.writer.run(async () => {
+      const [closed, tabs] = await Promise.all([CJState.get('session', CLOSED_KEY, []), CJState.get('session', KEY, {})]);
+      if (closed.includes(tabId)) return;
+      const tab = tabs[String(tabId)] || newTab();
+      const sites = tab.frameSites || [];
+      if (site === tab.topSite || sites.includes(site)) return;
+      tab.frameSites = [...sites, site];
+      tabs[String(tabId)] = tab;
+      await chrome.storage.session.set({ [KEY]: tabs });
+    });
+  }
+
+  // The sites of the tab's frames that are showing now, as getAllFrames lists them (a
+  // prerendering page is not showing); null when the frames cannot be read. Writes
+  // nothing. Never throws.
+  async function showingSites(tabId) {
     let frames = null;
     try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
     if (!frames) return null;
-    const sites = [...new Set(frames.filter((f) => f.documentLifecycle === 'active').map((f) => siteOf(f.url)).filter(Boolean))];
+    return [...new Set(frames.filter((f) => f.documentLifecycle === 'active').map((f) => siteOf(f.url)).filter(Boolean))];
+  }
+
+  // frameSites: the sites of the tab's frames that are showing now (showingSites).
+  // Never throws.
+  async function refreshFrameSites(tabId) {
+    listed.delete(tabId);
+    const sites = await showingSites(tabId);
+    if (!sites) return null;
     try {
       return await updateTab(tabId, (tab) => Object.assign(tab, { frameSites: sites }));
     } catch (e) {
@@ -462,6 +503,7 @@ const CJTabs = (() => {
   // the record back. Never throws.
   async function onTabRemoved(tabId) {
     blocked.delete(tabId);
+    listed.delete(tabId);
     try {
       await closeTab(tabId);
     } catch (e) {
@@ -473,6 +515,8 @@ const CJTabs = (() => {
   // tab's own documents have reported already (that record shows what the tab shows
   // now). The old id is closed for good. Never throws.
   async function onTabReplaced(replacedTabId, tabId) {
+    listed.delete(replacedTabId);
+    listed.delete(tabId);
     try {
       await closeTab(replacedTabId, (tabs) => {
         const record = tabs[String(replacedTabId)];
@@ -520,7 +564,7 @@ const CJTabs = (() => {
   return {
     getTab, getTabs, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
-    onTopCommit, onFrameCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
+    onTopCommit, onFrameCommit, onActivated, showingSites, refreshFrameSites, onTabReplaced, onTabRemoved,
     refreshBadge, addBlocked, clearBlocked, blockedCount,
   };
 })();

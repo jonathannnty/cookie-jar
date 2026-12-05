@@ -50,3 +50,21 @@ test('noteText rows', () => {
   assert.equal(S.noteText({ kind: 'also-holding', sites: ['a.com', 'b.org'] }), 'Also holding: a.com, b.org');
   assert.equal(S.noteText({ kind: 'incognito-reset' }), 'Pauses made in this incognito session were reset when Cookie Jar restarted');
 });
+
+test('banners left to you: the long form alone, the short form beside any other reason', () => {
+  const url = 'https://hackerrank.com/';
+  // The status line's texts for a decision, as the popup asks for them: each says
+  // whether other reasons show beside it.
+  const lines = ({ pausedSites = [], optional = false }) => {
+    const { reasons } = P.decide({
+      url, topUrl: url, now: 0, tab: null, access: 'ok', autoPauses: {}, pausedSites,
+      prefs: { mode: 'simple', autoApply: true, simple: { optional }, autoConsent: { enabled: false } },
+    });
+    return Array.from(reasons, (r) => S.text(r.reason, { site: 'hackerrank.com', others: reasons.length > 1 }));
+  };
+  assert.deepEqual(lines({}), ['Active here (banners left to you on all sites)']);
+  assert.deepEqual(lines({ pausedSites: ['hackerrank.com'] }), ['Paused on hackerrank.com', 'Banners left to you on all sites']);
+  assert.deepEqual(lines({ optional: true }), ['Banners left to you on all sites', 'Trackers are not deleted on any site (your settings)']);
+  // A caller that says nothing about other reasons gets the text for a reason shown alone.
+  assert.equal(S.text('banners-off-by-you'), 'Active here (banners left to you on all sites)');
+});

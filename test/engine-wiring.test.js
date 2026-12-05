@@ -219,6 +219,31 @@ test("a top-level commit afterwards starts the tab's frame sites again", async (
   assert.deepEqual(await frameSitesOf(h), ['tracker.net']);
   await h.chrome._.emit('webNavigation.onCommitted', commit({ documentId: 'DOC-LATER', url: 'https://www.news.example/next' }));
   assert.deepEqual(await frameSitesOf(h), []);
+  // The new page's frames start again too: a site the page before had is recorded anew.
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f', { documentId: 'SUB-LATER' }));
+  assert.deepEqual(await frameSitesOf(h), ['tracker.net']);
+});
+
+test('a frame site the tab already lists, or its top site, queues no writer task; a new one queues exactly one', async () => {
+  const h = setup();
+  await h.chrome._.emit('webNavigation.onCommitted', commit()); // www.news.example
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f'));
+  await flush();
+  const writer = h.bg.get('CJState').writer;
+  const run = writer.run;
+  let tasks = 0;
+  writer.run = (task) => { tasks += 1; return run(task); };
+  const tasksFor = async (details) => {
+    const before = tasks;
+    await h.chrome._.emit('webNavigation.onCommitted', details);
+    await flush();
+    return tasks - before;
+  };
+  assert.equal(await tasksFor(subCommit('https://ads.tracker.net/f', { frameId: 9, documentId: 'SUB-2' })), 0, 'a site it lists');
+  assert.equal(await tasksFor(subCommit('https://cdn.tracker.net/g')), 0, 'another frame of that site');
+  assert.equal(await tasksFor(subCommit('https://static.news.example/x')), 0, 'the top site');
+  assert.equal(await tasksFor(subCommit('https://px.other.net/p')), 1, 'a new site');
+  assert.deepEqual(await frameSitesOf(h), ['tracker.net', 'other.net']);
 });
 
 test("commits that come together keep their order: a sub-frame's site lands on its own page", async () => {

@@ -53,6 +53,21 @@ async function until(what, check, timeout = 10000) {
   }
 }
 
+// From now on the worker's handler fails for these message types, as a handler that
+// throws would: the popup gets no answer from it (undefined). failNothing() undoes it.
+const failMessages = (types) => ctx.sw.evaluate((list) => {
+  self.__realHandle = self.__realHandle || CJMessages.handle;
+  const real = self.__realHandle;
+  CJMessages.handle = (msg, sender) => (list.includes(msg && msg.type) ? Promise.reject(new Error('test: no answer')) : real(msg, sender));
+}, types);
+const failNothing = () => ctx.sw.evaluate(() => {
+  if (self.__realHandle) CJMessages.handle = self.__realHandle;
+  delete self.__realHandle;
+});
+
+// The toast's text, once it reads text.
+const waitForToast = (popup, text) => popup.waitForFunction((expected) => document.getElementById('toast').textContent === expected, text);
+
 const hasEngineStyle = (page) => page.evaluate(() => Boolean(document.querySelector('style#autoconsent-css-rules')));
 const cookieNames = (page) => page.evaluate(() => document.cookie.split('; ').filter(Boolean).map((c) => c.split('=')[0]).sort());
 
@@ -68,14 +83,14 @@ async function openPage(t, host, path) {
 
 // The popup, as a page in an inactive tab of the window whose active tab is page's (or
 // whichever is active), at the popup's size, once its status line shows.
-async function openPopup(t, page) {
+async function openPopup(t, page, { ready = '#statusRows .status-row' } = {}) {
   if (page) await page.bringToFront();
   const opened = ctx.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup/popup.html') });
   await ctx.sw.evaluate(() => chrome.tabs.create({ url: chrome.runtime.getURL('popup/popup.html'), active: false }));
   const popup = await opened;
   t.after(() => popup.close());
   await popup.setViewportSize({ width: WIDTH, height: HEIGHT });
-  await popup.waitForSelector('#statusRows .status-row');
+  await popup.waitForSelector(ready);
   return popup;
 }
 
@@ -105,6 +120,9 @@ async function assertFits(popup, state) {
     const body = document.getElementById('widgetBody');
     return { page: document.scrollingElement.scrollHeight, body: body.scrollHeight, room: body.clientHeight };
   });
+  // Ruling 5's check. It cannot fail as the popup is laid out: the widget is a fixed
+  // 353 px box that clips what overflows it (popup.css). The jar body's check below is
+  // the one that catches content that does not fit.
   assert.ok(size.page <= HEIGHT, `${state}: the page is ${size.page} px high`);
   assert.ok(size.body <= size.room, `${state}: the jar body holds ${size.body} px in ${size.room} px`);
   const rows = popup.locator('#rows .toggle-row');
@@ -185,6 +203,34 @@ test('popup-states: a tab waiting after an update, and [Reload this tab] reloads
   await action(popup, 'Reload this tab').click();
   await reloaded;
   assert.equal(await page.evaluate(() => window.__loaded), undefined, 'the page reloaded');
+  await waitForStatus(popup, ['Active here']);
+});
+
+test('popup-states: with auto-reject off, a paused site reads "Paused on cwarn.test" over "Banners left to you on all sites"', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume('cwarn.test'), setPrefs({ autoConsent: { enabled: true } })]));
+  const { page } = await openPage(t, 'cwarn.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await popup.locator('#rows .cookie-toggle:has(#tog-banners)').click();
+  await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
+  await popup.click('#btnPause');
+  await waitForStatus(popup, ['Paused on cwarn.test', 'Banners left to you on all sites']);
+  await assertFits(popup, 'paused, auto-reject off');
+});
+
+test('popup-states: while a tab waits for content.js, the status line follows its record', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openPage(t, 'report.test', '/cwarn.html');
+  await ctx.sw.evaluate((id) => CJTabs.flagPages([{ tabId: id, page: null, flags: { unknown: true } }]), tabId);
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Cookie Jar just updated: waiting for this tab']);
+  // content.js reports from the page's top document: no reload, and no event for the tab.
+  await ctx.sw.evaluate(async (id) => {
+    const main = (await chrome.webNavigation.getAllFrames({ tabId: id })).find((f) => f.frameId === 0);
+    await CJTabs.recordContentReady(
+      { tab: { id, incognito: false }, frameId: 0, documentId: main.documentId, documentLifecycle: 'active' },
+      { top: true, url: main.url, legacyTraces: false },
+    );
+  }, tabId);
   await waitForStatus(popup, ['Active here']);
 });
 
@@ -272,6 +318,7 @@ test('popup-broken-flow: Something broken? pauses the site live, then offers Rel
   // Escape closes the sheet, and focus goes back to the link; so does Cancel. Nothing is paused.
   await popup.click('#btnBroken');
   assert.equal(await popup.locator('#brokenTitle').textContent(), 'Something broken?');
+  assert.equal(await popup.locator('#brokenSheet').getAttribute('aria-describedby'), 'brokenText');
   assert.equal(await popup.locator('#brokenText').textContent(), 'Pause Cookie Jar on broken.test? It stops changing this site right away.');
   assert.deepEqual(await visibleSheetButtons(popup), ['Pause on this site', 'Cancel']);
   await popup.keyboard.press('Escape');
@@ -342,4 +389,63 @@ test('popup-first-open: the welcome view stands in for the rows until Got it, th
   await notice.click('#btnNoticeOk');
   await notice.locator('#rows').waitFor();
   assert.deepEqual(await getNotices(), { firstOpen: 'shown', bannersVisible: 'shown' });
+});
+
+
+test('popup-no-status: with no status from the worker, Something broken? still pauses the site', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([failNothing(), resume('nostatus.test')]));
+  const { page } = await openPage(t, 'nostatus.test', '/cwarn.html');
+  await failMessages(['GET_SITE_STATUS']);
+  const popup = await openPopup(t, page, { ready: '#btnBroken:not(.hidden)' });
+  assert.equal(await popup.locator('#statusRows .status-row').count(), 0, 'no status to show');
+  await popup.click('#btnBroken');
+  assert.equal(await popup.locator('#brokenText').textContent(), 'Pause Cookie Jar on nostatus.test? It stops changing this site right away.');
+  await popup.click('#btnSheetPause');
+  await popup.waitForFunction(() => document.querySelector('#btnSheetReload:not(.hidden)'));
+  assert.equal(await popup.locator('#brokenText').textContent(), 'Paused on nostatus.test');
+  assert.deepEqual(await pausedSites(), ['nostatus.test']);
+  await page.waitForFunction(() => !document.querySelector('style#autoconsent-css-rules'), null, { timeout: 5000 });
+});
+
+test('popup-no-reply: a pause from the sheet that gets no reply says so, and the sheet keeps its question', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([failNothing(), resume('noreply.test')]));
+  const { page } = await openPage(t, 'noreply.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await failMessages(['PAUSE_SITE']);
+  await popup.click('#btnBroken');
+  await popup.click('#btnSheetPause');
+  await waitForToast(popup, 'Cookie Jar did not respond. Try again.');
+  assert.deepEqual(await visibleSheetButtons(popup), ['Pause on this site', 'Cancel'], 'still asking');
+  assert.equal(await popup.locator('#brokenText').textContent(), 'Pause Cookie Jar on noreply.test? It stops changing this site right away.');
+  assert.deepEqual(await pausedSites(), []);
+});
+
+test('popup-no-reply: a resume by the ‖ button that gets no reply shows no toast, and the site stays paused', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([failNothing(), resume('noreply2.test')]));
+  const { page } = await openPage(t, 'noreply2.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await popup.click('#btnPause');
+  await waitForStatus(popup, ['Paused on noreply2.test']);
+  await failMessages(['RESUME_SITE']);
+  const rendered = await popup.evaluate(() => renders);
+  await popup.click('#btnPause');
+  await popup.waitForFunction((n) => renders > n, rendered); // the click has had its answer
+  assert.notEqual(await popup.locator('#toast').textContent(), 'Protection resumed on noreply2.test');
+  await waitForStatus(popup, ['Paused on noreply2.test']);
+  assert.deepEqual(await pausedSites(), ['noreply2.test']);
+});
+
+test('popup-live-region: a render that changes nothing leaves the status line as it is', { timeout: 90000 }, async (t) => {
+  t.after(() => setPrefs({ simple: SIMPLE_DEFAULTS }));
+  const { page } = await openPage(t, 'quiet.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  const row = await popup.$('#statusRows .status-row');
+  // A row change renders again (popup.js's render); the status it gets is the same.
+  await popup.evaluate(() => { window.__shown = status; });
+  await popup.locator('#rows .cookie-toggle:has(#tog-functional)').click();
+  await popup.waitForFunction(() => status !== window.__shown);
+  await waitForStatus(popup, ['Active here']);
+  assert.equal(await row.evaluate((el) => el.isConnected), true, 'the same row, not a new one');
 });
