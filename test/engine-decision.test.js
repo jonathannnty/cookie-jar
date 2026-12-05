@@ -12,6 +12,8 @@ import { createClock } from './helpers/clock.js';
 const TOP_URL = 'https://www.shop.example/cart';
 const FRAME_URL = 'https://widget.example/w';
 const NEXT_URL = 'https://www.news.example/story';
+const OTHER_URL = 'https://www.other.example/';
+const CMP_URL = 'https://cmp.example/notice';
 const TAB = { id: 1, incognito: false, url: TOP_URL };
 // A message sender: a document in tab 1.
 const sender = (frameId, documentId, url, over = {}) => ({ tab: TAB, frameId, documentId, url, ...over });
@@ -25,6 +27,11 @@ const FRAMES = [frameOf(A, -1), frameOf(B, 0)];
 const INIT = { type: 'init', url: TOP_URL };
 const POPUP = { type: 'popupFound', cmp: 'truyo', url: TOP_URL };
 const OPT_OUT_TO = (documentId) => ({ tabId: 1, msg: { type: 'optOut' }, options: { documentId } });
+// webNavigation.onCommitted's details for a top-level document of tab 1.
+const commitOf = (documentId, url, over = {}) => ({
+  tabId: 1, frameId: 0, parentFrameId: -1, documentId, url, documentLifecycle: 'active',
+  frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [], ...over,
+});
 
 // Values from the vm are copied into this realm before deepEqual.
 const plain = (value) => structuredClone(value);
@@ -65,10 +72,7 @@ function setup({ sync = {}, frames = FRAMES } = {}) {
     },
     // webNavigation.onCommitted for a top-level document of tab 1.
     async commit(documentId, url, over = {}) {
-      await chrome._.emit('webNavigation.onCommitted', {
-        tabId: 1, frameId: 0, parentFrameId: -1, documentId, url, documentLifecycle: 'active',
-        frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [], ...over,
-      });
+      await chrome._.emit('webNavigation.onCommitted', commitOf(documentId, url, over));
       await flush();
     },
     record: async (tabId = 1) => plain(await CJTabs.getTab(tabId)),
@@ -205,6 +209,68 @@ test('prerendered popupFound waits for activation, then decides', async () => {
   assert.deepEqual([prerender, pendingPopup, engine.state], [false, undefined, 'opting-out']);
 });
 
+test('a prerendered page shown with a banner in a frame: its frames stay in the record and that banner is decided', async () => {
+  // When the page is shown, Chrome commits its document again as frame 0 (webNavigation
+  // onCommitted, documentLifecycle 'active') and content.js reports prerender-activated.
+  // Either can reach the worker first.
+  for (const commitFirst of [true, false]) {
+    const order = commitFirst ? 'commit first' : 'prerender-activated first';
+    // Tab 1 shows A, with frame B. Page R is prerendered with a consent frame S, and so
+    // is page Q, which is never shown. Banners show in S and in Q.
+    const prerendering = (frameId, documentId, url) => sender(frameId, documentId, url, { documentLifecycle: 'prerender' });
+    const R = prerendering(7, 'R', NEXT_URL);
+    const S = prerendering(8, 'S', CMP_URL);
+    const Q = prerendering(9, 'Q', OTHER_URL);
+    const h = setup({ frames: [...FRAMES, frameOf(R, -1, 'prerender'), frameOf(S, 7, 'prerender'), frameOf(Q, -1, 'prerender')] });
+    await h.start();
+    await h.message({ type: 'init', url: FRAME_URL }, B);
+    await h.message({ type: 'init', url: NEXT_URL }, R);
+    await h.message({ ...POPUP, url: CMP_URL }, S);
+    await h.message({ ...POPUP, url: OTHER_URL }, Q);
+    assert.deepEqual(h.sent('GET_INPUT_STATE'), [], `${order}: nothing is checked while prerendering`);
+    assert.equal((await h.doc('S')).pendingPopup, true, order);
+
+    // R is shown with its frame S. Chrome drops Q, and A leaves the tab's frames.
+    const shown = { tab: { ...TAB, url: NEXT_URL }, documentLifecycle: 'active' };
+    const shownR = sender(0, 'R', NEXT_URL, shown);
+    const shownS = sender(8, 'S', CMP_URL, shown);
+    h.chrome._.setFrames(1, [frameOf(shownR, -1), frameOf(shownS, 0)]);
+    const activated = () => h.message({ type: 'PAGE_EVENT', kind: 'prerender-activated' }, shownR);
+    if (commitFirst) {
+      await h.commit('R', NEXT_URL);
+      await activated();
+    } else {
+      await activated();
+      await h.commit('R', NEXT_URL);
+    }
+    await h.message({ type: 'PAGE_EVENT', kind: 'prerender-activated' }, shownS); // every frame of the page sends one
+    assert.deepEqual(h.sent('GET_INPUT_STATE').map((s) => s.options), [{ documentId: 'R' }, { documentId: 'S' }], order);
+    assert.deepEqual(h.sent('optOut'), [OPT_OUT_TO('S')], order);
+    const record = await h.record();
+    assert.deepEqual([record.topDocumentId, record.seenTopDocs], ['R', ['A', 'R']], order);
+    assert.deepEqual(Object.keys(record.docs).sort(), ['R', 'S'], `${order}: the page it replaced and the page never shown go`);
+    assert.equal(record.docs.R.prerender, false, order);
+    const { prerender, pendingPopup, engine } = record.docs.S;
+    assert.deepEqual([prerender, pendingPopup, engine.state], [false, undefined, 'opting-out'], order);
+  }
+});
+
+test('a late prerender-activated for a page the tab has left changes nothing', async () => {
+  // R was prerendered, but the tab went on to page S before R's activation event came in.
+  const R = sender(7, 'R', NEXT_URL, { documentLifecycle: 'prerender' });
+  const S = sender(0, 'S', OTHER_URL, { tab: { ...TAB, url: OTHER_URL } });
+  const h = setup({ frames: [frameOf(A, -1), frameOf(R, -1, 'prerender')] });
+  await h.start();
+  await h.message({ type: 'init', url: NEXT_URL }, R);
+  h.chrome._.setFrames(1, [frameOf(S, -1)]);
+  await h.commit('S', OTHER_URL);
+  await h.message({ type: 'PAGE_EVENT', kind: 'prerender-activated' }, sender(0, 'R', NEXT_URL, { tab: { ...TAB, url: NEXT_URL } }));
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, record.topUrl, record.seenTopDocs], ['S', OTHER_URL, ['A', 'S']]);
+  await h.message({ type: 'init', url: OTHER_URL }, S);
+  assert.equal((await h.record()).docs.S?.engine.state, 'detecting', "S's engine is recorded");
+});
+
 test('optOut to a document that is gone is recorded, not thrown', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
   const unhandled = [];
@@ -272,6 +338,40 @@ test('one decision per document: two popupFound at once start one decision', asy
   assert.deepEqual(h.sent('optOut'), [OPT_OUT_TO('A')]);
 });
 
+test('one decision per document: a popupFound after the engine reports more starts none', async () => {
+  // The engine sends a popupFound for each consent platform whose banner is open, and a
+  // report can move the recorded state back; neither starts a second decision.
+  for (const lifecycles of [['runningOptOut', 'optOutSucceeded'], ['cmpDetected']]) {
+    const h = setup();
+    await h.start();
+    await h.message(POPUP, A);
+    for (const lifecycle of lifecycles) await h.message({ type: 'report', state: { lifecycle } }, A);
+    const before = await h.doc('A');
+    await h.message({ ...POPUP, cmp: 'other' }, A);
+    assert.equal(h.sent('GET_INPUT_STATE').length, 2, `${lifecycles}: one check, A and B`);
+    assert.deepEqual(h.sent('optOut'), [OPT_OUT_TO('A')], `${lifecycles}`);
+    assert.deepEqual(await h.doc('A'), before, `${lifecycles}: the later popupFound changes nothing`);
+  }
+});
+
+test('no optOut for a document whose page was replaced during the input check', async () => {
+  const h = setup();
+  await h.start();
+  let navigated = false;
+  h.answers.GET_INPUT_STATE = async () => {
+    if (!navigated) {
+      navigated = true;
+      await h.chrome._.emit('webNavigation.onCommitted', commitOf('NEW', NEXT_URL)); // the tab moves on
+    }
+    return { inputSeen: false };
+  };
+  await h.message(POPUP, A);
+  assert.equal(h.sent('GET_INPUT_STATE').length, 2, 'the check ran');
+  assert.deepEqual(h.sent('optOut'), []);
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, record.docs], ['NEW', {}]);
+});
+
 // Record integrity around top documents (ledger ruling R11).
 
 test('a late message from a replaced top document leaves the record on the new page', async () => {
@@ -308,6 +408,25 @@ test('a top-frame init from a page whose commit is not in yet ignores the last p
   h.chrome._.setFrames(1, [frameOf(DOC_B, -1)]);
   const [reply] = await h.message({ type: 'init', url: PAGE_B }, DOC_B);
   assert.equal(reply.msg.config.enabled, true);
+});
+
+test("a top document's init that takes over the record leaves the last page's flags behind", async () => {
+  const PAGE_A = 'https://a.example/';
+  const PAGE_B = 'https://b.example/';
+  const DOC_B = sender(0, 'DOC-B', PAGE_B, { tab: { ...TAB, url: PAGE_B } });
+  const h = setup({ frames: [frameOf(sender(0, 'DOC-A', PAGE_A), -1)] });
+  await h.commit('DOC-A', PAGE_A);
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { unknown: true, needsReload: true }));
+  h.chrome._.setFrames(1, [frameOf(DOC_B, -1)]);
+  await h.message({ type: 'init', url: PAGE_B }, DOC_B); // DOC-B's commit is not in yet
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, record.unknown, record.needsReload], ['DOC-B', false, false]);
+
+  h.chrome._.onExecuteScript(() => [{ result: true }]);
+  const [evalReply] = await h.message({ type: 'eval', id: 'E1', code: '', snippetId: 'EVAL_0' }, DOC_B);
+  assert.equal(evalReply.msg.result, true, 'its next message is not held back');
+  await h.message({ ...POPUP, url: PAGE_B }, DOC_B);
+  assert.deepEqual(h.sent('optOut'), [OPT_OUT_TO('DOC-B')]);
 });
 
 test('a closed tab stays closed: late engine messages do not re-create its record', async () => {
@@ -410,4 +529,23 @@ test('a restore on a stood-down site before pauses can remove styles (Task 9) wa
   await h.commit('A', TOP_URL, { transitionQualifiers: ['forward_back'] });
   assert.deepEqual((await h.record()).frameSites, ['shop.example', 'widget.example']);
   assert.equal(warn.mock.callCount(), 0);
+});
+
+test("a new page starts with no frame sites: a commit or a top init drops the last page's", async () => {
+  const h = setup({ frames: RESTORED_FRAMES });
+  const restore = async () => {
+    await h.commit('C', NEXT_URL);
+    await h.commit('A', TOP_URL, { transitionQualifiers: ['forward_back'] });
+    assert.deepEqual((await h.record()).frameSites, ['shop.example', 'widget.example'], 'A is back from the cache');
+  };
+  await h.commit('A', TOP_URL);
+  await restore();
+  await h.commit('D', NEXT_URL);
+  assert.deepEqual((await h.record()).frameSites, [], 'after a commit');
+
+  await restore();
+  await h.message({ type: 'init', url: NEXT_URL }, sender(0, 'E', NEXT_URL, { tab: { ...TAB, url: NEXT_URL } }));
+  const record = await h.record();
+  assert.equal(record.topDocumentId, 'E', 'E took over the record');
+  assert.deepEqual(record.frameSites, [], 'after a top init from a new document');
 });

@@ -139,7 +139,8 @@ const CJEngine = (() => {
       await CJTabs.recordDecision(tabId, documentId, 'left-alone', why);
       return 'left-alone';
     }
-    await CJTabs.recordDecision(tabId, documentId, 'opting-out');
+    // Not when the doc has left the record meanwhile: its page has been replaced.
+    if (!await CJTabs.recordDecision(tabId, documentId, 'opting-out')) return 'left-alone';
     try {
       await chrome.tabs.sendMessage(tabId, { type: 'optOut' }, { documentId });
     } catch (_) {
@@ -169,8 +170,8 @@ const CJEngine = (() => {
   }
 
   // content.js's PAGE_EVENT, from a page's top frame: the prerendered page is shown
-  // (its banner, if one is waiting, is decided now), or the page is back from the
-  // back/forward cache.
+  // (each banner waiting in its frames is decided now, with that page as the top), or
+  // the page is back from the back/forward cache.
   async function onPageEvent(sender, kind) {
     if (!sender.tab || !sender.documentId) return;
     if (kind !== 'prerender-activated' && kind !== 'pageshow-persisted') return;
@@ -178,9 +179,10 @@ const CJEngine = (() => {
     const tabId = sender.tab.id;
     if (kind === 'pageshow-persisted') {
       await onRestore(tabId, sender.documentId);
-    } else if (await CJTabs.onActivated(tabId, sender.documentId, urlOf(sender))) {
-      await decide(tabId, sender.documentId);
+      return;
     }
+    const waiting = await CJTabs.onActivated(tabId, sender.documentId, urlOf(sender));
+    await Promise.all(waiting.map((documentId) => decide(tabId, documentId)));
   }
 
   // A sender without a documentId gets nothing: a reply to {documentId: undefined}

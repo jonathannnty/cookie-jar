@@ -38,17 +38,25 @@ const CJTabs = (() => {
   // change nothing, so they cannot take the record back to that page.
   const isOldTop = (tab, documentId) => documentId !== tab.topDocumentId && tab.seenTopDocs.includes(documentId);
 
-  // The document at url becomes the tab's top-level page: only its doc is kept, and
-  // the flags of the page before it go.
-  function becomeTop(tab, documentId, url) {
+  // The document at url becomes the tab's top page: what the record knew about the
+  // page before it (its frame sites and flags) goes.
+  function takeTop(tab, documentId, url) {
     tab.topDocumentId = documentId;
     tab.topUrl = url;
     tab.topSite = siteOf(url);
-    tab.docs = tab.docs[documentId] ? { [documentId]: tab.docs[documentId] } : {};
-    tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== documentId), documentId].slice(-SEEN_TOP_DOCS);
+    tab.frameSites = [];
     tab.unknown = false;
     tab.needsReload = false;
     tab.mark = null;
+  }
+
+  // The document at url becomes the tab's top-level page, one the tab now shows (a
+  // commit, or a prerendered page shown): takeTop, and only the docs in keep (by
+  // default its own) stay.
+  function becomeTop(tab, documentId, url, keep = new Set([documentId])) {
+    takeTop(tab, documentId, url);
+    tab.docs = Object.fromEntries(Object.entries(tab.docs).filter(([id]) => keep.has(id)));
+    tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== documentId), documentId].slice(-SEEN_TOP_DOCS);
   }
 
   // Moves the doc's engine state through CookieJarEngineState.next. `at` changes
@@ -110,9 +118,7 @@ const CJTabs = (() => {
         doc.top = top;
         applyState(doc, enabled ? 'detecting' : 'disabled');
         if (top && sender.documentLifecycle !== 'prerender' && tab.topDocumentId !== sender.documentId) {
-          tab.topDocumentId = sender.documentId;
-          tab.topUrl = url;
-          tab.topSite = siteOf(url);
+          takeTop(tab, sender.documentId, url);
           tab.incognito = Boolean(sender.tab.incognito);
         }
         return tab;
@@ -140,14 +146,16 @@ const CJTabs = (() => {
   // popupFound: records 'popup-found' with cmp, as recordEngine does, and resolves to
   // what comes next. 'decide'; 'wait' for a prerendering page, whose doc then holds
   // pendingPopup until onActivated hands it back; or null when there is nothing to
-  // decide: the document is already opting out, left alone or done, it is one of the
-  // tab's earlier top documents, or the tab has closed. Never throws.
+  // decide: Cookie Jar has decided for the document already (it changes nothing
+  // then), its state does not take 'popup-found' (opting out, or terminal), it is one
+  // of the tab's earlier top documents, or the tab has closed. Never throws.
   async function recordPopup(sender, cmp) {
     let next = null;
     try {
       await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
         const doc = docFor(tab, sender, sender.url, sender.frameId === 0);
+        if (doc.decided) return tab;
         applyState(doc, 'popup-found', { cmp });
         if (doc.engine.state === 'popup-found') {
           if (doc.prerender) doc.pendingPopup = true;
@@ -163,21 +171,30 @@ const CJTabs = (() => {
   }
 
   // Cookie Jar's decision for a document: 'opting-out', or 'left-alone' with why
-  // (leftAlone). A document no longer in the record (its page has been replaced) is
-  // not added back. Never throws: failures are logged and resolve to null.
+  // (leftAlone, kept from the first time). The doc is marked decided, so no later
+  // popupFound starts another decision. Resolves to whether the doc took the state:
+  // not when it is no longer in the record (its page has been replaced; it is not
+  // added back) or its state is terminal. Never throws: failures are logged and
+  // resolve to false.
   async function recordDecision(tabId, documentId, state, leftAlone = null) {
+    let applied = false;
     try {
-      return await updateTab(tabId, (tab) => {
+      await updateTab(tabId, (tab) => {
         const doc = tab.docs[documentId];
-        if (!doc || doc.engine.state === state) return tab;
+        if (!doc) return tab;
+        const before = doc.engine.state;
         applyState(doc, state);
-        if (state === 'left-alone' && doc.engine.state === 'left-alone') doc.leftAlone = leftAlone;
+        if (doc.engine.state !== state) return tab;
+        applied = true;
+        doc.decided = true;
+        if (state === 'left-alone' && before !== 'left-alone') doc.leftAlone = leftAlone;
         return tab;
       });
     } catch (e) {
       console.warn('Cookie Jar: could not record a decision', e);
-      return null;
+      return false;
     }
+    return applied;
   }
 
   // webNavigation.onCommitted. A new top-level page (outermost frame, not a
@@ -185,6 +202,10 @@ const CJTabs = (() => {
   // tab's top document. The change is queued on the writer at once, behind a task
   // that reads incognito from the tab (kept when the tab cannot be read), so a policy
   // read for the page's frames, which also goes through the writer, sees it.
+  // A prerendered page that is shown is committed again, as the tab's main frame, and
+  // content.js reports it (prerender-activated); either can come first. So a commit
+  // changes nothing for a document the record holds as prerendering (onActivated
+  // takes it, with its frames' docs) or already has as its shown top document.
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
   // back/forward cache), else false. Never throws.
@@ -195,6 +216,9 @@ const CJTabs = (() => {
     let restored = false;
     try {
       await updateTab(details.tabId, (tab) => {
+        const doc = tab.docs[details.documentId];
+        const shown = details.documentId === tab.topDocumentId && tab.seenTopDocs.includes(details.documentId);
+        if ((doc && doc.prerender) || shown) return tab;
         restored = (details.transitionQualifiers || []).includes('forward_back') && tab.seenTopDocs.includes(details.documentId);
         becomeTop(tab, details.documentId, details.url);
         if (incognito !== undefined) tab.incognito = incognito;
@@ -207,26 +231,34 @@ const CJTabs = (() => {
     return restored;
   }
 
-  // content.js's prerender-activated: the prerendered document at url is shown, so
-  // it becomes the tab's top page (as a commit would make it) and is no longer
-  // prerendering. Resolves to true when its banner was waiting for this (pendingPopup,
-  // now cleared), else false. Never throws.
+  // content.js's prerender-activated: the prerendered page whose top document is
+  // documentId, at url, is shown. It becomes the tab's top page, as a commit would
+  // make it, keeping the docs of the frames now showing (getAllFrames: the page's
+  // own, not another prerendered page's), which are no longer prerendering. Only a
+  // document the record holds as prerendering is shown this way, so a late event
+  // cannot take the record back to a page the tab has left. Resolves to the
+  // documentIds whose banners were waiting for this (pendingPopup, now cleared).
+  // Never throws.
   async function onActivated(tabId, documentId, url) {
-    let pending = false;
+    let frames = null;
+    try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
+    const showing = (frames || []).filter((f) => f.documentLifecycle === 'active').map((f) => f.documentId);
+    const pending = [];
     try {
       await updateTab(tabId, (tab) => {
-        becomeTop(tab, documentId, url);
         const doc = tab.docs[documentId];
-        if (doc) {
-          doc.prerender = false;
-          pending = Boolean(doc.pendingPopup);
-          delete doc.pendingPopup;
+        if (!doc || !doc.prerender) return tab;
+        becomeTop(tab, documentId, url, new Set([documentId, ...showing]));
+        for (const [id, kept] of Object.entries(tab.docs)) {
+          kept.prerender = false;
+          if (kept.pendingPopup) pending.push(id);
+          delete kept.pendingPopup;
         }
         return tab;
       });
     } catch (e) {
       console.warn('Cookie Jar: could not record a prerendered page being shown', e);
-      return false;
+      return [];
     }
     return pending;
   }

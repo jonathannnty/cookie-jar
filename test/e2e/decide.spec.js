@@ -56,7 +56,8 @@ test('prerender-cmp: a banner in a prerendered page waits until the page is show
   const prerendered = (tab) => Object.values(tab.docs).find((doc) => doc.prerender && doc.engine.state === 'popup-found');
   try {
     await waitForState(ctx.sw, tabId, (tab) => Boolean(prerendered(tab)), { timeout: 10000 });
-  } catch {
+  } catch (err) {
+    if (!String(err?.message).startsWith('Timed out after')) throw err; // only the wait running out means no prerender
     t.skip('prerender not available in this Chromium');
     return;
   }
