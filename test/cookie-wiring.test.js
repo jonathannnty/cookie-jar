@@ -117,8 +117,12 @@ test('removal targets the cookie exactly', async () => {
     { url: 'https://widget.net/', name: '_fbp', storeId: '1', partitionKey: P_TOP },
   ];
   assert.deepEqual(h.removals(), exact);
-  // Each is read again before its removal, and once more after it, with the same details.
-  assert.deepEqual(h.calls('cookies.get').map(([details]) => details), exact.flatMap((d) => [d, d]));
+  // Each is read again before its removal, with the same details. Then the cookies of
+  // that name its URL carries are read from every partition, before the removal (what it
+  // takes) and once more after it (what is gone).
+  assert.deepEqual(h.calls('cookies.get').map(([details]) => details), exact);
+  const reach = exact.map(({ url, name, storeId }) => ({ url, name, storeId, partitionKey: {} }));
+  assert.deepEqual(h.calls('cookies.getAll').map(([details]) => details), reach.flatMap((d) => [d, d]));
   assert.deepEqual(h.left(), ['__Host-sid@shop.com:0']);
 });
 
@@ -178,6 +182,109 @@ test('a held cookie is not deleted at its re-check (paused site, unknown tab, si
   await h.clock.advance(60000);
   assert.deepEqual(h.removals(), []);
   assert.equal(h.left().length, 3);
+});
+
+// Each: _fbp on shop.com is queued under the defaults, then allowed before its 5 s are up.
+const ALLOW = {
+  // The popup's toggle, then APPLY_PREFS: optional cookies allowed.
+  'by the preferences': (h) => h.chrome.storage.sync.set({ preferences: { mode: 'simple', simple: { optional: true } } }),
+  // The site's chip: tracking allowed on shop.com.
+  'by the site\'s chip': (h) => h.chrome.storage.sync.set({
+    customRules: { domains: [{ domain: 'shop.com', overrides: { tracking: true } }], maxAgeDays: null, blockedPatterns: [] },
+  }),
+};
+for (const [label, allowIt] of Object.entries(ALLOW)) {
+  test(`a cookie allowed during its grace is not deleted: ${label}`, async () => {
+    const h = setup();
+    await h.set(cookie('_fbp', '.shop.com'));
+    await h.clock.advance(2000);
+    await allowIt(h);
+    await h.clock.advance(3000);
+    assert.deepEqual(h.removals(), [], 'not removed');
+    assert.equal(h.calls('cookies.get').length, 1, 'it was read again');
+    assert.deepEqual(h.left(), ['_fbp@.shop.com:0']);
+    assert.deepEqual(h.badges(1), [], 'nothing counted');
+    assert.equal(h.chrome._.storage.local.blockedLog, undefined, 'nothing logged');
+  });
+}
+
+test('a cookie gone before its time is neither removed nor counted', async () => {
+  const h = setup();
+  await h.set(cookie('_fbp', '.shop.com'));
+  await h.clock.advance(2000);
+  h.chrome._.cookies.splice(0); // the site removed it itself
+  await h.clock.advance(3000);
+  assert.equal(h.calls('cookies.get').length, 1, 'it was read again');
+  assert.deepEqual(h.removals(), []);
+  assert.equal(h.chrome._.storage.local.blockedLog, undefined, 'nothing logged');
+  assert.deepEqual(h.badges(1), [], 'nothing counted');
+  assert.equal(h.bg.get('CJTabs').blockedCount(1), 0);
+});
+
+// cookies.remove takes every cookie of that name the URL carries (Chromium 149), so a
+// removal goes ahead only when each of them may go.
+test('a removal that would take a held sibling is skipped, whichever of the two is read first', async () => {
+  const h0 = setup();
+  const list = h0.bg.get('CookieJarSigninList');
+  assert.equal(list.protectsCookieDomain('google.com'), true, 'accounts.google.com is on the sign-in list');
+  assert.equal(list.protectsCookieDomain('www.google.com'), false);
+  // Only www.google.com's _ga is queued; the sign-in list holds .google.com's. A request
+  // to www.google.com carries both; of two in one partition, the one set first is read first.
+  const pairs = {
+    'www.google.com then .google.com': [cookie('_ga', 'www.google.com'), cookie('_ga', '.google.com')],
+    '.google.com then www.google.com': [cookie('_ga', '.google.com'), cookie('_ga', 'www.google.com')],
+    // A partitioned removal takes the unpartitioned cookie of that name too.
+    'partitioned www.google.com, then .google.com': [
+      cookie('_ga', 'www.google.com', { secure: true, sameSite: 'no_restriction', partitionKey: P_TOP }),
+      cookie('_ga', '.google.com'),
+    ],
+  };
+  for (const [label, pair] of Object.entries(pairs)) {
+    const h = setup({ tabs: [{ id: 1, url: 'https://www.google.com/' }] });
+    for (const c of pair) await h.set(c);
+    await h.clock.advance(60000);
+    assert.deepEqual(h.removals(), [], label);
+    assert.deepEqual(h.left(), ['_ga@.google.com:0', '_ga@www.google.com:0'], label);
+    assert.deepEqual(h.badges(1), [], `${label}: nothing counted`);
+    assert.equal(h.chrome._.storage.local.blockedLog, undefined, `${label}: nothing logged`);
+  }
+});
+
+test('one removal that takes deletable siblings counts each of them once', async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://www.shop.com/' }, { id: 2, url: 'https://shop.com/' }] });
+  // Queued first, so removed first: a request to http://www.shop.com/ carries both.
+  await h.set(cookie('_fbp', 'www.shop.com'));
+  await h.set(cookie('_fbp', '.shop.com', { value: '2' }));
+  await h.clock.advance(5000);
+  assert.deepEqual(h.removals(), [{ url: 'http://www.shop.com/', name: '_fbp', storeId: '0' }]);
+  assert.deepEqual(h.left(), []);
+  const t = h.clock.now();
+  assert.deepEqual(h.chrome._.storage.local.blockedLog, [
+    { ts: t, domain: 'www.shop.com', category: 'tracking' },
+    { ts: t, domain: 'shop.com', category: 'tracking' },
+  ]);
+  const CJTabs = h.bg.get('CJTabs');
+  assert.deepEqual([CJTabs.blockedCount(1), CJTabs.blockedCount(2)], [2, 1], 'www.shop.com shows both, shop.com its own');
+  // .shop.com's own item came due in the same batch and found nothing: no second count.
+  await h.clock.advance(60000);
+  assert.equal(h.removals().length, 1);
+  assert.equal(h.chrome._.storage.local.blockedLog.length, 2);
+});
+
+test('a pause queued before a batch starts holds the site\'s cookies, even behind a slow write', async () => {
+  const h = setup();
+  await h.set(cookie('_fbp', '.shop.com'));
+  await h.clock.advance(4000);
+  let release;
+  h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; })); // a slow write
+  const paused = h.bg.get('CJMessages').handle({ type: 'PAUSE_SITE', tabId: 1 }, {}); // queued behind it
+  await h.clock.advance(1000); // the batch starts while the pause waits
+  release();
+  assert.deepEqual(plain(await paused), { site: 'shop.com', synced: true });
+  await flush();
+  assert.equal(h.calls('cookies.get').length, 1, 'it was read again, after the pause');
+  assert.deepEqual(h.removals(), []);
+  assert.deepEqual(h.left(), ['_fbp@.shop.com:0']);
 });
 
 test('incognito deletions are not written to local storage', async () => {
@@ -256,10 +363,17 @@ test("APPLY_PREFS and a page load queue the tab's cookies, from its own store an
     { url: 'https://shop.com/', name: '_ga', storeId: '1', partitionKey: P_SELF },
   ]);
   assert.deepEqual(h.left(), ['_fbp@.shop.com:0', 'lang@.shop.com:1']);
+  assert.equal(h.bg.get('CJTabs').blockedCount(2), 2, 'both counted, the partitioned one too');
 
   // A page that finishes loading applies them the same way.
   await h.emit('tabs.onUpdated', 2, { status: 'complete' }, { id: 2, incognito: true, url: 'https://shop.com/next' });
   assert.deepEqual(h.calls('cookies.getAll').at(-1), [{ url: 'https://shop.com/next', storeId: '1', partitionKey: {} }]);
+
+  // A sign-in page's cookies are never read, whichever way they would be applied.
+  const reads = h.calls('cookies.getAll').length;
+  await h.emit('tabs.onUpdated', 2, { status: 'complete' }, { id: 2, incognito: true, url: 'https://accounts.google.com/' });
+  assert.deepEqual(await h.message({ type: 'APPLY_PREFS', url: 'https://accounts.google.com/', tabId: 2 }), { ok: true });
+  assert.equal(h.calls('cookies.getAll').length, reads);
 });
 
 test('a top-level navigation holds back deletions for its sites until it commits, 30 s at most', async () => {
@@ -323,6 +437,31 @@ test('a navigation that ends before its tab is read holds nothing back', async (
   assert.equal(h.removals().length, 1);
 });
 
+test('a late error for a navigation another has replaced ends nothing', async () => {
+  const h = setup({ tabs: [{ id: 7, url: 'https://home.org/' }] });
+  await h.emit('webNavigation.onBeforeNavigate', navigation(7, 'https://a.com/'));
+  await h.emit('webNavigation.onBeforeNavigate', navigation(7, 'https://b.com/'));
+  await h.emit('webNavigation.onErrorOccurred', navigation(7, 'https://a.com/', { error: 'net::ERR_ABORTED' }));
+  await h.set(cookie('_fbp', '.b.com'));
+  await h.clock.advance(6000);
+  assert.deepEqual(h.removals(), [], 'b.com is still held back');
+  await h.emit('webNavigation.onErrorOccurred', navigation(7, 'https://b.com/', { error: 'net::ERR_FAILED' }));
+  await h.clock.advance(0);
+  assert.deepEqual(h.removals().map((d) => d.url), ['http://b.com/'], 'released once b.com\'s own navigation fails');
+});
+
+test('a tab that closes, or that another replaces, holds nothing back', async () => {
+  const h = setup({ tabs: [{ id: 7, url: 'https://home.org/' }, { id: 8, url: 'https://home.net/' }] });
+  await h.emit('webNavigation.onBeforeNavigate', navigation(7, 'https://a.com/'));
+  await h.emit('webNavigation.onBeforeNavigate', navigation(8, 'https://b.com/'));
+  await h.set(cookie('_fbp', '.a.com'));
+  await h.set(cookie('_fbp', '.b.com'));
+  await h.emit('tabs.onRemoved', 7, { windowId: 1, isWindowClosing: false });
+  await h.emit('webNavigation.onTabReplaced', { replacedTabId: 8, tabId: 9, timeStamp: 0 });
+  await h.clock.advance(5000);
+  assert.deepEqual(h.removals().map((d) => d.url), ['http://a.com/', 'http://b.com/']);
+});
+
 test('one timer: set for the next item due, none while nothing waits', async () => {
   const h = setup();
   await h.ready();
@@ -340,29 +479,84 @@ test('one timer: set for the next item due, none while nothing waits', async () 
   assert.equal(h.timers(), 0);
 });
 
+test('a deletion counts on each tab of its store whose top host the cookie domain-matches', async () => {
+  const h = setup({
+    tabs: [
+      { id: 1, url: 'https://www.shop.com/' }, { id: 2, url: 'https://shop.com/cart' },
+      { id: 3, url: 'https://othershop.com/' }, { id: 4, url: 'https://shop.com/', incognito: true },
+    ],
+  });
+  const CJTabs = h.bg.get('CJTabs');
+  const counts = () => [1, 2, 3, 4].map((id) => CJTabs.blockedCount(id));
+  await h.set(cookie('_fbp', '.shop.com'));
+  await h.clock.advance(5000);
+  assert.deepEqual(counts(), [1, 1, 0, 0], 'shop.com and its subdomains, in its own store');
+  await h.set(cookie('_gcl_au', 'www.shop.com')); // host-only
+  await h.clock.advance(5000);
+  assert.deepEqual(counts(), [2, 1, 0, 0], 'a host-only cookie: its host only');
+  await h.set(cookie('_gcl_au', 'shop.com')); // host-only: not sent to www.shop.com
+  await h.clock.advance(5000);
+  assert.deepEqual(counts(), [2, 2, 0, 0], 'a host-only cookie: not its subdomains');
+  await h.set(cookie('_fbp', '.shop.com', { storeId: '1' }));
+  await h.clock.advance(5000);
+  assert.deepEqual(counts(), [2, 2, 0, 1], 'an incognito cookie: incognito tabs only');
+  assert.deepEqual([1, 2, 3, 4].map((id) => h.badges(id)), [['1', '2'], ['1', '2'], [], ['1']]);
+});
+
 test('20 deletions for one tab in the same tick make one badge refresh, with the final count', async () => {
-  const h = setup();
+  const h = setup({ tabs: [{ id: 1, url: 'https://shop.com/' }, { id: 2, url: 'https://www.shop.com/' }] });
   for (let i = 0; i < 20; i++) await h.set(cookie(`_ga_${i}`, '.shop.com'));
   await h.clock.advance(5000);
   assert.equal(h.removals().length, 20);
-  assert.deepEqual(h.badges(1), ['20']);
+  assert.deepEqual([h.badges(1), h.badges(2)], [['20'], ['20']], 'one refresh on each tab it counts on');
   assert.equal(h.bg.get('CJTabs').blockedCount(1), 20);
 });
 
 test('a badge refresh asked for while one is pending joins it', async () => {
   const h = setup();
   await h.ready();
+  const writer = h.bg.get('CJState').writer;
+  let busy = null;
   let release;
-  h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; })); // the writer is busy
+  // Chrome removes the cookie; the first removal also leaves the writer busy, so the
+  // badge refresh its deletion asks for waits.
+  h.chrome._.onCookieRemove((details) => {
+    busy = busy || writer.run(() => new Promise((resolve) => { release = resolve; }));
+    h.chrome._.setCookies(h.chrome._.cookies.filter((c) => c.name !== details.name));
+    return details;
+  });
   await h.set(cookie('_ga_1', '.shop.com'));
-  await h.clock.advance(1000);
+  await h.clock.advance(1);
   await h.set(cookie('_ga_2', '.shop.com'));
-  await h.clock.advance(5000); // two batches, a second apart
+  const t = h.clock.now();
+  const batches = Promise.all([h.CJCookies.process(t + 4999), h.CJCookies.process(t + 5000)]); // two batches at once
+  await flush();
   assert.equal(h.removals().length, 2);
+  assert.deepEqual(h.left(), []);
   assert.deepEqual(h.badges(1), [], 'both wait behind the busy writer');
   release();
+  await batches;
   await flush();
   assert.deepEqual(h.badges(1), ['2'], 'one refresh shows both');
+});
+
+test('a cookie queued before the next one fails to queue still comes due', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ cookies: [cookie('_fbp', '.shop.com'), cookie('_gcl_au', '.shop.com')] });
+  await h.ready();
+  const policy = h.bg.get('CookieJarPolicy');
+  const cookieHeld = policy.cookieHeld;
+  let n = 0;
+  policy.cookieHeld = (...args) => {
+    if (++n === 2) throw new Error('the hold check failed');
+    return cookieHeld(...args);
+  };
+  await h.message({ type: 'APPLY_PREFS', url: 'https://shop.com/', tabId: 1 });
+  policy.cookieHeld = cookieHeld;
+  assert.ok(warn.mock.calls.some((c) => /^Cookie Jar: could not apply the preferences/.test(String(c.arguments[0]))));
+  assert.equal(h.timers(), 1, 'the timer is set for _fbp');
+  await h.clock.advance(5000);
+  assert.deepEqual(h.removals().map((d) => d.name), ['_fbp']);
 });
 
 test('a batch reads heldState once per store and compiles the patterns once', async () => {

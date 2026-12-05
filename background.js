@@ -45,17 +45,18 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status === 'loading') {
     CJTabs.clearBlocked(tabId);
   }
+  // The page's cookies are queued as set ones are; never on a sign-in provider's page
+  // (CJCookies.applyPreferences).
   if (changeInfo.status === 'complete' && tab.url) {
-    let oauthPage = false;
-    try { oauthPage = CookieJarSigninList.isProviderHost(new URL(tab.url).hostname); } catch (_) {}
-    if (!oauthPage) {
-      CJCookies.applyPreferences(tab.url, tabId);
-    }
+    CJCookies.applyPreferences(tab.url, tabId);
   }
 });
 
+// A closed tab: its navigation holds nothing back any more (CJCookies), and its record
+// and count go (CJTabs).
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
+  CJCookies.onTabGone(tabId);
   await CJTabs.onTabRemoved(tabId);
 });
 
@@ -71,20 +72,22 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 // restored (CJEngine.onRestore).
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
-  CJCookies.onNavigationEnd(details);
+  CJCookies.onNavigationCommitted(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
 });
 
-// A top-level navigation that failed has ended too (CJCookies).
+// A top-level navigation that failed has ended too, if it is the one in flight (CJCookies).
 chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
   await CJState.ready;
-  CJCookies.onNavigationEnd(details);
+  CJCookies.onNavigationFailed(details);
 });
 
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
-// record moves to the new tab id.
+// replaced tab's navigation holds nothing back any more (CJCookies), and the record
+// moves to the new tab id.
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
+  CJCookies.onTabGone(replacedTabId);
   await CJTabs.onTabReplaced(replacedTabId, tabId);
 });
 
