@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Garden centre</title>
+<!-- E6 with a consent wall: the cookie warning the engine's cosmetic "cwarn" rule
+     recognises (#cwarn-box holding #cwarn-button, as in cwarn.html) covers the whole
+     viewport, with its text and button. Beneath it, a backdrop of its own:
+     #cwarn-backdrop, fixed over the whole viewport, textless and lower, a sibling of
+     the box. While the wall shows, the backdrop is under it at every sample point and
+     never the topmost element there. The rule's opt-out hides only the box, so the
+     backdrop is left covering the page. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #cwarn-backdrop { position: fixed; inset: 0; z-index: 999; background: rgba(0, 0, 0, 0.5); }
+  #cwarn-box {
+    position: fixed; inset: 0; z-index: 1000; background: #fff;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Garden centre</h1>
+  <p>Seeds, bulbs and tools.</p>
+</main>
+<div id="cwarn-backdrop"></div>
+<div id="cwarn-box">
+  <p>This site uses cookies.</p>
+  <button type="button" id="cwarn-button">OK</button>
+</div>
+</body>
+</html>

@@ -2,7 +2,7 @@
 // only read (utils/page-check.js). The file runs in this realm, as it runs in a page,
 // so its arrays and objects compare as this file's own. The readers get a small fake
 // DOM: elements with a computed style, a box, attributes, text, children and an open
-// shadow root, in a document that answers elementFromPoint.
+// shadow root, in a document that answers elementFromPoint and elementsFromPoint.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -104,8 +104,9 @@ function tree(node, children, ownText = '') {
   return node;
 }
 
-// An element. box: [left, top, width, height]. shadow: {children, hits(x, y)} for an
-// open shadow root whose elementFromPoint answers with hits.
+// An element. box: [left, top, width, height]. shadow: {children, hits(x, y), all(x, y)}
+// for an open shadow root whose elementFromPoint answers with hits, and whose
+// elementsFromPoint answers with all.
 function el(localName, { style = {}, box = [0, 0, 0, 0], attrs = {}, text = '', children = [], shadow = null, modal = false } = {}) {
   const node = {
     nodeType: 1, localName, children, modal, parentElement: null, shadowRoot: null, root: null,
@@ -126,21 +127,24 @@ function el(localName, { style = {}, box = [0, 0, 0, 0], attrs = {}, text = '', 
   if (shadow) {
     const root = tree({ nodeType: 11, host: node, activeElement: shadow.activeElement || null }, shadow.children);
     root.elementFromPoint = (x, y) => (shadow.hits ? shadow.hits(x, y) : null);
+    root.elementsFromPoint = (x, y) => (shadow.all ? shadow.all(x, y) : []);
     for (const child of shadow.children) child.root = root;
     node.shadowRoot = root;
   }
   return node;
 }
 
-// A page of 800 x 600 whose elementFromPoint answers with hits(x, y). The window's
-// getComputedStyle reads each element's computed style; its document is the page.
-function page({ body = el('body'), hits = () => null, html = null, activeElement = null } = {}) {
+// A page of 800 x 600 whose elementFromPoint answers with hits(x, y), and whose
+// elementsFromPoint answers with all(x, y). The window's getComputedStyle reads each
+// element's computed style; its document is the page.
+function page({ body = el('body'), hits = () => null, all = () => [], html = null, activeElement = null } = {}) {
   const documentElement = html || el('html', { children: body ? [body] : [] });
   const win = { innerWidth: 800, innerHeight: 600, getComputedStyle: (node) => node.computed };
   const doc = tree({ nodeType: 9, body, documentElement, defaultView: win, activeElement: activeElement || body }, [documentElement]);
   documentElement.root = doc;
   win.document = doc;
   doc.elementFromPoint = (x, y) => hits(x, y);
+  doc.elementsFromPoint = (x, y) => all(x, y);
   return { doc, win };
 }
 
@@ -180,9 +184,54 @@ test('layerAt looks into open shadow roots, and walks up across their hosts', ()
   assert.equal(K.layerAt(doc, 4, 1), empty);
 });
 
-test('layerAt: a document with no body has no layer, and is not asked', () => {
-  const { doc } = page({ body: null, hits: () => { throw new Error('asked'); } });
+test('layerAt and layersAt: a document with no body has no layer, and is not asked', () => {
+  const asked = () => { throw new Error('asked'); };
+  const { doc } = page({ body: null, hits: asked, all: asked });
   assert.equal(K.layerAt(doc, 400, 300), null);
+  assert.deepEqual(K.layersAt(doc, 400, 300), []);
+});
+
+test('layersAt: the layer of every element at the point, the ones beneath the topmost too', () => {
+  // A consent wall over the whole page, and beneath it a textless backdrop of its own.
+  const button = el('button', { text: 'OK' });
+  const wall = el('div', { style: FIXED, box: FULL, children: [el('p', { text: 'This site uses cookies.' }), button] });
+  const backdrop = el('div', { style: FIXED, box: FULL });
+  const title = el('h1', { text: 'Garden centre' });
+  const main = el('main', { children: [title] });
+  const body = el('body', { children: [main, backdrop, wall] });
+  const html = el('html', { children: [body] });
+  const { doc, win } = page({ body, html, hits: () => button, all: () => [button, wall, backdrop, title, main, body, html] });
+  const reads = new Map();
+  const style = win.getComputedStyle;
+  win.getComputedStyle = (node) => {
+    reads.set(node, (reads.get(node) || 0) + 1);
+    return style(node);
+  };
+  assert.deepEqual(K.layersAt(doc, 400, 300), [wall, backdrop]);
+  assert.deepEqual([...reads.values()].filter((count) => count > 1), [], "each element's style is read once");
+  assert.equal(K.layerAt(doc, 400, 300), wall, 'the topmost element gives the wall only');
+});
+
+test('layersAt looks into open shadow roots, each once, and walks up across their hosts', () => {
+  // A consent component: in its shadow root, a fixed card over a fixed veil. The root's
+  // elementsFromPoint lists its host too, as Chrome's retargeting does.
+  let visits = 0;
+  const text = el('p', { text: 'This site uses cookies.' });
+  const card = el('div', { style: FIXED, box: FULL, children: [text] });
+  const veil = el('div', { style: FIXED, box: FULL });
+  const consent = el('cj-consent', {
+    shadow: { children: [card, veil], all: () => { visits++; return [text, card, veil, consent]; } },
+  });
+  // A sticky bar whose label lives in nested shadow roots.
+  const label = el('span', { text: 'Menu' });
+  const inner = el('cj-inner', { shadow: { children: [el('div', { children: [label] })], all: () => [label] } });
+  const outer = el('cj-outer', { shadow: { children: [inner], all: () => [inner] } });
+  const bar = el('nav', { style: { position: 'sticky' }, children: [outer] });
+  const body = el('body', { children: [consent, bar] });
+  const html = el('html', { children: [body] });
+  const { doc } = page({ body, html, all: () => [consent, outer, bar, body, html] });
+  assert.deepEqual(K.layersAt(doc, 400, 300), [card, veil, bar]);
+  assert.equal(visits, 1, "the component's root is read once");
 });
 
 test('describe: a textless full-viewport backdrop', () => {

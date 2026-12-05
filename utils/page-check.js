@@ -21,7 +21,7 @@
   const LOCKING = new Set(['hidden', 'clip']);
   // checkVisibility's options, also by the names Chrome 120 knows them by.
   const VISIBLE = { opacityProperty: true, visibilityProperty: true, checkOpacity: true, checkVisibilityCSS: true };
-  // How deep layerAt follows shadow roots into one another.
+  // How deep layerAt and layersAt follow shadow roots into one another.
   const MAX_SHADOW_DEPTH = 32;
 
   // ── Verdicts ─────────────────────────────────────────────────────────────
@@ -76,22 +76,63 @@
     return roots;
   }
 
-  // The layer at a point: the nearest fixed or sticky ancestor-or-self of the topmost
-  // element there, found inside open shadow roots. null when there is none, or no body.
+  // The layer an element is in: its nearest fixed or sticky ancestor-or-self, across
+  // shadow boundaries through their hosts, or null. memo (element -> layer) keeps what
+  // the walk finds, so a later walk stops at an element met before.
+  function layerOf(el, win, memo = new Map()) {
+    const path = [];
+    let layer = null;
+    for (let node = el; node; node = parentOf(node)) {
+      if (memo.has(node)) {
+        layer = memo.get(node);
+        break;
+      }
+      path.push(node);
+      const { position } = win.getComputedStyle(node);
+      if (position === 'fixed' || position === 'sticky') {
+        layer = node;
+        break;
+      }
+    }
+    for (const node of path) memo.set(node, layer);
+    return layer;
+  }
+
+  // The layer at a point, as a sample reads it: the layer of the topmost element there,
+  // found inside open shadow roots. null when there is none, or no body.
   function layerAt(doc, x, y) {
     if (!doc.body) return null;
-    const win = doc.defaultView;
     let el = doc.elementFromPoint(x, y);
     for (let depth = 0; el && el.shadowRoot && depth < MAX_SHADOW_DEPTH; depth++) {
       const inner = el.shadowRoot.elementFromPoint(x, y);
       if (!inner || inner === el) break;
       el = inner;
     }
-    for (let node = el; node; node = parentOf(node)) {
-      const { position } = win.getComputedStyle(node);
-      if (position === 'fixed' || position === 'sticky') return node;
-    }
-    return null;
+    return el ? layerOf(el, doc.defaultView) : null;
+  }
+
+  // Every layer at a point, as the snapshot keeps them (spec 5.4): the layers of all the
+  // elements there (elementsFromPoint), not only the topmost one's, and of those at the
+  // point inside open shadow roots, each root read once. None with no body.
+  function layersAt(doc, x, y) {
+    if (!doc.body) return [];
+    const win = doc.defaultView;
+    const memo = new Map();
+    const layers = new Set();
+    const roots = new Set();
+    const visit = (scope, depth) => {
+      for (const el of scope.elementsFromPoint(x, y)) {
+        const layer = layerOf(el, win, memo);
+        if (layer) layers.add(layer);
+        const root = el.shadowRoot;
+        if (root && !roots.has(root) && depth < MAX_SHADOW_DEPTH) {
+          roots.add(root);
+          visit(root, depth + 1);
+        }
+      }
+    };
+    visit(doc, 0);
+    return [...layers];
   }
 
   // Whether el, or a node under it, holds the focus, inside open shadow roots too.
@@ -152,6 +193,6 @@
   }
 
   globalThis.CookieJarPageCheck = {
-    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, layerAt, describe, isLockedNow, hasVisibleModal,
+    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, layerAt, layersAt, describe, isLockedNow, hasVisibleModal,
   };
 })();

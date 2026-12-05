@@ -4,7 +4,8 @@
 // - PAGE_EVENT {kind}: 'prerender-activated' and 'pageshow-persisted'.
 // - GET_INPUT_STATE -> {inputSeen}: has the person typed into a text field here?
 // - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
-//   'snapshot' -> {ok}: keeps the layers at the 5 sample points, as a banner is found;
+//   'snapshot' -> {ok}: keeps every layer at the 5 sample points (under the topmost
+//   element too), as a banner is found;
 //   'sample' -> {readyState, cover, locked}: is the page covered by one of those layers,
 //   or locked when it could scroll at DOMContentLoaded?
 // - __cookieJarLegacyStyles(): the <style> elements 1.1.2 added, found as for
@@ -30,7 +31,7 @@
   // The page checks' layer keys: a small number for each layer met, for this document.
   const layerKeys = new WeakMap();
   let lastKey = 0;
-  // The keys of the layers at the sample points when the last snapshot was taken.
+  // The keys of every layer at the sample points when the last snapshot was taken.
   let snapshotKeys = new Set();
 
   // A send fails while the background has no handler for the type, and throws
@@ -72,8 +73,9 @@
     return layerKeys.get(layer);
   }
 
-  // GET_PAGE_STATE's answer (CookieJarPageCheck): 'snapshot' keeps the layers at the
-  // sample points; 'sample' checks the page against them, and against the baseline.
+  // GET_PAGE_STATE's answer (CookieJarPageCheck): 'snapshot' keeps every layer at the
+  // sample points (layersAt); 'sample' checks the topmost one at each point (layerAt)
+  // against them, and the page against the baseline.
   // When it cannot answer (the checks did not load, or a reader threw): no snapshot is
   // kept, and the page is neither covered nor locked.
   function pageState(op) {
@@ -84,8 +86,7 @@
         snapshotKeys = new Set(); // until it is complete: one that fails keeps nothing
         const keys = new Set();
         for (const [x, y] of points) {
-          const layer = check.layerAt(document, x, y);
-          if (layer) keys.add(keyOf(layer));
+          for (const layer of check.layersAt(document, x, y)) keys.add(keyOf(layer));
         }
         snapshotKeys = keys;
         return { ok: true };

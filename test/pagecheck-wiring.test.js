@@ -2,9 +2,10 @@
 // optOut, the top document takes a snapshot. 1.5 s after autoconsentDone, while the
 // policy is active, the top document is sampled once it has loaded, and again 3 s
 // later. Covered by one layer of the snapshot in both samples, or locked in both after a
-// cosmetic action: the engine's style leaves, banner handling is off for the site for 7
-// days (not for a local site), and the tab shows '!'. Driven through background.js's
-// listeners against the chrome stub and the fake clock.
+// cosmetic action: the engine's style leaves, and banner handling is off for the site for
+// 7 days, which the tab's '!' shows. A local site gets the style removal only: no
+// automatic pause, so no mark. Driven through background.js's listeners against the
+// chrome stub and the fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadBackground } from './helpers/load.js';
@@ -209,11 +210,13 @@ test('local sites get the style removal but no record', async () => {
   const h = setup({ url, sync: { preferences: { runOnLocalSites: true } } });
   h.samples.push(COVERED(3), COVERED(3));
   await h.bannerDone();
+  const badges = h.badges();
   await h.clock.advance(4500);
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: [['autoconsent-css-rules']] }]);
   assert.equal(h.chrome._.storage.local.autoPauses, undefined);
-  assert.equal((await h.record()).mark, '!');
-  assert.equal(h.badges().at(-1), '!');
+  // The mark comes only with an automatic pause.
+  assert.equal((await h.record()).mark, null, 'no mark');
+  assert.deepEqual(h.badges(), badges, 'no badge change');
   assert.equal((await h.policy()).mode, 'active');
 });
 
@@ -284,6 +287,21 @@ test('the record ends only at a top-level commit after until; Turn back on and R
     assert.equal(i.chrome._.storage.local.autoPauses, undefined);
     assert.equal((await i.policy()).mode, 'active');
   }
+});
+
+test('Turn back on ends the record at once, and the ! mark stays until the next page', async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(4500);
+  assert.equal((await h.record()).mark, '!');
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'auto-page-covered' }), { ok: true });
+  assert.deepEqual(h.autoPauses(), {});
+  assert.equal((await h.record()).mark, '!', 'the mark stays on the page that tripped the check');
+  assert.equal(h.badges().at(-1), '!');
+  await h.commit('C', NEXT_URL);
+  assert.equal((await h.record()).mark, null, 'the next page clears it');
+  assert.equal(h.badges().at(-1), '');
 });
 
 test('sample A waits for the page to have loaded: asked every 500 ms, for 10 s at most', async () => {

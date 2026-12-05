@@ -87,10 +87,11 @@ test("GET_PAGE_STATE: a snapshot that fails keeps no layer, so no sample finds t
   const chrome = loadTwice({
     CookieJarPageCheck: {
       ...pageCheck(),
-      layerAt: () => {
+      layersAt: () => {
         if (reads++ === failAt) throw new Error('the reader failed');
-        return layer;
+        return [layer];
       },
+      layerAt: () => layer,
       describe: () => ({}),
       isCoverCandidate: () => true,
       isLockedNow: () => false,
@@ -106,6 +107,57 @@ test("GET_PAGE_STATE: a snapshot that fails keeps no layer, so no sample finds t
   failAt = -1;
   assert.deepEqual(ask(chrome, snapshot).answers, [{ ok: true }]);
   assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: true, layerKey: 1 }, locked: false }]);
+});
+
+// A page of 800 x 600 with no shadow roots, as the checks read it: html, body, and more
+// elements made with node(), each with the whole viewport as its box. shown(): the
+// elements at every point, topmost first, as elementsFromPoint gives them;
+// elementFromPoint gives the first.
+function pageOf(shown) {
+  const noop = () => {};
+  const window = { innerWidth: 800, innerHeight: 600, addEventListener: noop, getComputedStyle: (node) => node.computed };
+  const document = { readyState: 'complete', querySelectorAll: () => [], addEventListener: noop, defaultView: window };
+  window.document = document;
+  const node = (localName, parentElement, position = 'static', textContent = '') => ({
+    localName, parentElement, textContent, shadowRoot: null,
+    computed: { position, overflowY: 'visible', backgroundImage: 'none' },
+    getRootNode: () => document,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 }),
+    matches: () => false,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const html = node('html', null);
+  const body = node('body', html);
+  Object.assign(document, {
+    documentElement: html, body, activeElement: body,
+    elementsFromPoint: () => shown(),
+    elementFromPoint: () => shown()[0],
+  });
+  return { window, document, html, body, node };
+}
+
+test('GET_PAGE_STATE: the snapshot keeps every layer under the sample points, so a backdrop beneath the banner counts', () => {
+  // A consent wall over the whole page, with its text, and beneath it a textless
+  // backdrop of its own (or no backdrop until after the snapshot). The hide rule then
+  // takes the wall away and leaves the backdrop.
+  const sampleAfter = (backdropAtSnapshot) => {
+    let wallShown = true;
+    const page = pageOf(() => (wallShown
+      ? [wall, ...(backdropAtSnapshot ? [backdrop] : []), page.body, page.html]
+      : [backdrop, page.body, page.html]));
+    const wall = page.node('div', page.body, 'fixed', 'This site uses cookies. OK');
+    const backdrop = page.node('div', page.body, 'fixed');
+    const chrome = loadTwice({ window: page.window, document: page.document });
+    assert.deepEqual(ask(chrome, { type: 'GET_PAGE_STATE', op: 'snapshot' }).answers, [{ ok: true }]);
+    wallShown = false;
+    return ask(chrome, { type: 'GET_PAGE_STATE', op: 'sample' }).answers;
+  };
+  // The wall is layer 1 and the backdrop layer 2, in the order the snapshot met them.
+  assert.deepEqual(sampleAfter(true), [{ readyState: 'complete', cover: { covered: true, layerKey: 2 }, locked: false }]);
+  // The control: a backdrop that was not under the sample points at the snapshot never counts.
+  assert.deepEqual(sampleAfter(false), [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
 });
 
 test('content.js answers no other message', () => {

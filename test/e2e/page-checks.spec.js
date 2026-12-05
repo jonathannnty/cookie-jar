@@ -1,8 +1,9 @@
 // The covered-page and locked-page checks (R4; stories D2 and E6). After the engine
-// hides a banner, a page left covered by a layer that came with the banner, or left
-// locked by the hide, gets the banner back (the engine's style leaves), banner handling
-// goes off for its site for 7 days, and the tab shows '!'. A web app's own lock and its
-// full-screen root are left alone. content.js answers in documents with no body.
+// hides a banner, a page left covered by a layer that came with the banner (even one
+// that lay beneath it), or left locked by the hide, gets the banner back (the engine's
+// style leaves), banner handling goes off for its site for 7 days, and the tab shows
+// '!'. A web app's own lock and its full-screen root are left alone. content.js
+// answers in documents with no body.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -74,6 +75,12 @@ async function assertSteppedBack(page, tabId, site, reason) {
 test('cmp-leftover-overlay: a backdrop left over the page brings the banner back, and banners go off for the site', { timeout: 90000 }, async (t) => {
   const { page, tabId } = await openDone(t, 'overlay.test', '/cmp-leftover-overlay.html', 'cwarn');
   await assertSteppedBack(page, tabId, 'overlay.test', 'auto-page-covered');
+  assert.equal(await page.locator('#cwarn-backdrop').isVisible(), true, "the page's own backdrop is left as it is");
+});
+
+test('cmp-wall-backdrop: a backdrop that lay beneath a full-viewport banner, left over the page, brings the banner back', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openDone(t, 'wall.test', '/cmp-wall-backdrop.html', 'cwarn');
+  await assertSteppedBack(page, tabId, 'wall.test', 'auto-page-covered');
   assert.equal(await page.locator('#cwarn-backdrop').isVisible(), true, "the page's own backdrop is left as it is");
 });
 

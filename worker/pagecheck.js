@@ -2,15 +2,16 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The covered-page and locked-page checks after a banner action (R4, spec 5.4 and
-// 5.8). Before optOut, the top document keeps a snapshot of the layers at its sample
+// 5.8). Before optOut, the top document keeps a snapshot of every layer at its sample
 // points (content.js, GET_PAGE_STATE). 1.5 s after the engine reports a banner done,
 // while the policy is active, the top document is sampled once it has loaded, and
 // again 3 s later. When both samples find it covered by the same layer of the
 // snapshot, or both find it locked after a cosmetic (hide-only) action, Cookie Jar
 // steps back: the engine's style leaves, so the banner returns for the person; banner
-// handling is off for the site for 7 days (`autoPauses`; not for a local site); and
-// the tab shows '!'. The page's own styles are never touched, and nothing unlocks it.
-// An automatic pause made in incognito lives in session `incognitoAutoPauses` only.
+// handling is off for the site for 7 days (`autoPauses`), and the tab shows '!'. A
+// local site gets the style removal only: no automatic pause, so no mark. The page's
+// own styles are never touched, and nothing unlocks it. An automatic pause made in
+// incognito lives in session `incognitoAutoPauses` only.
 const CJPageCheck = (() => {
   const LOCAL_KEY = 'autoPauses';
   const SESSION_KEY = 'incognitoAutoPauses';
@@ -95,13 +96,20 @@ const CJPageCheck = (() => {
   }
 
   // Cookie Jar steps back from the page whose top document is top: the engine's style
-  // leaves the documents it acted in and the top one, banner handling is off for the
-  // site (unless it is local), and the tab shows '!'.
+  // leaves the documents it acted in and the top one. Then banner handling is off for
+  // the site, and the tab shows '!' while it shows that page. A local site never gets
+  // an automatic pause (spec 5.3), and the mark comes only with one (5.8): it gets the
+  // style removal alone.
   async function stepBack(tabId, top, record, documentIds, reason) {
     await CJPauses.removeEngineStyles(tabId, [...new Set([...documentIds, top])], STYLE_IDS);
-    if (!CookieJarSite.isLocal(record.topUrl) && record.topSite) await writeAutoPause(record.topSite, Boolean(record.incognito), reason);
-    const marked = await CJTabs.updateTab(tabId, (tab) => {
-      if (tab.topDocumentId === top) tab.mark = '!';
+    if (CookieJarSite.isLocal(record.topUrl) || !record.topSite) return;
+    await writeAutoPause(record.topSite, Boolean(record.incognito), reason);
+    let marked = false;
+    await CJTabs.updateTab(tabId, (tab) => {
+      if (tab.topDocumentId === top) {
+        tab.mark = '!';
+        marked = true;
+      }
       return tab;
     });
     if (marked) await CJTabs.refreshBadge(tabId);
