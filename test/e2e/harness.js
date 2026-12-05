@@ -1,7 +1,7 @@
 // Scenario harness: loads the extension into Chromium and reads the worker's
 // per-tab records (chrome.storage.session `tabs`) to know when the engine is done.
 import { chromium } from 'playwright';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -67,13 +67,34 @@ export async function prepareExtension({ ref } = {}) {
   return dir;
 }
 
+// Kills every process started with this profile (--user-data-dir=<profile>): the browser
+// and its children. A Chromium that ignores context.close() would otherwise stay up and
+// keep the test run from ever exiting. Playwright gives no pid for a persistent context,
+// so the unique profile dir finds them. Best effort; it never throws.
+export function killBrowser(profile) {
+  try {
+    if (process.platform === 'win32') {
+      spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+        'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CJ_PROFILE) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      ], { env: { ...process.env, CJ_PROFILE: profile }, stdio: 'ignore', timeout: 30000 });
+    } else {
+      spawnSync('pkill', ['-9', '-f', `--user-data-dir=${profile}`], { stdio: 'ignore', timeout: 30000 });
+    }
+  } catch {
+    // nothing more to do
+  }
+}
+
 // context.close(), or a rejection once it has taken CLOSE_TIMEOUT_MS: a stuck Chromium
-// shutdown must not hang the run.
-function closeContext(context) {
+// shutdown must not hang the run. On that timeout the browser is killed, so the run ends.
+function closeContext(context, profile) {
   if (!context) return undefined;
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`context.close() did not finish within ${CLOSE_TIMEOUT_MS} ms`)), CLOSE_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      killBrowser(profile);
+      reject(new Error(`context.close() did not finish within ${CLOSE_TIMEOUT_MS} ms; the browser was killed`));
+    }, CLOSE_TIMEOUT_MS);
   });
   return Promise.race([context.close(), timeout]).finally(() => clearTimeout(timer));
 }
@@ -85,7 +106,7 @@ function closeContext(context) {
 async function cleanUp(context, profile, extensionDir) {
   const errors = [];
   const steps = [
-    () => closeContext(context),
+    () => closeContext(context, profile),
     () => removeDir(profile),
     () => { if (prepared.delete(extensionDir)) removeDir(extensionDir); },
   ];
