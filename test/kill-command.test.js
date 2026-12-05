@@ -10,11 +10,21 @@ test('Linux kill puts -- before the escaped pattern', () => {
   assert.deepEqual(env, {});
 });
 
+test('the kill refuses anything but a cj-profile-* dir', () => {
+  for (const platform of ['linux', 'win32']) {
+    for (const profile of ['', undefined, null, '/tmp', '/tmp/cj-profile-', 'C:\\Users\\x\\Documents', '/tmp/other-profile-abc', '/tmp/cj-profile-abc/sub']) {
+      assert.equal(killCommand(profile, platform), null, `${platform} ${profile}`);
+    }
+  }
+  assert.notEqual(killCommand('/tmp/cj-profile-abc/', 'linux'), null);
+});
+
 test('Windows kill passes the profile through CJ_PROFILE, not the command text', () => {
   const profile = 'C:\\Users\\x\\AppData\\Local\\Temp\\cj-profile-abc';
   const { cmd, args, env } = killCommand(profile, 'win32');
   assert.equal(cmd, 'powershell');
   assert.deepEqual(env, { CJ_PROFILE: profile });
   assert.ok(args.at(-1).includes('$env:CJ_PROFILE'));
+  assert.ok(args.at(-1).includes("'--user-data-dir=' + $env:CJ_PROFILE"));
   assert.ok(!args.join(' ').includes(profile));
 });

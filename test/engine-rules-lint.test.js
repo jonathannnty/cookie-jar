@@ -74,17 +74,9 @@ function stripPseudo(part) {
   return out;
 }
 
-// The selectors a step value can match anywhere on the page. An array selector is a path:
-// each later part is searched only inside the previous match (its shadow root, frame or
-// element), so only the first part is page-wide. That part is judged, unless it is
-// specific: a custom element (tag with a hyphen, in every part of a comma list) or XPath.
-function pageWideSelectors(value) {
-  if (typeof value === 'string') return [value];
-  if (!Array.isArray(value) || typeof value[0] !== 'string') return [];
-  const first = value[0];
-  const customElements = splitAtDepthZero(first, ',').every((part) => /^[a-z][a-z0-9]*(-[a-z0-9]+)+/i.test(part));
-  return first.startsWith('xpath/') || customElements ? [] : [first];
-}
+// A selector value is a string, or an array path: each later part is searched only inside
+// the previous match (its shadow root, frame or element).
+const selectorParts = (value) => (typeof value === 'string' ? [value] : Array.isArray(value) ? value.filter((p) => typeof p === 'string') : []);
 const attributeNames = (part) => [...part.matchAll(/\[\s*([^\s~|^$*=\]]+)/g)].map((m) => m[1]);
 const withoutAttributes = (part) => part.replace(/\[(?:[^\]"']|"[^"]*"|'[^']*')*\]/g, '');
 
@@ -94,7 +86,7 @@ const withoutAttributes = (part) => part.replace(/\[(?:[^\]"']|"[^"]*"|'[^']*')*
 function isGenericClickTarget(selector) {
   return splitAtDepthZero(selector, ',').some((raw) => {
     const part = stripPseudo(raw);
-    if (!part || /[\s>+~]/.test(withoutAttributes(part))) return false;
+    if (/[\s>+~]/.test(withoutAttributes(part))) return false;
     if (/[#.]/.test(withoutAttributes(part))) return false;
     return attributeNames(part).every((name) => GENERIC_ATTRIBUTES.has(name));
   });
@@ -112,6 +104,23 @@ function isUtilityOnly(selector) {
   });
 }
 
+// (b) for a click value. An array is judged by its last part, the element that is clicked:
+// flagged when that part is generic and no earlier part narrows the search. An earlier part
+// narrows it when (b)'s test calls it specific, or it is an xpath/ selector. A custom
+// element host does not: it can be the site's own app root (app-root).
+function clicksGenericElements(value) {
+  const parts = selectorParts(value);
+  if (!parts.length) return false;
+  const earlier = parts.slice(0, -1);
+  return isGenericClickTarget(parts.at(-1)) && earlier.every((part) => !part.startsWith('xpath/') && isGenericClickTarget(part));
+}
+
+// (c) for an exists value: an array is flagged only when every part is utility-only.
+function detectsByUtilityClasses(value) {
+  const parts = selectorParts(value);
+  return parts.length > 0 && parts.every(isUtilityOnly);
+}
+
 // Step walker: calls visit(node) for every object under steps, whatever it is nested in
 // (then, else, any, steps, if).
 function walk(steps, visit) {
@@ -124,6 +133,9 @@ function walk(steps, visit) {
 
 // The lint
 
+// Rules are read from the JSON sources in node_modules. The engine ships deduplicated rules
+// under the name <first>_+N, so a flagged deduplicated rule makes the lint fail, never
+// pass, and it must then be disabled by its shipped name.
 function readRules() {
   return ['autoconsent', 'generated'].flatMap((dir) => fs.readdirSync(path.join(RULES_DIR, dir))
     .filter((file) => file.endsWith('.json'))
@@ -138,12 +150,12 @@ function flaggedRules(disabled) {
     walk(rule.optOut, (step) => {
       if (step.all !== true) return;
       for (const key of ['click', 'waitForThenClick']) {
-        if (pageWideSelectors(step[key]).some(isGenericClickTarget)) flagged.add(rule.name);
+        if (clicksGenericElements(step[key])) flagged.add(rule.name);
       }
     });
     if (rule.runContext?.urlPattern) continue;
     walk(rule.detectCmp, (step) => {
-      if (pageWideSelectors(step.exists).some(isUtilityOnly)) flagged.add(rule.name);
+      if (detectsByUtilityClasses(step.exists)) flagged.add(rule.name);
     });
   }
   return [...flagged].sort();
@@ -167,14 +179,26 @@ test('selector helpers split and strip as the lint relies on', () => {
   assert.equal(isUtilityOnly('div'), false);
 });
 
-test('array selectors are judged by their first part', () => {
-  const flagged = (selector) => pageWideSelectors(selector).some(isGenericClickTarget);
-  assert.equal(flagged(['cmm-cookie-banner', 'input[type=checkbox]']), false);
-  assert.equal(flagged(['wookie-consent, cookie-consent', 'input']), false);
-  assert.equal(flagged(['input[type=checkbox]', 'x']), true);
-  assert.equal(flagged(['div', 'input']), true);
-  assert.equal(flagged(["xpath///div[@id='x']", 'input']), false);
-  assert.equal(flagged(['input[type=checkbox]']), true);
+test('pseudo-class-only parts are generic click targets', () => {
+  for (const selector of [':checked', ':is(input, button):checked', ':not([disabled]):checked', '*:checked', 'input:checked']) {
+    assert.equal(isGenericClickTarget(selector), true, selector);
+  }
+});
+
+test('array click selectors are judged by what they click', () => {
+  assert.equal(clicksGenericElements(['cmm-cookie-banner', 'input[type=checkbox]']), true);
+  assert.equal(clicksGenericElements(['app-root', 'input[type=checkbox]']), true);
+  assert.equal(clicksGenericElements(['cmm-cookie-banner', 'input[data-test=x]']), false);
+  assert.equal(clicksGenericElements(['#cmp', 'input[type=checkbox]']), false);
+  assert.equal(clicksGenericElements(["xpath///div[@id='x']", 'input[type=checkbox]']), false);
+  assert.equal(clicksGenericElements(['input[type=checkbox]']), true);
+  assert.equal(clicksGenericElements('input[type=checkbox]'), true);
+});
+
+test('array exists selectors are flagged only when every part is utility-only', () => {
+  assert.equal(detectsByUtilityClasses(['div.fixed.flex', 'div.p-4']), true);
+  assert.equal(detectsByUtilityClasses(['div.fixed.flex', '#x']), false);
+  assert.equal(detectsByUtilityClasses(['my-host', 'div.fixed']), false);
 });
 
 test('every disabled rule name exists in the engine', () => {

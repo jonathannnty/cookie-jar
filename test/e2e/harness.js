@@ -74,7 +74,9 @@ export async function prepareExtension({ ref } = {}) {
 // so the unique profile dir finds them. Best effort; it never throws.
 export function killBrowser(profile) {
   try {
-    const { cmd, args, env } = killCommand(profile);
+    const command = killCommand(profile);
+    if (!command) return;
+    const { cmd, args, env } = command;
     spawnSync(cmd, args, { env: { ...process.env, ...env }, stdio: 'ignore', timeout: 30000 });
   } catch {
     // nothing more to do
