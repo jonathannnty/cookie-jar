@@ -116,20 +116,23 @@ async function changeRow(id, checked) {
 }
 
 // ── Status line ────────────────────────────────────────
-// The status actions, by name; reason is the reason of the row it is on.
+// The status actions, by name; reason is the reason of the row it is on. An action
+// whose preference write fails says so, as a row does, and goes no further; the status
+// line then shows what is stored (runAction renders).
 const ACTIONS = {
   resume: () => bg({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
   'turn-back-on': (reason) => bg({ type: 'TURN_BACK_ON', tabId, reason }),
   'run-on-local-sites': async () => {
-    await writePrefs((prefs) => ({ ...prefs, runOnLocalSites: true }));
-    toast('On for local sites. Reload the tab to apply.');
+    const saved = await writePrefs((prefs) => ({ ...prefs, runOnLocalSites: true })).then(() => true, () => false);
+    toast(saved ? 'On for local sites. Reload the tab to apply.' : NOT_SAVED);
   },
   'reload-tab': () => bg({ type: 'RELOAD_TAB', tabId }),
   'turn-on': async () => {
-    await writePrefs((prefs) => (prefs.autoApply === false
+    const saved = await writePrefs((prefs) => (prefs.autoApply === false
       ? { ...prefs, autoApply: true }
-      : CookieJarRows.withChange('trackers', true, prefs)));
-    await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
+      : CookieJarRows.withChange('trackers', true, prefs))).then(() => true, () => false);
+    if (!saved) toast(NOT_SAVED);
+    else await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
   },
 };
 

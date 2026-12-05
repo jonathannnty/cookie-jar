@@ -348,6 +348,34 @@ test('popup-rows: a row change that cannot be stored says so, and the switch sho
   assert.equal((await prefs()).simple.functional, true, 'nothing stored');
 });
 
+test('popup-states: [Run on local sites] and [Turn on] that cannot be stored say so, and the popup shows what is stored', { timeout: 90000 }, async (t) => {
+  t.after(() => setPrefs({ runOnLocalSites: false, simple: SIMPLE_DEFAULTS }));
+  const cases = [
+    { host: 'localhost', label: 'Run on local sites', status: 'Local site: Cookie Jar stays out of the way', simple: SIMPLE_DEFAULTS },
+    { host: 'turnon.test', label: 'Turn on', status: 'Trackers are not deleted on any site (your settings)', simple: { ...SIMPLE_DEFAULTS, optional: true } },
+  ];
+  for (const { host, label, status, simple } of cases) {
+    await setPrefs({ runOnLocalSites: false, simple });
+    const { page } = await openPage(t, host, '/cwarn.html');
+    const popup = await openPopup(t, page);
+    const errors = [];
+    popup.on('pageerror', (err) => errors.push(err.message));
+    await waitForStatus(popup, [status]);
+    await failWrites(popup);
+    // The trackers switch is made to show what is not stored: only a render puts it back.
+    const shown = await popup.evaluate(() => document.getElementById('tog-trackers').checked);
+    await popup.evaluate((checked) => { document.getElementById('tog-trackers').checked = checked; }, !shown);
+    await action(popup, label).click();
+    await waitForToast(popup, 'The change was not saved. Try again.');
+    await popup.waitForFunction((checked) => document.getElementById('tog-trackers').checked === checked, shown);
+    await waitForStatus(popup, [status]);
+    assert.equal(await action(popup, label).count(), 1, `${label}: still offered`);
+    const stored = await prefs();
+    assert.deepEqual([stored.runOnLocalSites, stored.simple.optional], [false, simple.optional], `${label}: nothing stored`);
+    assert.deepEqual(errors, [], `${label}: no error in the popup`);
+  }
+});
+
 test('popup-broken-flow: Something broken? pauses the site live, then offers Reload page and Done', { timeout: 90000 }, async (t) => {
   t.after(() => resume('broken.test'));
   const { page, tabId } = await openPage(t, 'broken.test', '/cwarn.html');
