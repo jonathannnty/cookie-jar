@@ -90,11 +90,19 @@ test('unknown-banner: a banner no rule knows stays visible and clickable', { tim
   assert.equal(await page.locator('.cookie-banner').count(), 0, 'the page removed its banner');
 });
 
-// ScriptDuration (CDP Performance.getMetrics) of one page load in a fresh browser:
+// Both arms start from an equally quiet browser, because startup biased the result unevenly
+// (medians: extension 0.567 s loading at once vs 0.474 s after 2 s; none 0.514 s vs 0.555 s).
+// QUIET_MS also covers a welcome page that opens 5 s after install. Then every page is
+// closed and heavy.html loads in a fresh one.
+const QUIET_MS = 8000;
+
+// ScriptDuration (CDP Performance.getMetrics) of one page load in a fresh, quiet browser:
 // from goto until the engine settles with the extension, or for waitMs without it.
 async function scriptDuration(url, options, waitMs) {
   const run = await launch(options);
   try {
+    await sleep(QUIET_MS);
+    await Promise.all(run.context.pages().map((page) => page.close()));
     const page = await run.context.newPage();
     const cdp = await run.context.newCDPSession(page);
     await cdp.send('Performance.enable');
@@ -112,10 +120,14 @@ async function scriptDuration(url, options, waitMs) {
 
 test('perf-budget: a heavy, busy page costs no real script time', { timeout: 300000 }, async (t) => {
   const url = server.url('heavy.test', '/heavy.html');
+  // Interleaved pairs: each baseline runs right after, and for as long as, its with-extension run.
   const withExtension = [];
-  for (let i = 0; i < 3; i++) withExtension.push(await scriptDuration(url, { extensionDir: await prepareExtension() }));
   const without = [];
-  for (const run of withExtension) without.push(await scriptDuration(url, { withExtension: false }, run.elapsed));
+  for (let i = 0; i < 3; i++) {
+    const run = await scriptDuration(url, { extensionDir: await prepareExtension() });
+    withExtension.push(run);
+    without.push(await scriptDuration(url, { withExtension: false }, run.elapsed));
+  }
 
   const median = (runs) => runs.map((run) => run.script).sort((a, b) => a - b)[1];
   const budget = Math.max(median(without) * 1.1, median(without) + 0.05);

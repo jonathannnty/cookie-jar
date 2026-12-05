@@ -64,8 +64,29 @@ export async function prepareExtension({ ref } = {}) {
   return dir;
 }
 
+// Closes the browser, then removes the profile and the prepared extension dir. It never
+// throws, so cleanup can't fail or mask a scenario: every step runs, and any failures
+// are warned about once. A temp dir left behind (a Windows file lock) is acceptable.
+async function cleanUp(context, profile, extensionDir) {
+  const errors = [];
+  const steps = [
+    () => context?.close(),
+    () => removeDir(profile),
+    () => { if (prepared.delete(extensionDir)) removeDir(extensionDir); },
+  ];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (err) {
+      errors.push(err);
+    }
+  }
+  if (errors.length) console.warn(`harness cleanup failed: ${errors.map((err) => err?.message ?? err).join('; ')}`);
+}
+
 // Chromium (new headless) with a temp profile; *.test hosts resolve to 127.0.0.1.
-// close() closes the browser and removes the profile and the prepared extension dir.
+// close() closes the browser and removes the profile and the prepared extension dir;
+// it never throws (see cleanUp).
 export async function launch({ extensionDir, withExtension = true } = {}) {
   if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
     throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
@@ -80,26 +101,14 @@ export async function launch({ extensionDir, withExtension = true } = {}) {
     if (withExtension) sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   } catch (err) {
     // Clean up everything, but report the launch failure, not a cleanup failure.
-    await context?.close().catch(() => {});
-    try { removeDir(profile); } catch {}
-    try { if (prepared.delete(extensionDir)) removeDir(extensionDir); } catch {}
+    await cleanUp(context, profile, extensionDir);
     throw err;
   }
   return {
     context,
     sw,
     extensionId: sw ? new URL(sw.url()).host : null,
-    async close() {
-      try {
-        await context.close();
-      } finally {
-        try {
-          removeDir(profile);
-        } finally {
-          if (prepared.delete(extensionDir)) removeDir(extensionDir);
-        }
-      }
-    },
+    close: () => cleanUp(context, profile, extensionDir),
   };
 }
 
