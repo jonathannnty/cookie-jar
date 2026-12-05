@@ -3,6 +3,9 @@
 // - CONTENT_READY {legacyTraces}: once per frame, when the document is parsed.
 // - PAGE_EVENT {kind}: 'prerender-activated' and 'pageshow-persisted'.
 // - GET_INPUT_STATE -> {inputSeen}: has the person typed into a text field here?
+// - __cookieJarLegacyStyles(): the <style> elements 1.1.2 added, found as for
+//   legacyTraces. The worker's cleanup after an update (CJLifecycle) runs in this
+//   isolated world and removes them; this script only finds them.
 // The file is one IIFE behind a flag, so a second injection into a frame does nothing.
 (() => {
   'use strict';
@@ -31,11 +34,15 @@
     }
   }
 
+  // 1.1.2's <style> elements: no id, and its hide block in the text.
+  function legacyStyles() {
+    return [...document.querySelectorAll('style:not([id])')].filter((style) => style.textContent.includes(LEGACY_HIDE_BLOCK));
+  }
+  globalThis.__cookieJarLegacyStyles = legacyStyles;
+
   // 1.1.2's marks: its <style> element, or an element it hid with inline styles.
   function hasLegacyTraces() {
-    for (const style of document.querySelectorAll('style:not([id])')) {
-      if (style.textContent.includes(LEGACY_HIDE_BLOCK)) return true;
-    }
+    if (legacyStyles().length) return true;
     for (const el of document.querySelectorAll('[style]')) {
       const inline = el.style; // missing on elements outside HTML, SVG and MathML
       if (inline && inline.getPropertyValue('display') === 'none'

@@ -53,7 +53,7 @@ test('prerender-cmp: a banner in a prerendered page waits until the page is show
   t.after(() => page.close());
   await page.goto(server.url('prerender.test', '/prerender-host.html'));
   const tabId = await tabIdOf(ctx.sw, page);
-  const prerendered = (tab) => Object.values(tab.docs).find((doc) => doc.prerender && doc.engine.state === 'popup-found');
+  const prerendered = (tab) => Object.values(tab.docs).find((doc) => doc.prerender && doc.engine?.state === 'popup-found');
   try {
     await waitForState(ctx.sw, tabId, (tab) => Boolean(prerendered(tab)), { timeout: 10000 });
   } catch (err) {
@@ -127,7 +127,7 @@ test('auto-reject-off: with auto-reject off, banners stay as the site made them'
   const start = Date.now();
   await page.goto(server.url('live.test', '/truyo.html?delay=4000'));
   const tabId = await tabIdOf(ctx.sw, page);
-  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.engine.state === 'detecting');
+  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.engine?.state === 'detecting');
   await sleep(Math.max(0, 1000 - (Date.now() - start)));
   await setAutoReject(false);
   const tab = await waitForSettled(ctx.sw, tabId);

@@ -38,5 +38,5 @@ test('localhost-cmp: a banner on localhost is left alone until the local switch 
     await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), runOnLocalSites: true } });
   });
   await page.reload();
-  await waitForState(ctx.sw, tabId, (rec) => rec.docs[rec.topDocumentId]?.engine.state === 'done');
+  await waitForState(ctx.sw, tabId, (rec) => rec.docs[rec.topDocumentId]?.engine?.state === 'done');
 });

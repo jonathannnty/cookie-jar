@@ -100,6 +100,9 @@ async function cleanUp(context, profile, extensionDir) {
 
 // Chromium (new headless) with a temp profile; *.test hosts resolve to 127.0.0.1.
 // Playwright turns the back/forward cache off; bfcache: true keeps it on.
+// Resolves once the worker has done its startup work (CJState.ready; a build before it,
+// such as 1.1.2, has none). That first start marks the open web tabs unknown, so a page
+// opened before it is done could stand down.
 // close() closes the browser and removes the profile and the prepared extension dir;
 // it never throws (see cleanUp).
 export async function launch({ extensionDir, withExtension = true, bfcache = false } = {}) {
@@ -115,7 +118,10 @@ export async function launch({ extensionDir, withExtension = true, bfcache = fal
   let sw = null;
   try {
     context = await chromium.launchPersistentContext(profile, options);
-    if (withExtension) sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    if (withExtension) {
+      sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+      await sw.evaluate(() => (typeof CJState === 'undefined' ? undefined : CJState.ready));
+    }
   } catch (err) {
     // Clean up everything, but report the launch failure, not a cleanup failure.
     await cleanUp(context, profile, extensionDir);

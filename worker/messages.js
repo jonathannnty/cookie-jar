@@ -2,9 +2,8 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Answers the messages of the popup, options and full page; the engine's go to
-// CJEngine. The cookie helpers and badge counts used here (getClassifiedCookies,
-// removeCookie, applyPreferences, tabBlockedCounts) stay in background.js until
-// Tasks 11 and 13 move them.
+// CJEngine. The cookie helpers used here (getClassifiedCookies, removeCookie,
+// applyPreferences) stay in background.js until Task 13 moves them.
 const CJMessages = (() => {
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
@@ -28,7 +27,17 @@ const CJMessages = (() => {
       await applyPreferences(msg.url, msg.tabId);
       return { ok: true };
     },
-    GET_TAB_BLOCKED_COUNT: async (msg) => ({ count: tabBlockedCounts.get(msg.tabId) || 0 }),
+    GET_TAB_BLOCKED_COUNT: async (msg) => ({ count: CJTabs.blockedCount(msg.tabId) }),
+    // The popup's "Reload this tab" (tab-unknown, needs-reload): {ok: false} when the tab
+    // cannot be reloaded (gone).
+    RELOAD_TAB: async (msg) => {
+      try {
+        await chrome.tabs.reload(msg.tabId);
+        return { ok: true };
+      } catch (_) {
+        return { ok: false };
+      }
+    },
     // A pause or resume is one writer task, queued as the message arrives (nothing is
     // awaited first), so a resume sent right after a pause, unawaited, ends resumed.
     PAUSE_SITE: (msg) => CJPauses.pause(msg.tabId),

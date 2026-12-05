@@ -23,8 +23,8 @@ after(async () => {
 });
 
 const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ''; } };
-// The tab record's docs (engine records) whose URL is on host.
-const docsOn = (tab, host) => Object.values(tab.docs).filter((doc) => hostOf(doc.url) === host);
+// The tab record's engine records (docs with an engine entry) whose URL is on host.
+const docsOn = (tab, host) => Object.values(tab.docs).filter((doc) => doc.engine && hostOf(doc.url) === host);
 
 test('preview-frames: a cross-site preview and a 3-D Secure frame are left alone', { timeout: 90000 }, async (t) => {
   const page = await ctx.context.newPage();
@@ -55,8 +55,12 @@ test('editor-iframe: about:blank and srcdoc editors get no engine', { timeout: 9
   const frames = await ctx.sw.evaluate((id) => chrome.webNavigation.getAllFrames({ tabId: id }), tabId);
   const editors = frames.filter((f) => f.url === 'about:blank' || f.url === 'about:srcdoc');
   assert.deepEqual(editors.map((f) => f.url).sort(), ['about:blank', 'about:srcdoc']);
-  for (const editor of editors) assert.equal(tab.docs[editor.documentId], undefined, `${editor.url} has no engine record`);
-  for (const doc of Object.values(tab.docs)) assert.match(doc.url, /^https?:/, 'every engine record is a web document');
+  // content.js runs in the editors and reports (CONTENT_READY): each has a doc, with no engine entry.
+  for (const editor of editors) {
+    const doc = tab.docs[editor.documentId];
+    assert.deepEqual([doc?.contentReady, doc?.engine], [true, undefined], `${editor.url}: content.js reported, and no engine record`);
+  }
+  for (const doc of Object.values(tab.docs).filter((d) => d.engine)) assert.match(doc.url, /^https?:/, 'every engine record is a web document');
 
   const written = await page.evaluate(() => window.__editorsWritten);
   assert.deepEqual(await page.evaluate(() => window.__editors()), {

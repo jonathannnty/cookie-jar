@@ -78,7 +78,7 @@ test('pause-mid-detection: a banner found after its site was paused is left alon
   const start = Date.now();
   await page.goto(server.url('midway.test', '/truyo.html?delay=4000'));
   const tabId = await tabIdOf(ctx.sw, page);
-  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.engine.state === 'detecting');
+  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.engine?.state === 'detecting');
   await sleep(Math.max(0, 1000 - (Date.now() - start)));
   assert.deepEqual(await pause(tabId), { site: 'midway.test', synced: true });
 

@@ -21,13 +21,14 @@ const frame = (frameId, parentFrameId, documentId, url, documentLifecycle = 'act
 });
 const ENGINE_STYLE_IDS = ['autoconsent-css-rules', 'autoconsent-prehide'];
 
-// tabs: [{id, url, incognito, frames}]; sync, local, session: what storage holds at startup.
+// tabs: [{id, url, incognito, frames}]; sync, local, session: what storage holds at startup,
+// in a session the worker has run in already (its start re-injects nothing).
 function setup({ tabs = [{ id: 1, url: 'https://www.example.com/' }], sync = {}, local = {}, session = {} } = {}) {
   const clock = createClock();
   const chrome = createChrome({ clock });
   Object.assign(chrome._.storage.sync, structuredClone(sync));
   Object.assign(chrome._.storage.local, structuredClone(local));
-  Object.assign(chrome._.storage.session, structuredClone(session));
+  Object.assign(chrome._.storage.session, { meta: { startedAt: 0, incognitoReset: false } }, structuredClone(session));
   for (const t of tabs) {
     chrome._.addTab({ id: t.id, windowId: t.incognito ? 2 : 1, active: false, incognito: Boolean(t.incognito), url: t.url });
     if (t.frames) chrome._.setFrames(t.id, t.frames);

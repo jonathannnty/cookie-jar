@@ -42,6 +42,8 @@ function setup({ sync = {}, frames = FRAMES } = {}) {
   const clock = createClock();
   const chrome = createChrome({ clock });
   Object.assign(chrome._.storage.sync, structuredClone(sync));
+  // A worker that has run in this session already: its start re-injects nothing.
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
   chrome._.addTab({ id: 1, windowId: 1, active: true, incognito: false, url: TOP_URL });
   chrome._.setFrames(1, frames);
   const sent = [];

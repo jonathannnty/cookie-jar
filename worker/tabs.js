@@ -2,8 +2,9 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Per-tab records in chrome.storage.session `tabs`, keyed by String(tabId).
-// Inside a record, each document the engine runs in is keyed by its documentId.
-// A closed tab's id (session `closedTabs`) never gets a record again.
+// Inside a record, each document the engine or content.js runs in is keyed by its
+// documentId. A closed tab's id (session `closedTabs`) never gets a record again.
+// Also the toolbar badge: the record's mark, or the tab's count of deleted cookies.
 const CJTabs = (() => {
   const KEY = 'tabs';
   const CLOSED_KEY = 'closedTabs';
@@ -11,9 +12,14 @@ const CJTabs = (() => {
   const SEEN_TOP_DOCS = 20;
   // How many closed tab ids closedTabs keeps. Chrome never reuses a tab id in a session.
   const CLOSED_TABS = 50;
+  const BADGE_COLOR = '#665747';
 
   // A URL's site (registrable domain); null when the URL has none.
   const siteOf = (url) => CookieJarSite.siteOf(url);
+
+  // Cookies deleted for each tab since its page started loading (the badge count),
+  // by tabId. In memory: a worker restart starts the counts again.
+  const blocked = new Map();
 
   function newTab() {
     return {
@@ -22,16 +28,23 @@ const CJTabs = (() => {
     };
   }
 
-  // A prerendering page's documents are marked until the page is shown (onActivated).
+  // The sender's doc, created if the record has none. A prerendering page's documents
+  // are marked until the page is shown (onActivated).
   function docFor(tab, sender, url, top) {
     if (!tab.docs[sender.documentId]) {
       tab.docs[sender.documentId] = {
         frameId: sender.frameId, top, prerender: sender.documentLifecycle === 'prerender', url, site: siteOf(url),
-        engine: { state: null, cmp: null, isCosmetic: false, at: null },
-        leftAlone: null,
       };
     }
     return tab.docs[sender.documentId];
+  }
+
+  // The doc of a document the engine runs in, with the engine's entry: a doc that
+  // content.js reported first (recordContentReady) has none yet.
+  function engineDocFor(tab, sender, url, top) {
+    const doc = docFor(tab, sender, url, top);
+    if (!doc.engine) Object.assign(doc, { engine: { state: null, cmp: null, isCosmetic: false, at: null }, leftAlone: null });
+    return doc;
   }
 
   // A top-level document the tab showed before its current one. Its late messages
@@ -114,7 +127,7 @@ const CJTabs = (() => {
     try {
       return await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const doc = docFor(tab, sender, url, top);
+        const doc = engineDocFor(tab, sender, url, top);
         doc.top = top;
         applyState(doc, enabled ? 'detecting' : 'disabled');
         if (top && sender.documentLifecycle !== 'prerender' && tab.topDocumentId !== sender.documentId) {
@@ -129,12 +142,50 @@ const CJTabs = (() => {
     }
   }
 
+  // content.js's CONTENT_READY: content.js runs in the sender's document, and found
+  // 1.1.2's traces there or not. The doc is created if the record has none. From the
+  // tab's top document, or from a top frame that takes the record over as recordInit
+  // does, the tab is no longer unknown; a record that knew no top document keeps what
+  // the page's other frames reported first. Traces in any frame of the shown page: the
+  // tab needs a reload, and its badge shows the mark. A prerendering document marks its
+  // own doc only; one of the tab's earlier top documents and a closed tab change
+  // nothing. Never throws: failures are logged.
+  async function recordContentReady(sender, { top, url, legacyTraces }) {
+    let markChanged = false;
+    try {
+      await updateTab(sender.tab.id, (tab) => {
+        if (isOldTop(tab, sender.documentId)) return tab;
+        const doc = docFor(tab, sender, url, top);
+        doc.top = top;
+        doc.contentReady = true;
+        if (sender.documentLifecycle === 'prerender') return tab;
+        const mark = tab.mark;
+        if (top) {
+          if (tab.topDocumentId !== sender.documentId) {
+            const reported = tab.topDocumentId === null ? { needsReload: tab.needsReload, mark: tab.mark } : {};
+            takeTop(tab, sender.documentId, url);
+            tab.incognito = Boolean(sender.tab.incognito);
+            Object.assign(tab, reported);
+          }
+          tab.unknown = false;
+        }
+        if (legacyTraces) Object.assign(tab, { needsReload: true, mark: '!' });
+        markChanged = tab.mark !== mark;
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a content.js report', e);
+      return;
+    }
+    if (markChanged) await refreshBadge(sender.tab.id);
+  }
+
   // An engine state for the sender's document; creates the doc if its init was not
   // seen. A message from one of the tab's earlier top documents changes nothing.
   async function recordEngine(sender, state, extra = {}) {
     try {
       return await updateTab(sender.tab.id, (tab) => {
-        if (!isOldTop(tab, sender.documentId)) applyState(docFor(tab, sender, sender.url, sender.frameId === 0), state, extra);
+        if (!isOldTop(tab, sender.documentId)) applyState(engineDocFor(tab, sender, sender.url, sender.frameId === 0), state, extra);
         return tab;
       });
     } catch (e) {
@@ -154,7 +205,7 @@ const CJTabs = (() => {
     try {
       await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const doc = docFor(tab, sender, sender.url, sender.frameId === 0);
+        const doc = engineDocFor(tab, sender, sender.url, sender.frameId === 0);
         if (doc.decided) return tab;
         applyState(doc, 'popup-found', { cmp });
         if (doc.engine.state === 'popup-found') {
@@ -206,6 +257,7 @@ const CJTabs = (() => {
   // content.js reports it (prerender-activated); either can come first. So a commit
   // changes nothing for a document the record holds as prerendering (onActivated
   // takes it, with its frames' docs) or already has as its shown top document.
+  // The new page drops the tab's mark, and the badge follows.
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
   // back/forward cache), else false. Never throws.
@@ -214,12 +266,14 @@ const CJTabs = (() => {
     let incognito; // undefined: keep the record's
     CJState.writer.run(() => chrome.tabs.get(details.tabId).then((tab) => { incognito = Boolean(tab.incognito); }, () => {}));
     let restored = false;
+    let markChanged = false;
     try {
       await updateTab(details.tabId, (tab) => {
         const doc = tab.docs[details.documentId];
         const shown = details.documentId === tab.topDocumentId && tab.seenTopDocs.includes(details.documentId);
         if ((doc && doc.prerender) || shown) return tab;
         restored = (details.transitionQualifiers || []).includes('forward_back') && tab.seenTopDocs.includes(details.documentId);
+        markChanged = tab.mark !== null;
         becomeTop(tab, details.documentId, details.url);
         if (incognito !== undefined) tab.incognito = incognito;
         return tab;
@@ -228,6 +282,7 @@ const CJTabs = (() => {
       console.warn('Cookie Jar: could not record a top-level commit', e);
       return false;
     }
+    if (markChanged) await refreshBadge(details.tabId);
     return restored;
   }
 
@@ -237,17 +292,19 @@ const CJTabs = (() => {
   // own, not another prerendered page's), which are no longer prerendering. Only a
   // document the record holds as prerendering is shown this way, so a late event
   // cannot take the record back to a page the tab has left. Resolves to the
-  // documentIds whose banners were waiting for this (pendingPopup, now cleared).
-  // Never throws.
+  // documentIds whose banners were waiting for this (pendingPopup, now cleared). As with
+  // a commit, the tab's mark goes and the badge follows. Never throws.
   async function onActivated(tabId, documentId, url) {
     let frames = null;
     try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
     const showing = (frames || []).filter((f) => f.documentLifecycle === 'active').map((f) => f.documentId);
     const pending = [];
+    let markChanged = false;
     try {
       await updateTab(tabId, (tab) => {
         const doc = tab.docs[documentId];
         if (!doc || !doc.prerender) return tab;
+        markChanged = tab.mark !== null;
         becomeTop(tab, documentId, url, new Set([documentId, ...showing]));
         for (const [id, kept] of Object.entries(tab.docs)) {
           kept.prerender = false;
@@ -260,6 +317,7 @@ const CJTabs = (() => {
       console.warn('Cookie Jar: could not record a prerendered page being shown', e);
       return [];
     }
+    if (markChanged) await refreshBadge(tabId);
     return pending;
   }
 
@@ -294,9 +352,10 @@ const CJTabs = (() => {
     ]);
   }
 
-  // tabs.onRemoved: the closed tab's record goes, and no late message brings it back.
-  // Never throws.
+  // tabs.onRemoved: the closed tab's record and count go, and no late message brings
+  // the record back. Never throws.
   async function onTabRemoved(tabId) {
+    blocked.delete(tabId);
     try {
       await closeTab(tabId);
     } catch (e) {
@@ -318,8 +377,43 @@ const CJTabs = (() => {
     }
   }
 
+  function countText(count) {
+    if (count > 999) return '999+';
+    return count > 0 ? String(count) : '';
+  }
+
+  // The tab's toolbar badge: the record's mark ('!': the tab needs a reload), else the
+  // tab's count of deleted cookies ('' for none). The record is read through the
+  // writer, behind every change already queued, so never call this from inside a
+  // writer task. Never throws.
+  function refreshBadge(tabId) {
+    return CJState.writer.run(async () => {
+      const record = await getTab(tabId);
+      const text = (record && record.mark) || countText(blocked.get(tabId) || 0);
+      chrome.action.setBadgeText({ text, tabId }).catch(() => {});
+      chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR, tabId }).catch(() => {});
+    }).catch(() => {});
+  }
+
+  // amount more cookies deleted for the tab's page.
+  function addBlocked(tabId, amount) {
+    if (!tabId || !amount) return Promise.resolve();
+    blocked.set(tabId, (blocked.get(tabId) || 0) + amount);
+    return refreshBadge(tabId);
+  }
+
+  // The tab started loading: its count starts again. Its mark stays until a new page
+  // commits (onTopCommit), so a change within the page keeps it.
+  function clearBlocked(tabId) {
+    blocked.delete(tabId);
+    return refreshBadge(tabId);
+  }
+
+  const blockedCount = (tabId) => blocked.get(tabId) || 0;
+
   return {
-    getTab, updateTab, isTopFrame, recordInit, recordEngine, recordPopup, recordDecision,
+    getTab, updateTab, isTopFrame, recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
+    refreshBadge, addBlocked, clearBlocked, blockedCount,
   };
 })();

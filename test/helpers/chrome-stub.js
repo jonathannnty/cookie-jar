@@ -46,6 +46,11 @@ function createHandlers(ctl, fire) {
     },
     'tabs.query': (filter = {}) => [...ctl.tabs.values()].filter((t) => matchesFilter(t, filter)).map(clone),
     'tabs.sendMessage': (tabId, msg, options) => (ctl.tabMessageHandler ? ctl.tabMessageHandler(tabId, msg, options) : undefined),
+    'tabs.reload': (tabId) => {
+      if (!ctl.tabs.has(tabId)) throw new Error(`No tab with id: ${tabId}.`);
+    },
+
+    'windows.getAll': () => [...ctl.windows.values()].map(clone),
 
     'scripting.executeScript': (injection) => (ctl.scriptHandler ? ctl.scriptHandler(injection) : undefined),
 
@@ -133,6 +138,7 @@ export function createChrome({ clock } = {}) {
   const ctl = {
     calls: [],
     tabs: new Map(),
+    windows: new Map(),
     frames: new Map(),
     cookies: [],
     tabMessageHandler: null,
@@ -191,6 +197,8 @@ export function createChrome({ clock } = {}) {
     emit,
     listeners: (eventPath) => [...getEvent(eventPath).listeners],
     addTab: (tab) => { ctl.tabs.set(tab.id, clone(tab)); },
+    addWindow: (win) => { ctl.windows.set(win.id, clone(win)); },
+    removeWindow: (windowId) => { ctl.windows.delete(windowId); },
     setFrames: (tabId, frames) => { ctl.frames.set(tabId, clone(frames)); },
     setCookies: (cookies) => { ctl.cookies = clone(cookies); },
     onTabMessage: (fn) => { ctl.tabMessageHandler = fn; },

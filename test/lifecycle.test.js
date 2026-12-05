@@ -1,0 +1,379 @@
+// The worker's start, and what an update or reload of the extension leaves in open
+// tabs: content.js re-injected, each tab unknown until its content.js reports, a reload
+// asked for (needsReload and the ! badge) where 1.1.2's hiding remains, and the
+// incognito session's reset note. Driven through background.js's listeners against
+// the chrome stub and the fake clock.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadBackground, ROOT } from './helpers/load.js';
+import { createChrome } from './helpers/chrome-stub.js';
+import { createClock } from './helpers/clock.js';
+
+// Values from the vm are copied into this realm before deepEqual.
+const plain = (value) => structuredClone(value);
+// Lets every queued promise chain finish: nothing here waits on a timer.
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+const A_URL = 'https://a.test/';
+const TAB_A = { id: 1, windowId: 1, incognito: false, url: A_URL };
+// A message sender: a document in tab 1.
+const sender = (frameId, documentId, url, over = {}) => ({ tab: TAB_A, frameId, documentId, url, documentLifecycle: 'active', ...over });
+const TOP = sender(0, 'TOP', A_URL);
+const SUB = sender(4, 'SUB', 'https://ads.test/frame');
+// webNavigation's view of a sender's frame.
+const frameOf = (s, parentFrameId, documentLifecycle = 'active') => ({
+  frameId: s.frameId, parentFrameId, documentId: s.documentId, url: s.url, documentLifecycle,
+});
+const A_FRAMES = [frameOf(TOP, -1), frameOf(SUB, 0)];
+const READY = (legacyTraces) => ({ type: 'CONTENT_READY', legacyTraces });
+// webNavigation.onCommitted's details for a top-level document of tab 1.
+const commitOf = (documentId, url) => ({
+  tabId: 1, frameId: 0, parentFrameId: -1, documentId, url, documentLifecycle: 'active',
+  frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
+});
+const UPDATE = { reason: 'update', previousVersion: '1.1.2' };
+const AUTO_REJECT_OFF = { preferences: { autoConsent: { enabled: false } } };
+// The session of a worker that has run already (it was stopped while idle).
+const RUNNING = { meta: { startedAt: 1, incognitoReset: false } };
+// The block in the <style> elements 1.1.2 added to pages.
+const HIDE_BLOCK = '{display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}';
+
+// tabs: [{id, url, incognito, frames}]; windows: [{id, incognito}]; sync, local,
+// session: what storage holds when the worker starts; prepare(chrome) runs just before.
+function setup({
+  tabs = [{ id: 1, url: A_URL, frames: A_FRAMES }], windows = [{ id: 1, incognito: false }],
+  sync = {}, local = {}, session = {}, prepare = () => {},
+} = {}) {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  Object.assign(chrome._.storage.sync, plain(sync));
+  Object.assign(chrome._.storage.local, plain(local));
+  Object.assign(chrome._.storage.session, plain(session));
+  for (const w of windows) chrome._.addWindow(w);
+  for (const t of tabs) {
+    chrome._.addTab({ id: t.id, windowId: 1, active: false, incognito: Boolean(t.incognito), url: t.url });
+    if (t.frames) chrome._.setFrames(t.id, t.frames);
+  }
+  prepare(chrome);
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  return {
+    clock,
+    chrome,
+    CJTabs: bg.get('CJTabs'),
+    CJPolicy: bg.get('CJPolicy'),
+    // The startup work every listener waits for, and what it set going.
+    async start() {
+      await bg.get('CJState').ready;
+      await flush();
+    },
+    // A message through background.js's listener; resolves with its reply, if any.
+    async message(msg, from = {}) {
+      const reply = await chrome._.emit('runtime.onMessage', msg, from);
+      await flush();
+      return plain(reply);
+    },
+    async emit(event, ...args) {
+      await chrome._.emit(event, ...args);
+      await flush();
+    },
+    record: async (tabId = 1) => plain(await bg.get('CJTabs').getTab(tabId)),
+    // executeScript's injections so far, as given (a func does not clone).
+    injections: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript').map((c) => c.args[0]),
+    // The badge texts set for a tab so far, in order.
+    badges: (tabId = 1) => chrome._.calls.filter((c) => c.api === 'action.setBadgeText' && c.args[0].tabId === tabId)
+      .map((c) => c.args[0].text),
+  };
+}
+
+const flagsOf = (record) => record && [record.unknown, record.needsReload, record.mark];
+
+test('a worker start without session state marks open web tabs unknown and re-injects content.js', async () => {
+  const h = setup({
+    tabs: [
+      { id: 1, url: A_URL, frames: A_FRAMES },
+      { id: 2, url: 'chrome://newtab/' },
+      { id: 3, url: 'https://accounts.google.com/signin' },
+    ],
+    sync: { pausedDomains: ['www.b.test'] },
+    local: { _originTabUrl: 'https://b.test/' },
+  });
+  await h.start();
+  const injections = h.injections();
+  assert.deepEqual(injections.map((i) => plain(i.target)), [{ tabId: 1, allFrames: true }, { tabId: 1, allFrames: true }]);
+  assert.deepEqual(plain(injections[0].files), ['content.js'], 'content.js first');
+  assert.equal(typeof injections[1].func, 'function', 'then the cleanup');
+  assert.deepEqual(flagsOf(await h.record(1)), [true, false, null]);
+  assert.equal(await h.record(2), null, 'not a web page');
+  assert.equal(await h.record(3), null, "a sign-in provider's page");
+  assert.deepEqual(h.chrome._.storage.session.meta, { startedAt: h.clock.now(), incognitoReset: false });
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, ['b.test'], "1.1.2's paused hostnames merged first");
+  assert.equal('_originTabUrl' in h.chrome._.storage.local, false);
+});
+
+test('a worker start in a running session re-injects nothing', async () => {
+  const h = setup({ session: RUNNING });
+  await h.start();
+  assert.deepEqual(h.injections(), []);
+  assert.equal(await h.record(), null);
+  assert.deepEqual(h.chrome._.storage.session.meta, RUNNING.meta);
+});
+
+test('a tab that cannot be scripted stays unknown, and nothing is logged', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(() => { throw new Error('Cannot access contents of the page.'); }) });
+  await h.start();
+  assert.equal(h.injections().length, 2, 'both were tried');
+  assert.deepEqual(flagsOf(await h.record()), [true, false, null]);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('CONTENT_READY from the top frame clears unknown; legacy traces set needsReload and the ! mark', async () => {
+  const h = setup();
+  await h.start();
+  await h.message(READY(false), TOP);
+  let record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', false, false, null]);
+  assert.deepEqual(record.docs.TOP, { frameId: 0, top: true, prerender: false, url: A_URL, site: 'a.test', contentReady: true });
+  assert.deepEqual(h.badges(), [], 'no mark, so the badge is left as it is');
+
+  await h.message(READY(true), SUB); // traces in a frame
+  record = await h.record();
+  assert.deepEqual(flagsOf(record), [false, true, '!']);
+  assert.deepEqual([record.docs.SUB.top, record.docs.SUB.contentReady], [false, true]);
+  assert.deepEqual(h.badges(), ['!']);
+
+  // Traces in the top frame do the same.
+  const other = setup({ tabs: [{ id: 1, url: A_URL, frames: A_FRAMES }] });
+  await other.start();
+  await other.message(READY(true), TOP);
+  assert.deepEqual(flagsOf(await other.record()), [false, true, '!']);
+  assert.deepEqual(other.badges(), ['!']);
+});
+
+test("traces a frame reports before its page's top frame does are kept", async () => {
+  const h = setup();
+  await h.start();
+  await h.message(READY(true), SUB);
+  await h.message(READY(false), TOP);
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', false, true, '!']);
+  assert.deepEqual(h.badges(), ['!']);
+});
+
+test('the next top-level commit clears needsReload and the mark', async () => {
+  const h = setup();
+  await h.start();
+  await h.message(READY(true), TOP);
+  await h.emit('tabs.onUpdated', 1, { status: 'loading' }, { ...TAB_A, status: 'loading' });
+  assert.deepEqual(h.badges(), ['!', '!'], 'a tab update without a new document keeps the mark');
+  await h.CJTabs.addBlocked(1, 3);
+  assert.deepEqual(h.badges(), ['!', '!', '!'], 'the mark shows over the count');
+
+  await h.emit('webNavigation.onCommitted', commitOf('NEXT', 'https://a.test/next'));
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['NEXT', false, false, null]);
+  assert.equal(h.badges().at(-1), '3', 'the badge shows the count again');
+  await h.CJTabs.addBlocked(1, 997);
+  assert.equal(h.badges().at(-1), '999+');
+});
+
+test('update with auto-reject off queues the banners-visible notice once', async () => {
+  const h = setup({ tabs: [], sync: AUTO_REJECT_OFF, local: { notices: { firstOpen: 'shown' } } });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(h.chrome._.storage.local.notices, { firstOpen: 'shown', bannersVisible: 'pending' });
+  await h.chrome.storage.local.set({ notices: { firstOpen: 'shown', bannersVisible: 'shown' } }); // the popup showed it
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(h.chrome._.storage.local.notices, { firstOpen: 'shown', bannersVisible: 'shown' });
+
+  const on = setup({ tabs: [] });
+  await on.start();
+  await on.emit('runtime.onInstalled', UPDATE);
+  assert.equal(on.chrome._.storage.local.notices, undefined, 'auto-reject on: no notice');
+});
+
+test('policy reasons: tab-unknown, then needs-reload, each with reload-tab', async () => {
+  const h = setup();
+  await h.start();
+  let decision = plain(await h.CJPolicy.forTab(1));
+  assert.deepEqual(decision.reasons.map((r) => r.reason), ['tab-unknown']);
+  assert.deepEqual(decision.actions, [{ reason: 'tab-unknown', action: 'reload-tab' }]);
+  assert.equal(decision.mode, 'stand-down');
+
+  await h.message(READY(true), SUB); // the top frame has not reported yet
+  decision = plain(await h.CJPolicy.forTab(1));
+  assert.deepEqual(decision.actions, [
+    { reason: 'needs-reload', action: 'reload-tab' }, { reason: 'tab-unknown', action: 'reload-tab' },
+  ]);
+  assert.equal(decision.mode, 'stand-down');
+
+  await h.message(READY(false), TOP);
+  decision = plain(await h.CJPolicy.forTab(1));
+  assert.deepEqual(decision.actions, [{ reason: 'needs-reload', action: 'reload-tab' }]);
+  assert.equal(decision.mode, 'stand-down');
+});
+
+test('incognito reset note while an incognito window stays open', async () => {
+  const h = setup({
+    tabs: [],
+    windows: [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }],
+  });
+  await h.start();
+  const startedAt = h.clock.now();
+  assert.deepEqual(h.chrome._.storage.session.meta, { startedAt, incognitoReset: true });
+  // Pauses and resumes made in incognito since the reload.
+  await h.chrome.storage.session.set({ incognitoPauses: ['b.test'], incognitoResumes: ['c.test'] });
+
+  h.chrome._.removeWindow(2);
+  await h.emit('windows.onRemoved', 2);
+  assert.deepEqual(h.chrome._.storage.session.meta, { startedAt, incognitoReset: true }, 'an incognito window is still open');
+  assert.deepEqual([h.chrome._.storage.session.incognitoPauses, h.chrome._.storage.session.incognitoResumes], [['b.test'], ['c.test']]);
+
+  h.chrome._.removeWindow(3);
+  await h.emit('windows.onRemoved', 3);
+  assert.deepEqual(h.chrome._.storage.session.meta, { startedAt, incognitoReset: false });
+  assert.equal(h.chrome._.storage.session.incognitoPauses, undefined);
+  assert.equal(h.chrome._.storage.session.incognitoResumes, undefined);
+});
+
+// Task 8's record rules hold for CONTENT_READY (ruling R16).
+
+test("CONTENT_READY from the tab's earlier top document changes nothing", async () => {
+  const OLD = sender(0, 'OLD', A_URL);
+  const h = setup({ tabs: [{ id: 1, url: A_URL, frames: [frameOf(TOP, -1)] }], session: RUNNING });
+  await h.start();
+  await h.emit('webNavigation.onCommitted', commitOf('OLD', A_URL));
+  await h.emit('webNavigation.onCommitted', commitOf('TOP', A_URL));
+  const before = await h.record();
+  const badges = h.badges().length;
+  await h.message(READY(true), OLD);
+  assert.deepEqual(await h.record(), before);
+  assert.equal(before.needsReload, false);
+  assert.equal(h.badges().length, badges, 'the badge is not touched');
+});
+
+test("CONTENT_READY from a prerendering page marks only its own doc; shown, the page clears the tab's mark", async () => {
+  const NEXT_URL = 'https://a.test/next';
+  const PRE = sender(7, 'PRE', NEXT_URL, { documentLifecycle: 'prerender' });
+  const h = setup({ tabs: [{ id: 1, url: A_URL, frames: [...A_FRAMES, frameOf(PRE, -1, 'prerender')] }] });
+  await h.start();
+  await h.message(READY(true), PRE);
+  let record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], [null, true, false, null], 'the shown page stays unknown');
+  assert.deepEqual([record.docs.PRE.prerender, record.docs.PRE.contentReady], [true, true]);
+  assert.deepEqual(h.badges(), []);
+
+  await h.message(READY(true), SUB); // the shown page has traces
+  assert.deepEqual(h.badges(), ['!']);
+  const shown = sender(0, 'PRE', NEXT_URL, { tab: { ...TAB_A, url: NEXT_URL } });
+  h.chrome._.setFrames(1, [frameOf(shown, -1)]);
+  await h.message({ type: 'PAGE_EVENT', kind: 'prerender-activated' }, shown);
+  record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['PRE', false, false, null]);
+  assert.deepEqual(h.badges(), ['!', '']);
+});
+
+test('CONTENT_READY from a closed tab leaves no record', async () => {
+  const h = setup();
+  await h.start();
+  await h.emit('tabs.onRemoved', 1, { windowId: 1, isWindowClosing: false });
+  await h.message(READY(true), TOP);
+  assert.equal(await h.record(), null);
+  assert.deepEqual(h.badges(), []);
+});
+
+// 1.1.2's stylesheet (insertCSS, origin USER) outlives an update; content.js cannot see it.
+
+test('an update marks the tabs that hold 1.1.2 stylesheet: a paused hostname', async () => {
+  const PAUSED_URL = 'https://www.paused.test/page';
+  const P_TOP = { ...sender(0, 'P-TOP', PAUSED_URL), tab: { ...TAB_A, url: PAUSED_URL } };
+  const h = setup({
+    tabs: [
+      { id: 1, url: PAUSED_URL, frames: [frameOf(P_TOP, -1)] },
+      { id: 2, url: 'https://paused.test/' }, // 1.1.2 matched hostnames exactly
+      { id: 3, url: 'https://accounts.google.com/' },
+      { id: 4, url: 'chrome://extensions/' },
+    ],
+    sync: { pausedDomains: ['www.paused.test', 'accounts.google.com'] },
+  });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(flagsOf(await h.record(1)), [true, true, '!']);
+  assert.deepEqual(flagsOf(await h.record(2)), [true, false, null]);
+  assert.equal(await h.record(3), null);
+  assert.equal(await h.record(4), null);
+  assert.deepEqual([h.badges(1), h.badges(2)], [['!'], []]);
+
+  await h.message(READY(false), P_TOP);
+  assert.deepEqual(flagsOf(await h.record(1)), [false, true, '!'], "its top frame's report keeps the mark");
+});
+
+test('an update with auto-reject off marks every open web tab; an install marks none', async () => {
+  const tabs = [{ id: 1, url: A_URL }, { id: 2, url: 'http://b.test/' }, { id: 3, url: 'https://login.microsoftonline.com/' }];
+  const h = setup({ tabs, sync: AUTO_REJECT_OFF });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual([flagsOf(await h.record(1)), flagsOf(await h.record(2)), await h.record(3)], [[true, true, '!'], [true, true, '!'], null]);
+
+  const installed = setup({ tabs, sync: AUTO_REJECT_OFF });
+  await installed.start();
+  await installed.emit('runtime.onInstalled', { reason: 'install' });
+  assert.deepEqual([flagsOf(await installed.record(1)), flagsOf(await installed.record(2))], [[true, false, null], [true, false, null]]);
+  assert.equal(installed.chrome._.storage.local.notices, undefined);
+});
+
+test("the cleanup takes out the engine's prehide style and 1.1.2's styles, as content.js finds them", async () => {
+  const h = setup();
+  await h.start();
+  const [, cleanup] = h.injections();
+
+  // One frame: content.js is injected, then the cleanup runs in the same isolated world.
+  const styles = [
+    { id: '', textContent: `.cookie-banner${HIDE_BLOCK}` }, // 1.1.2's
+    { id: 'autoconsent-prehide', textContent: '.x{opacity:0}' }, // the engine's prehide
+    { id: 'site-theme', textContent: `.menu${HIDE_BLOCK}` }, // the site's own, with an id
+    { id: '', textContent: 'body{margin:0}' }, // the site's own
+  ].map((s) => ({ ...s, remove() { styles.splice(styles.indexOf(this), 1); } }));
+  const select = {
+    'style:not([id])': () => styles.filter((s) => !s.id),
+    'style#autoconsent-prehide': () => styles.filter((s) => s.id === 'autoconsent-prehide'),
+    '[style]': () => [],
+  };
+  const document = {
+    readyState: 'complete',
+    addEventListener() {},
+    querySelectorAll(selector) {
+      if (!select[selector]) throw new Error(`unexpected selector ${selector}`);
+      return select[selector]();
+    },
+  };
+  const pageChrome = createChrome({ clock: createClock() });
+  const world = vm.createContext({ chrome: pageChrome, document, window: { addEventListener() {} } });
+  vm.runInContext(fs.readFileSync(path.join(ROOT, 'content.js'), 'utf8'), world);
+  vm.runInContext(`(${cleanup.func})()`, world);
+
+  assert.deepEqual(styles.map((s) => s.id || s.textContent), ['site-theme', 'body{margin:0}']);
+  const sent = pageChrome._.calls.filter((c) => c.api === 'runtime.sendMessage').map((c) => plain(c.args[0]));
+  assert.deepEqual(sent, [{ type: 'CONTENT_READY', legacyTraces: true }], 'content.js saw the 1.1.2 style first');
+});
+
+test('a startup step that fails is logged, and the listeners still run', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ prepare: (chrome) => { chrome._.storage.session = null; } }); // session storage fails
+  await h.start();
+  assert.ok(warn.mock.calls.some((c) => /^Cookie Jar: /.test(String(c.arguments[0]))), 'logged');
+  h.chrome._.storage.session = {};
+  assert.deepEqual(await h.message({ type: 'GET_PAUSES', incognito: false }), { sites: [], unsynced: [] });
+});
+
+test('RELOAD_TAB reloads the tab and says whether it could', async () => {
+  const h = setup({ session: RUNNING });
+  await h.start();
+  assert.deepEqual(await h.message({ type: 'RELOAD_TAB', tabId: 1 }), { ok: true });
+  assert.deepEqual(h.chrome._.calls.filter((c) => c.api === 'tabs.reload').map((c) => c.args[0]), [1]);
+  assert.deepEqual(await h.message({ type: 'RELOAD_TAB', tabId: 99 }), { ok: false });
+});

@@ -17,33 +17,12 @@ importScripts('./worker/pauses.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
 importScripts('./worker/messages.js');
+importScripts('./worker/lifecycle.js');
 
-// Startup work: 1.1.2's paused hostnames merge into pausedSites (it never rejects).
-// Every listener below is registered at top level and waits for it first.
-CJState.ready = CJPauses.migrate();
-
-// ── Per-tab blocked-cookie counts (in-memory, cleared on navigation) ──────
-const tabBlockedCounts = new Map();
-
-function updateBadge(tabId, count) {
-  if (!tabId) return;
-  const text = count > 0 ? (count > 999 ? '999+' : String(count)) : '';
-  chrome.action.setBadgeText({ text, tabId });
-  chrome.action.setBadgeBackgroundColor({ color: '#665747', tabId });
-}
-
-function incrementBadge(tabId, amount) {
-  if (!tabId || !amount) return;
-  const prev = tabBlockedCounts.get(tabId) || 0;
-  const next = prev + amount;
-  tabBlockedCounts.set(tabId, next);
-  updateBadge(tabId, next);
-}
-
-function clearBadge(tabId) {
-  tabBlockedCounts.delete(tabId);
-  try { updateBadge(tabId, 0); } catch (_) {}
-}
+// Startup work (CJLifecycle.start; it never rejects). Every listener below is
+// registered at top level and waits for it first. The per-tab badge (its count of
+// deleted cookies, or a mark) is CJTabs's.
+CJState.ready = CJLifecycle.start();
 
 // ── Storage helpers (customRules use sync; logs stay local) ────────────────
 // Prefs and paused domains are read through CJPolicy (worker/policy.js).
@@ -152,7 +131,7 @@ async function applyPreferences(url, tabId) {
 
     if (blocked.length) {
       await appendBlockedLog(blocked);
-      incrementBadge(tabId, blocked.length);
+      CJTabs.addBlocked(tabId, blocked.length);
     }
   } catch {
     // silently skip non-http URLs or permission errors
@@ -162,17 +141,20 @@ async function applyPreferences(url, tabId) {
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(async (details) => {
   await CJState.ready;
-  if (details.reason === 'install') {
-    await chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS });
-    chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html') });
-  }
+  await CJLifecycle.onInstalled(details);
+});
+
+// The last incognito window closed: that session's pauses go (CJLifecycle).
+chrome.windows.onRemoved.addListener(async () => {
+  await CJState.ready;
+  await CJLifecycle.onWindowRemoved();
 });
 
 // ── Tab events ─────────────────────────────────────────────────────────────
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await CJState.ready;
   if (changeInfo.status === 'loading') {
-    clearBadge(tabId);
+    CJTabs.clearBlocked(tabId);
   }
   if (changeInfo.status === 'complete' && tab.url) {
     let oauthPage = false;
@@ -185,7 +167,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
-  tabBlockedCounts.delete(tabId);
   await CJTabs.onTabRemoved(tabId);
 });
 
@@ -244,7 +225,7 @@ chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
         await appendBlockedLog([{ ts: Date.now(), domain, category }]);
         // Update badge for any active tab on this domain
         const tabs = await chrome.tabs.query({ url: `*://${domain}/*` });
-        for (const t of tabs) incrementBadge(t.id, 1);
+        for (const t of tabs) CJTabs.addBlocked(t.id, 1);
       }
     }
   } catch {
@@ -254,14 +235,21 @@ chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
 
 // ── Messages ───────────────────────────────────────────────────────────────
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
-// they get no response here; so do content.js's page events. All others go to
-// CJMessages; the channel stays open (return true) only for the types it answers.
+// they get no response here; nor do content.js's reports (CONTENT_READY, to
+// CJLifecycle) and page events. All others go to CJMessages; the channel stays
+// open (return true) only for the types it answers.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const type = msg && msg.type;
   if (CJEngine.TYPES.has(type)) {
     CJState.ready
       .then(() => CJEngine.handle(msg, sender))
       .catch((e) => console.warn('Cookie Jar: engine message failed', type, e));
+    return false;
+  }
+  if (type === 'CONTENT_READY') {
+    CJState.ready
+      .then(() => CJLifecycle.onContentReady(sender, msg))
+      .catch((e) => console.warn('Cookie Jar: content.js report failed', e));
     return false;
   }
   if (type === 'PAGE_EVENT') {
