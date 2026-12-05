@@ -8,6 +8,14 @@ function make(tag, props = {}, ...children) {
   return node;
 }
 
+// The inline message with this id (an alert under its input or switches); '' hides it.
+function showMessage(id, message) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = !message;
+}
+
 // ── Central panel switcher ─────────────────────────────
 const ALL_PANELS = ['stats', 'customize', 'contact', 'terms', 'privacy'];
 
@@ -95,8 +103,12 @@ document.getElementById('btnBack')?.addEventListener('click', async () => {
 const overlay    = document.getElementById('settingsOverlay');
 const closeBtn   = document.getElementById('btnSettingsClose');
 
+// Opening the settings shows the rows as stored now: the popup or Options may have
+// changed them since the page loaded.
 document.getElementById('btnSettings')?.addEventListener('click', () => {
   overlay?.classList.remove('fp-hidden');
+  showMessage('fpRowsError', '');
+  renderRows();
 });
 
 closeBtn?.addEventListener('click', () => {
@@ -137,15 +149,28 @@ async function renderRows() {
   }
 }
 
-// A row changed: the stored preferences are read again and written with that one
-// change. The switches then show what is stored, so a failed write shows as such.
-async function changeRow(id, checked) {
-  try {
-    const { preferences } = await chrome.storage.sync.get('preferences');
-    await chrome.storage.sync.set({ preferences: CookieJarRows.withChange(id, checked, CookiePrefs.mergePrefs(preferences)) });
-  } finally {
+// What the page says when a change could not be stored.
+const NOT_SAVED = 'The change was not saved. Try again.';
+
+// Row writes run one after another (one chain for the page), so a quick second change
+// reads the first one's result, not the same snapshot.
+let rowWrites = Promise.resolve();
+
+// A row changed: after any earlier row write, the stored preferences are read again
+// and written with this one change; a failed read or write says so. The switches then
+// show what is stored.
+function changeRow(id, checked) {
+  rowWrites = rowWrites.then(async () => {
+    try {
+      const { preferences } = await chrome.storage.sync.get('preferences');
+      await chrome.storage.sync.set({ preferences: CookieJarRows.withChange(id, checked, CookiePrefs.mergePrefs(preferences)) });
+      showMessage('fpRowsError', '');
+    } catch {
+      showMessage('fpRowsError', NOT_SAVED);
+    }
     await renderRows();
-  }
+  });
+  return rowWrites;
 }
 
 buildRows();
@@ -796,23 +821,15 @@ function renderCustomize() {
   updateCustRuleCount();
 }
 
-// The message under the site input; '' hides it.
-function showSiteMessage(message) {
-  const el = document.getElementById('custDomainError');
-  if (!el) return;
-  el.textContent = message;
-  el.hidden = !message;
-}
-
 // A rule is kept for a site (eTLD+1): scheme, path, port and subdomains are dropped.
 // Text that names no site, such as a public suffix (co.uk), is not saved.
 custAddDomain?.addEventListener('click', async () => {
   const domain = CookieJarSite.normaliseSiteInput(custDomainInput?.value ?? '');
   if (!domain) {
-    showSiteMessage('Enter a site like example.com');
+    showMessage('custDomainError', 'Enter a site like example.com');
     return;
   }
-  showSiteMessage('');
+  showMessage('custDomainError', '');
   if (customRules.domains.find(d => d.domain === domain)) return;
   customRules.domains.push({ domain, overrides: {} });
   custDomainInput.value = '';
@@ -821,7 +838,7 @@ custAddDomain?.addEventListener('click', async () => {
 });
 
 custDomainInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddDomain?.click(); });
-custDomainInput?.addEventListener('input', () => showSiteMessage(''));
+custDomainInput?.addEventListener('input', () => showMessage('custDomainError', ''));
 
 custPersistToggle?.addEventListener('change', async () => {
   customRules.maxAgeDays = custPersistToggle.checked ? (parseInt(custMaxDays?.value) || 30) : null;
@@ -836,9 +853,16 @@ custMaxDays?.addEventListener('change', async () => {
   }
 });
 
+// A pattern that would match every cookie (fewer than 3 literal characters, such as *
+// or .*) is not saved.
 custAddPattern?.addEventListener('click', async () => {
-  const p = custPatternInput?.value.trim();
-  if (!p || customRules.blockedPatterns.includes(p)) return;
+  const p = custPatternInput?.value.trim() ?? '';
+  if (!CookieJarRules.isAcceptablePattern(p)) {
+    showMessage('custPatternError', 'Enter a pattern with at least 3 letters or digits, like _ga');
+    return;
+  }
+  showMessage('custPatternError', '');
+  if (customRules.blockedPatterns.includes(p)) return;
   customRules.blockedPatterns.push(p);
   custPatternInput.value = '';
   await saveCustomRules();
@@ -847,6 +871,7 @@ custAddPattern?.addEventListener('click', async () => {
 });
 
 custPatternInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddPattern?.click(); });
+custPatternInput?.addEventListener('input', () => showMessage('custPatternError', ''));
 
 loadCustomRules();
 
@@ -1088,16 +1113,18 @@ document.getElementById('fpExportSettings')?.addEventListener('click', async () 
 });
 
 // A settings file's contents, through the normalisers typed input goes through:
-// preferences merged, per-site rules keyed by site, and the paused sites of either
-// format (the worker checks each). Throws on a file that is not JSON or whose parts
-// are not the shapes Cookie Jar writes, before anything is written. (Options reads
-// files the same way.)
+// preferences merged; per-site rules keyed by site, with only the patterns a person
+// could add and an age rule only as a whole number of days from 1 (the age input's
+// minimum); and the paused sites of either format (the worker checks each). Throws on
+// a file that is not JSON, has no settings part, or whose parts are not the shapes
+// Cookie Jar writes, before anything is written. (Options reads files the same way.)
 function readSettingsFile(text) {
   const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
   const absent = (value) => value === undefined || value === null;
   const file = JSON.parse(text);
   if (!isObject(file)) throw new Error('not a settings file');
   const { preferences, customRules, pausedSites, pausedDomains } = file;
+  if ([preferences, customRules, pausedSites, pausedDomains].every(absent)) throw new Error('no settings in the file');
   if (!absent(preferences) && !(isObject(preferences) &&
       ['categories', 'simple', 'autoConsent'].every((key) => absent(preferences[key]) || isObject(preferences[key])))) {
     throw new Error('malformed preferences');
@@ -1106,9 +1133,14 @@ function readSettingsFile(text) {
     throw new Error('malformed per-site rules');
   }
   if (![pausedSites, pausedDomains].every((list) => absent(list) || Array.isArray(list))) throw new Error('malformed pauses');
+  const kept = (rules) => ({
+    ...rules,
+    maxAgeDays: Number.isInteger(rules.maxAgeDays) && rules.maxAgeDays >= 1 ? rules.maxAgeDays : null,
+    blockedPatterns: rules.blockedPatterns.filter((pattern) => CookieJarRules.isAcceptablePattern(pattern)),
+  });
   return {
     preferences: absent(preferences) ? null : CookiePrefs.mergePrefs(preferences),
-    customRules: absent(customRules) ? null : CookieJarRules.migrateCustomRules(customRules).rules,
+    customRules: absent(customRules) ? null : kept(CookieJarRules.migrateCustomRules(customRules).rules),
     sites: [pausedSites, pausedDomains].filter(Array.isArray).flat(),
   };
 }
@@ -1139,6 +1171,8 @@ document.getElementById('fpImportFile')?.addEventListener('change', async functi
     await importSettings(readSettingsFile(await file.text()));
     await renderRows();
     await loadCustomRules();
+    // An open Customize view shows the imported rules, so its × and chips act on them.
+    if (customizeVisible) renderCustomize();
     if (btn) { btn.textContent = '✓ Imported'; setTimeout(() => btn.textContent = '↑ Import Settings', 2000); }
   } catch (e) {
     if (btn) { btn.textContent = '✗ Invalid file'; setTimeout(() => btn.textContent = '↑ Import Settings', 2000); }

@@ -18,10 +18,6 @@
       <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="4" seed="6" result="n"/>
       <feDisplacementMap in="SourceGraphic" in2="n" scale="4.5" xChannelSelector="R" yChannelSelector="G"/>
     </filter>
-    <filter id="drone" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.025 0.055" numOctaves="5" seed="9" result="n"/>
-      <feDisplacementMap in="SourceGraphic" in2="n" scale="9" xChannelSelector="R" yChannelSelector="G"/>
-    </filter>
   </defs>
 </svg>
 
@@ -253,7 +249,7 @@
           <input type="text" class="cust-input" id="custDomainInput" placeholder="e.g. example.com" aria-describedby="custDomainError">
           <button class="cust-add-btn" id="custAddDomain">Add</button>
         </div>
-        <p class="cust-input-error" id="custDomainError" role="alert" hidden></p>
+        <p class="fp-inline-error" id="custDomainError" role="alert" hidden></p>
         <div class="cust-domain-list" id="custDomainList"></div>
       </div>
 
@@ -276,9 +272,10 @@
         <p class="cust-section-desc">Block cookies whose names match a pattern. Use <code>*</code> as a wildcard — e.g. <code>_ga*</code> blocks <code>_ga</code>, <code>_ga_abc</code>, and any other name starting with <code>_ga</code>.</p>
         <div class="cust-presets" id="custPresets"></div>
         <div class="cust-input-row" style="margin-top:10px">
-          <input type="text" class="cust-input" id="custPatternInput" placeholder="Custom pattern, e.g. my_cookie*">
+          <input type="text" class="cust-input" id="custPatternInput" placeholder="Custom pattern, e.g. my_cookie*" aria-describedby="custPatternError">
           <button class="cust-add-btn" id="custAddPattern">Add</button>
         </div>
+        <p class="fp-inline-error" id="custPatternError" role="alert" hidden></p>
         <div class="cust-custom-patterns" id="custCustomPatterns"></div>
       </div>
 
@@ -304,6 +301,7 @@
 
       <!-- The popup's three rows, which act on all sites (fullpage.js builds them). -->
       <div class="fp-settings-grid" id="fpRows"></div>
+      <p class="fp-inline-error" id="fpRowsError" role="alert" hidden></p>
 
       <div class="fp-io-row">
         <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>

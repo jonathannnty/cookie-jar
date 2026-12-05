@@ -734,7 +734,7 @@ body {
 }
 .cust-add-btn:hover { background: #4e3f30; }
 
-.cust-input-error { margin-top: 6px; font-size: clamp(10px, 0.9vw, 12px); font-weight: 500; color: #943030; }
+.fp-inline-error { margin-top: 6px; font-size: clamp(10px, 0.9vw, 12px); font-weight: 500; color: #943030; }
 
 .cust-domain-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 

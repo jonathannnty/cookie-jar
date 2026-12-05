@@ -128,7 +128,7 @@ document.getElementById('btnSave').addEventListener('click', async () => {
 
 // ── Reset ──────────────────────────────────────────────
 document.getElementById('btnReset').addEventListener('click', async () => {
-  if (!confirm('Reset all preferences to defaults?')) return;
+  if (!confirm('Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.')) return;
   currentPrefs = CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS);
   await chrome.storage.sync.set({ preferences: currentPrefs });
   load();
@@ -168,16 +168,18 @@ document.getElementById('btnExport')?.addEventListener('click', async () => {
 
 // ── Import ─────────────────────────────────────────────
 // A settings file's contents, through the normalisers typed input goes through:
-// preferences merged, per-site rules keyed by site, and the paused sites of either
-// format (the worker checks each). Throws on a file that is not JSON or whose parts
-// are not the shapes Cookie Jar writes, before anything is written. (The full page
-// reads files the same way.)
+// preferences merged; per-site rules keyed by site, with only the patterns a person
+// could add and an age rule only as a whole number of days from 1 (the age input's
+// minimum); and the paused sites of either format (the worker checks each). Throws on
+// a file that is not JSON, has no settings part, or whose parts are not the shapes
+// Cookie Jar writes, before anything is written. (The full page reads files the same way.)
 function readSettingsFile(text) {
   const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
   const absent = (value) => value === undefined || value === null;
   const file = JSON.parse(text);
   if (!isObject(file)) throw new Error('not a settings file');
   const { preferences, customRules, pausedSites, pausedDomains } = file;
+  if ([preferences, customRules, pausedSites, pausedDomains].every(absent)) throw new Error('no settings in the file');
   if (!absent(preferences) && !(isObject(preferences) &&
       ['categories', 'simple', 'autoConsent'].every((key) => absent(preferences[key]) || isObject(preferences[key])))) {
     throw new Error('malformed preferences');
@@ -186,9 +188,14 @@ function readSettingsFile(text) {
     throw new Error('malformed per-site rules');
   }
   if (![pausedSites, pausedDomains].every((list) => absent(list) || Array.isArray(list))) throw new Error('malformed pauses');
+  const kept = (rules) => ({
+    ...rules,
+    maxAgeDays: Number.isInteger(rules.maxAgeDays) && rules.maxAgeDays >= 1 ? rules.maxAgeDays : null,
+    blockedPatterns: rules.blockedPatterns.filter((pattern) => CookieJarRules.isAcceptablePattern(pattern)),
+  });
   return {
     preferences: absent(preferences) ? null : CookiePrefs.mergePrefs(preferences),
-    customRules: absent(customRules) ? null : CookieJarRules.migrateCustomRules(customRules).rules,
+    customRules: absent(customRules) ? null : kept(CookieJarRules.migrateCustomRules(customRules).rules),
     sites: [pausedSites, pausedDomains].filter(Array.isArray).flat(),
   };
 }

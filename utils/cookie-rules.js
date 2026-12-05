@@ -26,6 +26,13 @@ const CookieJarRules = (() => {
     return new RegExp('^' + escaped + '$', 'i');
   }
 
+  // A pattern a person may add, typed or imported: a string with at least 3 literal
+  // characters (the wildcards * and ? do not count), so *, .* and ab are not (spec 5.5,
+  // patterns that match everything). Stored patterns are not checked again.
+  function isAcceptablePattern(pattern) {
+    return typeof pattern === 'string' && pattern.replace(/[*?]/g, '').length >= 3;
+  }
+
   // customRules.blockedPatterns as RegExps, skipping entries that are not strings. A
   // batch of cookies compiles them once and passes them in as ctx.compiledPatterns.
   function compilePatterns(customRules) {
@@ -78,5 +85,5 @@ const CookieJarRules = (() => {
     return { rules: { ...rules, domains }, changed: JSON.stringify(domains) !== JSON.stringify(rules.domains) };
   }
 
-  return { FLOOR, TRACKERS, isKept, patternToRegex, compilePatterns, shouldDelete, migrateCustomRules };
+  return { FLOOR, TRACKERS, isKept, patternToRegex, isAcceptablePattern, compilePatterns, shouldDelete, migrateCustomRules };
 })();

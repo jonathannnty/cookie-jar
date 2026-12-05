@@ -63,6 +63,18 @@ const answerImportsAsUsual = () => ctx.sw.evaluate(() => {
   delete self.__realHandle;
 });
 
+// From now on the page's chrome.storage.sync answers a read ms later, as a busy sync
+// area might; the read itself sees what is stored when it is made.
+const slowReads = (page, ms) => page.evaluate((delay) => {
+  const area = chrome.storage.sync;
+  const get = area.get.bind(area);
+  area.get = (...args) => get(...args).then((items) => new Promise((resolve) => setTimeout(() => resolve(items), delay)));
+}, ms);
+// From now on the page's chrome.storage.sync writes fail, as a write over the quota does.
+const failWrites = (page) => page.evaluate(() => {
+  chrome.storage.sync.set = () => Promise.reject(new Error('test: QUOTA_BYTES_PER_ITEM quota exceeded'));
+});
+
 // Every tab's id and URL, and the one tab with this id ({id, url, active}), or null once it is gone.
 const allTabs = () => ctx.sw.evaluate(async () => (await chrome.tabs.query({})).map(({ id, url }) => ({ id, url })).sort((a, b) => a.id - b.id));
 const tabOf = (id) => ctx.sw.evaluate(
@@ -161,6 +173,14 @@ test('fullpage-back: Back makes the tab the full page came from active and close
   const url = server.url('cwarn.test', '/plain.html');
   await origin.goto(url);
   const from = await tabIdOf(ctx.sw, origin);
+  // Any navigation or reload of the tab it came from, from now on: its request, or its commit.
+  const originNavigations = [];
+  origin.on('request', (request) => {
+    if (request.isNavigationRequest() && request.frame() === origin.mainFrame()) originNavigations.push(`request ${request.url()}`);
+  });
+  origin.on('framenavigated', (frame) => {
+    if (frame === origin.mainFrame()) originNavigations.push(`commit ${frame.url()}`);
+  });
   // Another tab was used since: Back goes to the tab by its id, not to the last one used.
   const other = await ctx.context.newPage();
   t.after(() => other.close());
@@ -171,12 +191,19 @@ test('fullpage-back: Back makes the tab the full page came from active and close
   const tabsBefore = (await allTabs()).filter((tab) => tab.id !== fullPageId);
 
   const navigations = await clickBack(fullPage);
+  // A navigation Back had started would show by now.
+  await sleep(500);
   assert.equal(await tabOf(fullPageId), null, 'the full page closed');
   const originTab = await tabOf(from);
   assert.equal(originTab.active, true, 'the tab it came from is active');
   assert.equal(originTab.url, url, "that tab's URL is unchanged");
+  assert.deepEqual(originNavigations, [], 'the tab it came from did not navigate or reload');
   assert.deepEqual(navigations, [], 'the full page did not navigate');
   assert.deepEqual(await allTabs(), tabsBefore, 'no other tab opened, closed or navigated');
+  // Nothing of the tab reached the disk (H8).
+  const local = await ctx.sw.evaluate(() => chrome.storage.local.get(null));
+  assert.equal('_originTabUrl' in local, false, 'no _originTabUrl');
+  assert.equal(JSON.stringify(local).includes(url), false, "no stored value holds the tab's URL");
 });
 
 test('fullpage-back: with the tab it came from gone, Back only closes the full page', { timeout: 60000 }, async (t) => {
@@ -233,6 +260,49 @@ test('fullpage-settings: in Simple mode, turning Keep site preferences off write
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked === false);
 });
 
+test('fullpage-settings: two quick row changes are both stored', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.click('#btnSettings');
+  await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked && document.getElementById('fp-tog-trackers').checked);
+  // Each read takes a while, so the second change comes before the first is stored.
+  await slowReads(page, 500);
+  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-banners)').click();
+  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click();
+  await until('both changes are stored', async () => {
+    const { autoConsent, simple } = await readSync('preferences');
+    return autoConsent.enabled === false && simple.optional === true;
+  }, 6000);
+});
+
+test('fullpage-settings: a row change that cannot be stored says so, and the switch shows what is stored', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.click('#btnSettings');
+  await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
+  await failWrites(page);
+  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click();
+  const message = page.locator('#fpRowsError');
+  await message.waitFor();
+  assert.equal(await message.textContent(), 'The change was not saved. Try again.');
+  await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked === true);
+  assert.equal((await readSync('preferences')).simple.functional, true, 'nothing stored');
+});
+
+test('fullpage-settings: opening the settings shows the rows as stored, changed since the page loaded', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked);
+  // Auto-reject is turned off elsewhere (the popup) while the page is open.
+  const defaults = await defaultPrefs();
+  await writeSync({ preferences: { ...defaults, autoConsent: { ...defaults.autoConsent, enabled: false } } });
+  await page.click('#btnSettings');
+  await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked === false);
+});
+
 test('fullpage-rules: co.uk shows "Enter a site like example.com" and saves nothing; a typed URL is saved as its site', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
@@ -281,6 +351,26 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
   await page.locator('.cust-pattern-chip-remove').click();
   await until('the pattern is gone', async () => (await readSync('customRules')).blockedPatterns.length === 0);
   assert.equal(await page.locator('.cust-pattern-chip').count(), 0);
+});
+
+test('fullpage-rules: a pattern that would match everything shows "Enter a pattern with at least 3 letters or digits, like _ga" and saves nothing', { timeout: 60000 }, async (t) => {
+  await removeSync('customRules');
+  t.after(() => removeSync('customRules'));
+  const page = await openRules(t);
+  const message = page.locator('#custPatternError');
+  for (const typed of ['*', '.*', 'ab']) {
+    await page.fill('#custPatternInput', typed);
+    await page.click('#custAddPattern');
+    await message.waitFor();
+    assert.equal(await message.textContent(), 'Enter a pattern with at least 3 letters or digits, like _ga', typed);
+    assert.equal(await readSync('customRules'), undefined, `${typed}: nothing saved`);
+    assert.equal(await page.locator('.cust-pattern-chip').count(), 0, `${typed}: no pattern shows`);
+  }
+  await page.fill('#custPatternInput', 'my_cookie*');
+  await page.press('#custPatternInput', 'Enter');
+  await until('the pattern is saved', async () => (await readSync('customRules'))?.blockedPatterns?.length === 1);
+  assert.deepEqual((await readSync('customRules')).blockedPatterns, ['my_cookie*']);
+  assert.equal(await message.isVisible(), false, 'the message is gone');
 });
 
 test('fullpage-stats: a logged category shows as text in the chart\'s tooltip', { timeout: 60000 }, async (t) => {
@@ -366,6 +456,19 @@ for (const which of ['options', 'fullpage']) {
     }
   });
 
+  test(`${which}-import: patterns that would match everything or are not text are dropped, and the age rule is kept only as a whole number of days`, { timeout: 60000 }, async (t) => {
+    t.after(() => removeSync('customRules'));
+    const page = await openExtensionPage(t, IMPORTS[which].path);
+    for (const maxAgeDays of ['30', -5, undefined]) {
+      const customRules = { domains: [], blockedPatterns: ['*', '.*', 'ab', 42, '_ga', '__utm*'] };
+      if (maxAgeDays !== undefined) customRules.maxAgeDays = maxAgeDays;
+      const texts = await importOn(page, which, { version: 1, customRules });
+      assert.ok(texts.includes(IMPORTS[which].ok), `success shows: ${JSON.stringify(texts)}`);
+      assert.deepEqual(await readSync('customRules'), { domains: [], maxAgeDays: null, blockedPatterns: ['_ga', '__utm*'] },
+        `maxAgeDays ${JSON.stringify(maxAgeDays)}`);
+    }
+  });
+
   test(`${which}-import: a refused or unanswered IMPORT_PAUSES shows the import failed, never success, and writes nothing`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([answerImportsAsUsual(), resetPrefs(), removeSync('customRules'), resume(['refused.example'])]));
     await resetPrefs();
@@ -394,6 +497,9 @@ for (const which of ['options', 'fullpage']) {
     const MALFORMED = [
       '{not json',
       '[]',
+      // No settings part at all: the wrong .json file.
+      '{}',
+      { name: 'some-app', version: '1.0.0' },
       { preferences: { mode: 'advanced' }, customRules: 'junk' },
       { preferences: { mode: 'advanced', simple: 'abc' } },
       { preferences: { mode: 'advanced' }, customRules: { domains: 'example.com', maxAgeDays: null, blockedPatterns: [] } },
@@ -407,6 +513,25 @@ for (const which of ['options', 'fullpage']) {
     }
   });
 }
+
+test('fullpage-import: an open Customize view shows the imported rules, and × removes the rule it is on', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [{ domain: 'old.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openRules(t);
+  assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['old.example']);
+  // The settings open over Customize, and the import replaces the rules under it.
+  await page.click('#btnSettings');
+  const texts = await importOn(page, 'fullpage', {
+    version: 1,
+    customRules: { domains: [{ domain: 'a.example', overrides: {} }, { domain: 'b.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] },
+  });
+  assert.ok(texts.includes(IMPORTS.fullpage.ok), `success shows: ${JSON.stringify(texts)}`);
+  assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['a.example', 'b.example']);
+  await page.click('#btnSettingsClose');
+  await page.locator('.cust-domain-item', { hasText: 'b.example' }).locator('.cust-remove-btn').click();
+  await until('a rule is removed', async () => (await readSync('customRules')).domains.length === 1);
+  assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'a.example', overrides: {} }]);
+});
 
 test('options-advanced: Necessary, Session and Authentication show "Always kept"; Third-party and Unknown are gone', { timeout: 60000 }, async (t) => {
   const page = await openExtensionPage(t, 'options/options.html');
@@ -452,4 +577,33 @@ test('options-simple: the Simple card and rows say what they do', { timeout: 600
     necessaryTags: ['Always kept'],
     optionalDesc: 'Analytics, tracking and advertising.',
   });
+});
+
+test('options-simple: the Site preferences switch is named by its row', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'options/options.html');
+  const named = page.getByRole('checkbox', { name: 'Site preferences', exact: true });
+  assert.equal(await named.count(), 1, 'one switch named "Site preferences"');
+  assert.equal(await named.getAttribute('id'), 'simpleFunctional');
+});
+
+test('options-reset: Reset says what it keeps, and keeps it', { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['kept.example'])]));
+  const defaults = await defaultPrefs();
+  const customRules = { domains: [{ domain: 'kept.example', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['_ga*'] };
+  await writeSync({ preferences: { ...defaults, mode: 'advanced', simple: { ...defaults.simple, functional: false } }, customRules });
+  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['kept.example'], mode: 'merge' }, {}));
+  const page = await openExtensionPage(t, 'options/options.html');
+  await page.locator('#modeAdvancedCard.selected').waitFor();
+  const asked = new Promise((resolve) => {
+    page.once('dialog', async (dialog) => {
+      resolve(dialog.message());
+      await dialog.accept();
+    });
+  });
+  await page.click('#btnReset');
+  assert.equal(await asked, 'Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.');
+  await until('the preferences are reset', async () => (await readSync('preferences')).mode === 'simple');
+  assert.deepEqual(await readSync('preferences'), await ctx.sw.evaluate(() => CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS)));
+  assert.deepEqual(await readSync('customRules'), customRules, 'the rules, patterns and age rule are kept');
+  assert.ok((await pausedSites()).includes('kept.example'), 'the pause is kept');
 });

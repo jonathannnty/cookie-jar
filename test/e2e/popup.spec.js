@@ -68,6 +68,18 @@ const failNothing = () => ctx.sw.evaluate(() => {
 // The toast's text, once it reads text.
 const waitForToast = (popup, text) => popup.waitForFunction((expected) => document.getElementById('toast').textContent === expected, text);
 
+// From now on the page's chrome.storage.sync answers a read ms later, as a busy sync
+// area might; the read itself sees what is stored when it is made.
+const slowReads = (page, ms) => page.evaluate((delay) => {
+  const area = chrome.storage.sync;
+  const get = area.get.bind(area);
+  area.get = (...args) => get(...args).then((items) => new Promise((resolve) => setTimeout(() => resolve(items), delay)));
+}, ms);
+// From now on the page's chrome.storage.sync writes fail, as a write over the quota does.
+const failWrites = (page) => page.evaluate(() => {
+  chrome.storage.sync.set = () => Promise.reject(new Error('test: QUOTA_BYTES_PER_ITEM quota exceeded'));
+});
+
 const hasEngineStyle = (page) => page.evaluate(() => Boolean(document.querySelector('style#autoconsent-css-rules')));
 const cookieNames = (page) => page.evaluate(() => document.cookie.split('; ').filter(Boolean).map((c) => c.split('=')[0]).sort());
 
@@ -305,6 +317,35 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   await toggle('functional').click();
   await until('simple.functional is on', async () => (await prefs()).simple.functional === true);
   assert.deepEqual(await checked(), [true, true, true]);
+});
+
+test('popup-rows: two quick row changes are both stored', { timeout: 90000 }, async (t) => {
+  t.after(() => setPrefs({ autoConsent: { enabled: true }, simple: SIMPLE_DEFAULTS }));
+  await setPrefs({ autoConsent: { enabled: true }, simple: SIMPLE_DEFAULTS });
+  const { page } = await openPage(t, 'quick.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  // Each read takes a while, so the second change comes before the first is stored.
+  await slowReads(popup, 500);
+  await popup.locator('#rows .cookie-toggle:has(#tog-banners)').click();
+  await popup.locator('#rows .cookie-toggle:has(#tog-functional)').click();
+  await until('both changes are stored', async () => {
+    const stored = await prefs();
+    return stored.autoConsent.enabled === false && stored.simple.functional === false;
+  }, 6000);
+});
+
+test('popup-rows: a row change that cannot be stored says so, and the switch shows what is stored', { timeout: 90000 }, async (t) => {
+  t.after(() => setPrefs({ simple: SIMPLE_DEFAULTS }));
+  await setPrefs({ simple: SIMPLE_DEFAULTS });
+  const { page } = await openPage(t, 'nosave.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await failWrites(popup);
+  await popup.locator('#rows .cookie-toggle:has(#tog-functional)').click();
+  await waitForToast(popup, 'The change was not saved. Try again.');
+  await popup.waitForFunction(() => document.getElementById('tog-functional').checked === true);
+  assert.equal((await prefs()).simple.functional, true, 'nothing stored');
 });
 
 test('popup-broken-flow: Something broken? pauses the site live, then offers Reload page and Done', { timeout: 90000 }, async (t) => {

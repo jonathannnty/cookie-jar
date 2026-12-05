@@ -92,6 +92,13 @@ test('blocked pattern uses glob semantics and deletes non-floor cookies', () => 
   assert.equal(R.patternToRegex('a(b)').test('a(b)'), true);
 });
 
+test('isAcceptablePattern: a pattern needs 3 literal characters, so none matches everything', () => {
+  for (const pattern of ['*', '.*', 'ab']) assert.equal(R.isAcceptablePattern(pattern), false, pattern);
+  for (const pattern of ['_ga', '__utm*']) assert.equal(R.isAcceptablePattern(pattern), true, pattern);
+  // `?` is a wildcard too, and anything that is not a string is no pattern.
+  for (const pattern of ['a?b*', '???', 42, null, undefined, ['_ga']]) assert.equal(R.isAcceptablePattern(pattern), false, String(pattern));
+});
+
 test('per-site chip decides before patterns and mode', () => {
   const rules = { domains: [{ domain: 'shop.com', overrides: { tracking: true } }], blockedPatterns: ['*'], maxAgeDays: 0 };
   assert.equal(del('_fbp', '.shop.com', simpleStrict, rules), false);

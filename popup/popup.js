@@ -25,6 +25,8 @@ let shownRows = ''; // what the status rows show now, so a render that changes n
 
 // What the popup says when the worker sends no answer (undefined) to a change.
 const NO_REPLY = 'Cookie Jar did not respond. Try again.';
+// What the popup says when a change could not be stored.
+const NOT_SAVED = 'The change was not saved. Try again.';
 
 // ── Helpers ────────────────────────────────────────────
 function bg(msg) {
@@ -61,11 +63,19 @@ async function readPrefs() {
   }
 }
 
-// Reads the stored preferences again, merged, and writes change(prefs). A failed read
-// writes nothing.
-async function writePrefs(change) {
-  const { preferences } = await chrome.storage.sync.get('preferences');
-  await chrome.storage.sync.set({ preferences: change(CookiePrefs.mergePrefs(preferences)) });
+// Preference writes run one after another (one chain for the popup), so a quick second
+// change reads the first one's result, not the same snapshot.
+let prefsWrites = Promise.resolve();
+
+// After any earlier write, reads the stored preferences again, merged, and writes
+// change(prefs). Rejects when the read or the write fails; a failed read writes nothing.
+function writePrefs(change) {
+  const write = prefsWrites.then(async () => {
+    const { preferences } = await chrome.storage.sync.get('preferences');
+    await chrome.storage.sync.set({ preferences: change(CookiePrefs.mergePrefs(preferences)) });
+  });
+  prefsWrites = write.catch(() => {});
+  return write;
 }
 
 // ── Rows (all sites) ───────────────────────────────────
@@ -93,11 +103,13 @@ async function renderRows() {
 }
 
 // A row changed: its setting is written, and the open page's cookies are judged again
-// under a changed cookie row.
+// under a changed cookie row. A write that fails says so; the rows then show what is
+// stored.
 async function changeRow(id, checked) {
   try {
-    await writePrefs((prefs) => CookieJarRows.withChange(id, checked, prefs));
-    if (id !== 'banners' && status && status.url) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
+    const saved = await writePrefs((prefs) => CookieJarRows.withChange(id, checked, prefs)).then(() => true, () => false);
+    if (!saved) toast(NOT_SAVED);
+    else if (id !== 'banners' && status && status.url) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
   } finally {
     await render();
   }
