@@ -44,7 +44,8 @@ const CJEngine = (() => {
   // the tab record, which may still show the page before (onCommitted can arrive
   // after this message): a top frame is its own top page, and a sub-frame's is the
   // tab's URL as Chrome sent it with the message. A top frame's documentId tells the
-  // policy whether the record's flags are about its page.
+  // policy whether the record's flags are about its page, and that this instance's
+  // scripts run there (CJPolicy's vouches), unless its page is prerendering.
   async function policyFor(sender) {
     const url = urlOf(sender);
     const top = await CJTabs.isTopFrame(sender);
@@ -52,6 +53,7 @@ const CJEngine = (() => {
       topUrl: top ? url : sender.tab.url,
       incognito: sender.tab.incognito,
       topDocumentId: top ? sender.documentId : undefined,
+      prerender: sender.documentLifecycle === 'prerender',
     };
     return { url, top, decision: await CJPolicy.forFrame(sender.tab.id, url, hint) };
   }

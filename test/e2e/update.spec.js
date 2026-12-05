@@ -41,10 +41,14 @@ async function developerMode(context) {
   }
 }
 
-// Reloads the extension and resolves with its new worker.
+// Reloads the extension and resolves with its new worker. The extension's own pages (the
+// first-run tab) close first, and the worker calls chrome.runtime.reload() once this
+// evaluate has returned: else Chromium can start the new worker in the old one's renderer
+// process, and then refuses every extension API call from it ("No SW").
 async function reloadExtension(context, sw) {
+  for (const page of context.pages()) if (page.url().startsWith('chrome-extension://')) await page.close();
   const next = context.waitForEvent('serviceworker', { timeout: 20000 });
-  await sw.evaluate(() => chrome.runtime.reload()).catch(() => {}); // the old worker goes with it
+  await sw.evaluate(() => { setTimeout(() => chrome.runtime.reload(), 100); });
   return next;
 }
 

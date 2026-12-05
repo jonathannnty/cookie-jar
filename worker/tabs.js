@@ -51,6 +51,12 @@ const CJTabs = (() => {
   // change nothing, so they cannot take the record back to that page.
   const isOldTop = (tab, documentId) => documentId !== tab.topDocumentId && tab.seenTopDocs.includes(documentId);
 
+  // Whether a main-frame document is the tab's top document, or takes the top over as
+  // recordInit does: not while its page is prerendering, and not one of the tab's
+  // earlier top documents.
+  const isOrTakesTop = (tab, documentId, prerender) => documentId === tab.topDocumentId
+    || (!prerender && !(tab.seenTopDocs || []).includes(documentId));
+
   // The document at url becomes the tab's top page: what the record knew about the
   // page before it (its frame sites and flags) goes.
   function takeTop(tab, documentId, url) {
@@ -70,6 +76,22 @@ const CJTabs = (() => {
     takeTop(tab, documentId, url);
     tab.docs = Object.fromEntries(Object.entries(tab.docs).filter(([id]) => keep.has(id)));
     tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== documentId), documentId].slice(-SEEN_TOP_DOCS);
+  }
+
+  // Flags the tab's page when the worker starts or the extension updates (unknown;
+  // needsReload and the mark), in one writer task. They are about the document in the
+  // tab's main frame then, page: {documentId, url, incognito}, or null when it could
+  // not be read. A record that knows no top document takes that one as shown (its own
+  // late commit then changes nothing), so the flags hold no later document
+  // (CJPolicy's flagsApply). Resolves to the record, or null for a closed tab.
+  function flagPage(tabId, page, flags) {
+    return updateTab(tabId, (tab) => {
+      if (page && !tab.topDocumentId) {
+        Object.assign(tab, { topDocumentId: page.documentId, topUrl: page.url, topSite: siteOf(page.url), incognito: page.incognito });
+        tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== page.documentId), page.documentId].slice(-SEEN_TOP_DOCS);
+      }
+      return Object.assign(tab, flags);
+    });
   }
 
   // Moves the doc's engine state through CookieJarEngineState.next. `at` changes
@@ -121,18 +143,29 @@ const CJTabs = (() => {
   // The engine's init in a document: 'detecting' when enabled, 'disabled' when not.
   // A top-frame init from a new document makes it the tab's top document, unless its
   // page is prerendering (the page joins the record when it is shown: onActivated).
-  // An init from one of the tab's earlier top documents changes nothing.
-  // Recording never throws: failures are logged and resolve to null.
+  // The vendored engine is never re-injected, so a top-frame init comes from a document
+  // loaded under this instance of the extension, where content.js runs too: from the
+  // tab's top document, or one that takes the top over, the tab is no longer unknown
+  // (needsReload stays). A sub-frame's init proves nothing about its page. An init from
+  // one of the tab's earlier top documents changes nothing. When the mark goes, the
+  // badge follows. Recording never throws: failures are logged and resolve to null.
   async function recordInit(sender, { enabled, top, url }) {
+    let markChanged = false;
+    let record;
     try {
-      return await updateTab(sender.tab.id, (tab) => {
+      record = await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
         const doc = engineDocFor(tab, sender, url, top);
         doc.top = top;
         applyState(doc, enabled ? 'detecting' : 'disabled');
-        if (top && sender.documentLifecycle !== 'prerender' && tab.topDocumentId !== sender.documentId) {
-          takeTop(tab, sender.documentId, url);
-          tab.incognito = Boolean(sender.tab.incognito);
+        if (top && isOrTakesTop(tab, sender.documentId, sender.documentLifecycle === 'prerender')) {
+          const mark = tab.mark;
+          if (tab.topDocumentId !== sender.documentId) {
+            takeTop(tab, sender.documentId, url);
+            tab.incognito = Boolean(sender.tab.incognito);
+          }
+          tab.unknown = false;
+          markChanged = tab.mark !== mark;
         }
         return tab;
       });
@@ -140,6 +173,8 @@ const CJTabs = (() => {
       console.warn('Cookie Jar: could not record an engine init', e);
       return null;
     }
+    if (markChanged) await refreshBadge(sender.tab.id);
+    return record;
   }
 
   // content.js's CONTENT_READY: content.js runs in the sender's document, and found
@@ -412,7 +447,8 @@ const CJTabs = (() => {
   const blockedCount = (tabId) => blocked.get(tabId) || 0;
 
   return {
-    getTab, updateTab, isTopFrame, recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
+    getTab, updateTab, isTopFrame, isOrTakesTop, flagPage,
+    recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
     refreshBadge, addBlocked, clearBlocked, blockedCount,
   };

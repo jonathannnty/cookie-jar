@@ -4,11 +4,17 @@
 // The worker's start, and what an update or reload of the extension leaves in open
 // tabs. chrome.storage.session is lost on any reload of the extension, and Chrome does
 // not inject content scripts into tabs that were open before it: a start that finds no
-// session `meta` injects content.js into every open web tab, which stands down
-// (unknown) until its content.js reports (CONTENT_READY). Where 1.1.2's hiding remains,
-// only a reload clears it: the tab stands down (needsReload), and its badge shows '!'.
-// Cookie Jar takes out its own leftover style elements, never the site's styles.
+// session `meta` injects content.js into every open web tab whose page does not run
+// this instance's content.js already, which stands down (unknown) until its content.js
+// reports (CONTENT_READY). Where 1.1.2's hiding remains, only a reload clears it: the
+// tab stands down (needsReload), and its badge shows '!'. These flags are about the
+// page the tab shows when they are set, never a later one. Cookie Jar takes out its
+// own leftover style elements, never the site's styles.
 const CJLifecycle = (() => {
+  // How long a page has to answer the probe (runsContent); a busy page then counts as
+  // one that did not answer.
+  const PROBE_TIMEOUT_MS = 500;
+
   // A page Cookie Jar runs in: http(s), and not a sign-in provider's.
   const runsIn = (url) => /^https?:\/\//i.test(url || '') && !CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url));
 
@@ -34,16 +40,53 @@ const CJLifecycle = (() => {
     try { await chrome.scripting.executeScript({ target, func: removeLeftStyles }); } catch (_) { /* not scriptable */ }
   }
 
+  // The page in the tab's main frame (frame 0): {documentId, url, incognito}, or null
+  // when Chrome cannot say.
+  async function pageOf(tab) {
+    try {
+      const main = ((await chrome.webNavigation.getAllFrames({ tabId: tab.id })) || []).find((f) => f.frameId === 0);
+      return main && main.documentId ? { documentId: main.documentId, url: main.url, incognito: Boolean(tab.incognito) } : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // Whether the document runs this instance's content.js already: its flag is set in
+  // this extension's isolated world, the one executeScript uses by default, which a
+  // reloaded or updated extension gets fresh. False when the document cannot be asked
+  // or does not answer in time.
+  async function runsContent(tabId, documentId) {
+    let timer;
+    const late = new Promise((resolve) => { timer = setTimeout(() => resolve(false), PROBE_TIMEOUT_MS); });
+    const answer = (async () => {
+      const [frame] = await chrome.scripting.executeScript({
+        target: { tabId, documentIds: [documentId] },
+        injectImmediately: true,
+        func: () => globalThis.__cookieJarContentV2 === true,
+      });
+      return Boolean(frame && frame.result === true);
+    })().catch(() => false);
+    try {
+      return await Promise.race([answer, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // A tab whose page Cookie Jar runs in is unknown until its content.js reports, then
-  // gets content.js and the cleanup. Resolves once the tab is marked: the injection
-  // goes on behind it, so a page that is busy or frozen holds nothing up. Errors are
-  // swallowed; a tab that cannot be scripted stays unknown, and stands down, until its
-  // next page.
+  // gets content.js and the cleanup: unless its page runs this instance's content.js
+  // already (it was loaded after this instance started), which is left as it is. The
+  // flag is about the page the tab shows now (CJTabs.flagPage). Resolves once the tab
+  // is marked: the injection goes on behind it, so a page that is busy or frozen holds
+  // up nothing but the probe. Errors are swallowed; a tab that cannot be scripted stays
+  // unknown, and stands down, until its next page.
   async function reinjectTab(tabId) {
     try {
       const tab = await chrome.tabs.get(tabId);
       if (!runsIn(tab.url)) return;
-      if (!await CJTabs.updateTab(tabId, (record) => Object.assign(record, { unknown: true }))) return; // closed
+      const page = await pageOf(tab);
+      if (page && await runsContent(tabId, page.documentId)) return;
+      if (!await CJTabs.flagPage(tabId, page, { unknown: true })) return; // closed
     } catch (_) {
       return;
     }
@@ -89,7 +132,8 @@ const CJLifecycle = (() => {
   // 1.1.2 added a stylesheet of its own (insertCSS, origin USER) to the open web pages
   // where its auto-reject was off: everywhere with auto-reject off, else on the
   // hostnames in its pausedDomains. The sheet outlives the update and leaves no element
-  // content.js could find, so those tabs need a reload.
+  // content.js could find, so those tabs need a reload: the flag is about the page each
+  // tab shows now (CJTabs.flagPage).
   async function markLegacySheets(prefs) {
     const paused = await CJPolicy.getPausedDomains();
     const hostname = (url) => { try { return new URL(url).hostname; } catch (_) { return null; } };
@@ -97,16 +141,16 @@ const CJLifecycle = (() => {
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* none to read */ }
     const marked = tabs.filter((tab) => runsIn(tab.url) && (prefs.autoConsent.enabled === false || paused.has(hostname(tab.url))));
     await Promise.all(marked.map(async (tab) => {
-      const record = await CJTabs.updateTab(tab.id, (r) => Object.assign(r, { needsReload: true, mark: '!' }));
+      const record = await CJTabs.flagPage(tab.id, await pageOf(tab), { needsReload: true, mark: '!' });
       if (record) await CJTabs.refreshBadge(tab.id);
     }));
   }
 
   // runtime.onInstalled. An update with auto-reject off queues the popup's notice that
-  // banners now stay visible (once: a notice already there is kept), and the tabs that
-  // hold 1.1.2's stylesheet need a reload. An install keeps today's first run (Task 18
-  // replaces it).
-  async function onInstalled({ reason } = {}) {
+  // banners now stay visible (once: a notice already there is kept). After an update
+  // from 1.x, the tabs that hold 1.1.2's stylesheet need a reload; versions after it
+  // add none. An install keeps today's first run (Task 18 replaces it).
+  async function onInstalled({ reason, previousVersion } = {}) {
     if (reason === 'install') {
       await CJState.writer.run(() => chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS }));
       chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html') });
@@ -118,7 +162,7 @@ const CJLifecycle = (() => {
       await CJState.update('local', 'notices', (notices) => (
         notices && notices.bannersVisible ? notices : { ...notices, bannersVisible: 'pending' }));
     }
-    await markLegacySheets(prefs);
+    if (String(previousVersion || '').startsWith('1.')) await markLegacySheets(prefs);
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is

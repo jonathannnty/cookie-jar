@@ -403,7 +403,8 @@ test('a top-frame init from a page whose commit is not in yet ignores the last p
   const DOC_B = sender(0, 'DOC-B', PAGE_B, { tab: { ...TAB, url: PAGE_B } });
   const h = setup({ frames: [frameOf(DOC_A, -1)] });
   await h.commit('DOC-A', PAGE_A);
-  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { unknown: true }));
+  // needsReload: `unknown` never holds back an engine in its own page's top frame (ruling R17).
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { needsReload: true }));
   const [held] = await h.message({ type: 'init', url: PAGE_A }, DOC_A);
   assert.equal(held.msg.config.enabled, false, 'the flag holds back its own page');
 

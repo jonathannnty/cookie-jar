@@ -68,6 +68,15 @@ const CJPolicy = (() => {
       || (record.seenTopDocs || []).includes(hint.topDocumentId);
   }
 
+  // Whether the hint's sender shows that this instance of the extension runs in the page
+  // the flags are about. The vendored engine is never re-injected, so an engine message
+  // from a main frame (hint.topDocumentId) comes from a document loaded under this
+  // instance, where content.js runs too: `unknown`, set when the worker started, does
+  // not hold it, when it is the record's top document or takes the top over as
+  // recordInit does. needsReload still does.
+  const vouches = (record, hint) => Boolean(hint.topDocumentId)
+    && CJTabs.isOrTakesTop(record, hint.topDocumentId, Boolean(hint.prerender));
+
   // The decide input for a frame at url, or for the top page when url is undefined.
   // A tab with no known top page counts the frame as its own top.
   async function inputFor(tabId, url, hint = {}) {
@@ -84,13 +93,16 @@ const CJPolicy = (() => {
       prefs,
       pausedSites: [...paused],
       autoPauses: {}, // Tasks 9 to 14 add the auto records
-      tab: record && flagsApply(record, hint) ? { unknown: Boolean(record.unknown), needsReload: Boolean(record.needsReload) } : null,
+      tab: record && flagsApply(record, hint)
+        ? { unknown: Boolean(record.unknown) && !vouches(record, hint), needsReload: Boolean(record.needsReload) }
+        : null,
       access: 'ok',
     };
   }
 
-  // hint, optional: {topUrl, incognito, topDocumentId} from an engine message's
-  // sender (CJEngine); topDocumentId only when the sender is a top frame.
+  // hint, optional: {topUrl, incognito, topDocumentId, prerender} from an engine
+  // message's sender (CJEngine); topDocumentId only when the sender is a top frame, and
+  // prerender when its page is prerendering.
   async function forFrame(tabId, url, hint) {
     return CookieJarPolicy.decide(await inputFor(tabId, url, hint));
   }

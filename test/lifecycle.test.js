@@ -29,11 +29,20 @@ const frameOf = (s, parentFrameId, documentLifecycle = 'active') => ({
 });
 const A_FRAMES = [frameOf(TOP, -1), frameOf(SUB, 0)];
 const READY = (legacyTraces) => ({ type: 'CONTENT_READY', legacyTraces });
+// The engine's init, as the vendored engine sends it from a document.
+const INIT = (url) => ({ type: 'init', url });
+// executeScript's answers: the probe (a func at one document) finds this instance's
+// content.js there, or not; the injections (all frames) answer nothing.
+const probeFinds = (present) => (injection) => (injection.target.documentIds
+  ? [{ frameId: 0, documentId: injection.target.documentIds[0], result: present }] : undefined);
 // webNavigation.onCommitted's details for a top-level document of tab 1.
 const commitOf = (documentId, url) => ({
   tabId: 1, frameId: 0, parentFrameId: -1, documentId, url, documentLifecycle: 'active',
   frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
 });
+// A page on a hostname paused in 1.1.2: tab 1's top document there.
+const PAUSED_URL = 'https://www.paused.test/page';
+const P_TOP = { ...sender(0, 'P-TOP', PAUSED_URL), tab: { ...TAB_A, url: PAUSED_URL } };
 const UPDATE = { reason: 'update', previousVersion: '1.1.2' };
 const AUTO_REJECT_OFF = { preferences: { autoConsent: { enabled: false } } };
 // The session of a worker that has run already (it was stopped while idle).
@@ -57,6 +66,8 @@ function setup({
     chrome._.addTab({ id: t.id, windowId: 1, active: false, incognito: Boolean(t.incognito), url: t.url });
     if (t.frames) chrome._.setFrames(t.id, t.frames);
   }
+  const sent = [];
+  chrome._.onTabMessage((tabId, msg, options) => { sent.push(plain({ tabId, msg, options })); });
   prepare(chrome);
   const bg = loadBackground({ chrome, clock });
   bg.get('CJState').now = clock.now;
@@ -65,6 +76,8 @@ function setup({
     chrome,
     CJTabs: bg.get('CJTabs'),
     CJPolicy: bg.get('CJPolicy'),
+    // The messages sent to tab documents so far with this type (the engine's replies).
+    sent: (type) => sent.filter((s) => s.msg.type === type),
     // The startup work every listener waits for, and what it set going.
     async start() {
       await bg.get('CJState').ready;
@@ -81,7 +94,7 @@ function setup({
       await flush();
     },
     record: async (tabId = 1) => plain(await bg.get('CJTabs').getTab(tabId)),
-    // executeScript's injections so far, as given (a func does not clone).
+    // executeScript's calls so far (the probe, then the injections), as given (a func does not clone).
     injections: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript').map((c) => c.args[0]),
     // The badge texts set for a tab so far, in order.
     badges: (tabId = 1) => chrome._.calls.filter((c) => c.api === 'action.setBadgeText' && c.args[0].tabId === tabId)
@@ -90,6 +103,11 @@ function setup({
 }
 
 const flagsOf = (record) => record && [record.unknown, record.needsReload, record.mark];
+// The policy's reasons for an engine message from tab 1's main frame, in the document
+// documentId at url: the hint is the one CJEngine builds for such a sender.
+const reasonsAt = async (h, url, documentId) => plain(await h.CJPolicy.forFrame(1, url, {
+  topUrl: url, incognito: false, topDocumentId: documentId, prerender: false,
+})).reasons.map((r) => r.reason);
 
 test('a worker start without session state marks open web tabs unknown and re-injects content.js', async () => {
   const h = setup({
@@ -102,11 +120,19 @@ test('a worker start without session state marks open web tabs unknown and re-in
     local: { _originTabUrl: 'https://b.test/' },
   });
   await h.start();
-  const injections = h.injections();
+  // First the probe (ruling R17): does this instance's content.js run in the main frame's
+  // document already? It asks in content.js's isolated world (the default); no answer here.
+  const [probe, ...injections] = h.injections();
+  assert.deepEqual([plain(probe.target), probe.world], [{ tabId: 1, documentIds: ['TOP'] }, undefined]);
+  const probeIn = (globals) => vm.runInNewContext(`(${probe.func})()`, globals);
+  assert.deepEqual([probeIn({}), probeIn({ __cookieJarContentV2: true })], [false, true]);
   assert.deepEqual(injections.map((i) => plain(i.target)), [{ tabId: 1, allFrames: true }, { tabId: 1, allFrames: true }]);
   assert.deepEqual(plain(injections[0].files), ['content.js'], 'content.js first');
   assert.equal(typeof injections[1].func, 'function', 'then the cleanup');
-  assert.deepEqual(flagsOf(await h.record(1)), [true, false, null]);
+  const record = await h.record(1);
+  assert.deepEqual(flagsOf(record), [true, false, null]);
+  assert.deepEqual([record.topDocumentId, record.topUrl, record.topSite, record.seenTopDocs], ['TOP', A_URL, 'a.test', ['TOP']],
+    "the flag is about the main frame's document then");
   assert.equal(await h.record(2), null, 'not a web page');
   assert.equal(await h.record(3), null, "a sign-in provider's page");
   assert.deepEqual(h.chrome._.storage.session.meta, { startedAt: h.clock.now(), incognitoReset: false });
@@ -126,7 +152,7 @@ test('a tab that cannot be scripted stays unknown, and nothing is logged', async
   const warn = t.mock.method(console, 'warn', () => {});
   const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(() => { throw new Error('Cannot access contents of the page.'); }) });
   await h.start();
-  assert.equal(h.injections().length, 2, 'both were tried');
+  assert.equal(h.injections().length, 3, 'the probe and both injections were tried');
   assert.deepEqual(flagsOf(await h.record()), [true, false, null]);
   assert.equal(warn.mock.callCount(), 0);
 });
@@ -155,8 +181,10 @@ test('CONTENT_READY from the top frame clears unknown; legacy traces set needsRe
 });
 
 test("traces a frame reports before its page's top frame does are kept", async () => {
-  const h = setup();
+  // The tab's frames cannot be read at the start: the record knows no top document.
+  const h = setup({ tabs: [{ id: 1, url: A_URL }] });
   await h.start();
+  assert.equal((await h.record()).topDocumentId, null);
   await h.message(READY(true), SUB);
   await h.message(READY(false), TOP);
   const record = await h.record();
@@ -263,7 +291,7 @@ test("CONTENT_READY from a prerendering page marks only its own doc; shown, the 
   await h.start();
   await h.message(READY(true), PRE);
   let record = await h.record();
-  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], [null, true, false, null], 'the shown page stays unknown');
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', true, false, null], 'the shown page stays unknown');
   assert.deepEqual([record.docs.PRE.prerender, record.docs.PRE.contentReady], [true, true]);
   assert.deepEqual(h.badges(), []);
 
@@ -289,8 +317,6 @@ test('CONTENT_READY from a closed tab leaves no record', async () => {
 // 1.1.2's stylesheet (insertCSS, origin USER) outlives an update; content.js cannot see it.
 
 test('an update marks the tabs that hold 1.1.2 stylesheet: a paused hostname', async () => {
-  const PAUSED_URL = 'https://www.paused.test/page';
-  const P_TOP = { ...sender(0, 'P-TOP', PAUSED_URL), tab: { ...TAB_A, url: PAUSED_URL } };
   const h = setup({
     tabs: [
       { id: 1, url: PAUSED_URL, frames: [frameOf(P_TOP, -1)] },
@@ -329,7 +355,7 @@ test('an update with auto-reject off marks every open web tab; an install marks 
 test("the cleanup takes out the engine's prehide style and 1.1.2's styles, as content.js finds them", async () => {
   const h = setup();
   await h.start();
-  const [, cleanup] = h.injections();
+  const cleanup = h.injections().at(-1);
 
   // One frame: content.js is injected, then the cleanup runs in the same isolated world.
   const styles = [
@@ -376,4 +402,121 @@ test('RELOAD_TAB reloads the tab and says whether it could', async () => {
   assert.deepEqual(await h.message({ type: 'RELOAD_TAB', tabId: 1 }), { ok: true });
   assert.deepEqual(h.chrome._.calls.filter((c) => c.api === 'tabs.reload').map((c) => c.args[0]), [1]);
   assert.deepEqual(await h.message({ type: 'RELOAD_TAB', tabId: 99 }), { ok: false });
+});
+
+// Worker-start flags never hold a page this extension instance's scripts already run
+// in (ruling R17), and only an update from 1.x marks tabs for 1.1.2's stylesheet (R18).
+
+test("an engine init queued behind the start comes from this instance's page: enabled, and the tab is known", async () => {
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(probeFinds(false)) });
+  // The page's engine started before the worker did: its init waits for the start,
+  // which marks the tab unknown (the probe did not find content.js there).
+  await h.message(INIT(A_URL), TOP);
+  await h.start();
+  assert.deepEqual(h.sent('initResp').map((s) => [s.options.documentId, s.msg.config.enabled]), [['TOP', true]]);
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', false, false, null]);
+  assert.equal(h.injections().length, 3, 'the tab was probed, then marked and re-injected');
+});
+
+test("a start leaves alone a page that already runs this instance's content.js", async () => {
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(probeFinds(true)) });
+  await h.start();
+  assert.deepEqual(h.injections().map((i) => plain(i.target)), [{ tabId: 1, documentIds: ['TOP'] }], 'the probe only: nothing injected');
+  assert.equal(await h.record(), null, 'not marked unknown');
+});
+
+test('an init from a page whose commit the worker missed is not held by the flag of the page before', async () => {
+  const NEXT_URL = 'https://a.test/next';
+  const NEXT = sender(0, 'NEXT', NEXT_URL, { tab: { ...TAB_A, url: NEXT_URL } });
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(probeFinds(false)) });
+  await h.start(); // unknown, about TOP
+  h.chrome._.setFrames(1, [frameOf(NEXT, -1)]); // the tab shows NEXT now; its commit never reached the worker
+  await h.message(INIT(NEXT_URL), NEXT);
+  assert.deepEqual(h.sent('initResp').map((s) => [s.options.documentId, s.msg.config.enabled]), [['NEXT', true]]);
+});
+
+test("the update's sheet marking is about the page shown then: a later page is not held by it", async () => {
+  const h = setup({
+    tabs: [{ id: 1, url: PAUSED_URL, frames: [frameOf(P_TOP, -1)] }],
+    sync: { pausedDomains: ['www.paused.test'] },
+    session: RUNNING, // no re-injection: only the update flags the tab
+  });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE);
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, record.seenTopDocs, ...flagsOf(record)], ['P-TOP', ['P-TOP'], false, true, '!']);
+  assert.equal((await reasonsAt(h, PAUSED_URL, 'P-TOP'))[0], 'needs-reload', 'the page shown at the update');
+  assert.equal((await reasonsAt(h, PAUSED_URL, 'NEXT')).includes('needs-reload'), false, 'a later page, whose commit the worker missed');
+});
+
+test("the page's own init clears unknown, and its needsReload still holds", async () => {
+  const h = setup({
+    tabs: [{ id: 1, url: PAUSED_URL, frames: [frameOf(P_TOP, -1)] }],
+    sync: { pausedDomains: ['www.paused.test'] },
+    prepare: (chrome) => chrome._.onExecuteScript(probeFinds(false)),
+  });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE); // unknown and needsReload, both about P-TOP
+  const reasons = await reasonsAt(h, PAUSED_URL, 'P-TOP');
+  assert.deepEqual([reasons[0], reasons.includes('tab-unknown')], ['needs-reload', false], "this instance's engine runs in P-TOP");
+  await h.message(INIT(PAUSED_URL), P_TOP);
+  assert.deepEqual(flagsOf(await h.record()), [false, true, '!']);
+  assert.deepEqual(h.badges(), ['!']);
+});
+
+test("a sub-frame's init proves nothing about its page: the tab stays unknown", async () => {
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(probeFinds(false)) });
+  await h.start();
+  await h.message(INIT(SUB.url), SUB);
+  assert.equal((await h.record()).unknown, true);
+  // The policy as the engine asks it for a sub-frame: no top document in the hint.
+  const decision = plain(await h.CJPolicy.forFrame(1, SUB.url, { topUrl: A_URL, incognito: false, prerender: false }));
+  assert.deepEqual(decision.reasons.map((r) => r.reason), ['tab-unknown']);
+});
+
+test("a prerendering page's init does not vouch for the tab's page", async () => {
+  const PRE_URL = 'https://a.test/next';
+  const PRE = sender(7, 'PRE', PRE_URL, { documentLifecycle: 'prerender' });
+  // The tab's main frame cannot be read at the start: the record knows no top document.
+  const h = setup({ tabs: [{ id: 1, url: A_URL, frames: [frameOf(PRE, -1, 'prerender')] }] });
+  await h.start();
+  await h.message(INIT(PRE_URL), PRE);
+  assert.deepEqual(h.sent('initResp').map((s) => [s.options.documentId, s.msg.config.enabled]), [['PRE', false]]);
+  assert.equal((await h.record()).unknown, true);
+});
+
+test('an init that takes the top over from a page with the ! mark takes the mark off the badge', async () => {
+  const NEXT_URL = 'https://a.test/next';
+  const NEXT = sender(0, 'NEXT', NEXT_URL, { tab: { ...TAB_A, url: NEXT_URL } });
+  const h = setup();
+  await h.start();
+  await h.message(READY(true), TOP);
+  h.chrome._.setFrames(1, [frameOf(NEXT, -1)]); // the reloaded page: its init comes before its commit
+  await h.message(INIT(NEXT_URL), NEXT);
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['NEXT', false, false, null]);
+  assert.deepEqual(h.badges(), ['!', '']);
+  await h.emit('webNavigation.onCommitted', commitOf('NEXT', NEXT_URL));
+  assert.equal(h.badges().at(-1), '');
+});
+
+test('a page that does not answer the probe in time is marked, as when the probe fails', async () => {
+  // A busy page: the probe waits for its main thread.
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript((injection) => (injection.target.documentIds ? new Promise(() => {}) : undefined)) });
+  await flush();
+  assert.equal(await h.record(), null, 'the start waits for the answer');
+  await h.clock.advance(500);
+  assert.deepEqual(flagsOf(await h.record()), [true, false, null]);
+  await h.start();
+  assert.equal(h.injections().length, 3, 'the probe, then content.js and the cleanup');
+});
+
+test('only an update from 1.x marks tabs for its stylesheet', async () => {
+  for (const [previousVersion, flags] of [['1.1.2', [false, true, '!']], ['2.0.0', null]]) {
+    const h = setup({ tabs: [{ id: 1, url: A_URL, frames: [frameOf(TOP, -1)] }], sync: AUTO_REJECT_OFF, session: RUNNING });
+    await h.start();
+    await h.emit('runtime.onInstalled', { reason: 'update', previousVersion });
+    assert.deepEqual(flagsOf(await h.record()), flags, previousVersion);
+  }
 });
