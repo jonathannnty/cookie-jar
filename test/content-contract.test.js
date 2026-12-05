@@ -15,14 +15,16 @@ import { createClock } from './helpers/clock.js';
 const FILES = ['utils/page-check.js', 'content.js'].map((file) => path.join(ROOT, file));
 
 // A parsed page with no 1.1.2 traces, and no body (an SVG or XML document has none):
-// content.js reports at once.
-function loadTwice() {
+// content.js reports at once. globals: more of the page's globals; a CookieJarPageCheck
+// among them stays, as where the checks have loaded already.
+function loadTwice(globals = {}) {
   const chrome = createChrome({ clock: createClock() });
   const noop = () => {};
   const ctx = vm.createContext({
     chrome,
     document: { readyState: 'complete', querySelectorAll: () => [], addEventListener: noop },
     window: { addEventListener: noop },
+    ...globals,
   });
   for (const load of ['the first load', 'the second load']) {
     for (const file of FILES) {
@@ -68,6 +70,42 @@ test("GET_PAGE_STATE 'sample' is answered before the listener returns: no body, 
   const { answers, returned } = ask(chrome, { type: 'GET_PAGE_STATE', op: 'sample' });
   assert.deepEqual(answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
   assert.equal(returned, undefined, 'no message channel is held open');
+});
+
+// CookieJarPageCheck as utils/page-check.js makes it, loaded on its own.
+function pageCheck() {
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(FILES[0], 'utf8'), ctx, { filename: FILES[0] });
+  return ctx.CookieJarPageCheck;
+}
+
+test("GET_PAGE_STATE: a snapshot that fails keeps no layer, so no sample finds the page covered", () => {
+  // One textless layer over the whole page; the snapshot's reader fails at its third point.
+  const layer = {};
+  let reads = 0;
+  let failAt = 2;
+  const chrome = loadTwice({
+    CookieJarPageCheck: {
+      ...pageCheck(),
+      layerAt: () => {
+        if (reads++ === failAt) throw new Error('the reader failed');
+        return layer;
+      },
+      describe: () => ({}),
+      isCoverCandidate: () => true,
+      isLockedNow: () => false,
+      hasVisibleModal: () => false,
+    },
+  });
+  const snapshot = { type: 'GET_PAGE_STATE', op: 'snapshot' };
+  const sample = { type: 'GET_PAGE_STATE', op: 'sample' };
+  assert.deepEqual(ask(chrome, snapshot).answers, [{ ok: false }]);
+  assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
+
+  // The control: a snapshot that does not fail keeps the layer, and the sample finds it.
+  failAt = -1;
+  assert.deepEqual(ask(chrome, snapshot).answers, [{ ok: true }]);
+  assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: true, layerKey: 1 }, locked: false }]);
 });
 
 test('content.js answers no other message', () => {

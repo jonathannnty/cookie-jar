@@ -81,14 +81,16 @@
     try {
       const points = check.samplePoints(window.innerWidth, window.innerHeight);
       if (op === 'snapshot') {
-        snapshotKeys = new Set(); // one that fails keeps nothing
+        snapshotKeys = new Set(); // until it is complete: one that fails keeps nothing
+        const keys = new Set();
         for (const [x, y] of points) {
           const layer = check.layerAt(document, x, y);
-          if (layer) snapshotKeys.add(keyOf(layer));
+          if (layer) keys.add(keyOf(layer));
         }
+        snapshotKeys = keys;
         return { ok: true };
       }
-      const candidates = new Map(); // each layer is described once a sample
+      const candidates = new Map(); // each layer is described once per sample
       const hits = points.map(([x, y]) => {
         const layer = check.layerAt(document, x, y);
         if (!layer) return null;
