@@ -74,9 +74,17 @@ function stripPseudo(part) {
   return out;
 }
 
-// An array selector is a shadow-DOM path (host selectors, then the target inside the last
-// host): it is scoped to a named custom element, so only plain string selectors are judged.
-const selectorList = (value) => (typeof value === 'string' ? [value] : []);
+// The selectors a step value can match anywhere on the page. An array selector is a path:
+// each later part is searched only inside the previous match (its shadow root, frame or
+// element), so only the first part is page-wide. That part is judged, unless it is
+// specific: a custom element (tag with a hyphen, in every part of a comma list) or XPath.
+function pageWideSelectors(value) {
+  if (typeof value === 'string') return [value];
+  if (!Array.isArray(value) || typeof value[0] !== 'string') return [];
+  const first = value[0];
+  const customElements = splitAtDepthZero(first, ',').every((part) => /^[a-z][a-z0-9]*(-[a-z0-9]+)+/i.test(part));
+  return first.startsWith('xpath/') || customElements ? [] : [first];
+}
 const attributeNames = (part) => [...part.matchAll(/\[\s*([^\s~|^$*=\]]+)/g)].map((m) => m[1]);
 const withoutAttributes = (part) => part.replace(/\[(?:[^\]"']|"[^"]*"|'[^']*')*\]/g, '');
 
@@ -130,12 +138,12 @@ function flaggedRules(disabled) {
     walk(rule.optOut, (step) => {
       if (step.all !== true) return;
       for (const key of ['click', 'waitForThenClick']) {
-        if (selectorList(step[key]).some(isGenericClickTarget)) flagged.add(rule.name);
+        if (pageWideSelectors(step[key]).some(isGenericClickTarget)) flagged.add(rule.name);
       }
     });
     if (rule.runContext?.urlPattern) continue;
     walk(rule.detectCmp, (step) => {
-      if (selectorList(step.exists).some(isUtilityOnly)) flagged.add(rule.name);
+      if (pageWideSelectors(step.exists).some(isUtilityOnly)) flagged.add(rule.name);
     });
   }
   return [...flagged].sort();
@@ -157,6 +165,16 @@ test('selector helpers split and strip as the lint relies on', () => {
   assert.equal(isUtilityOnly('.fixed .flex'), false);
   assert.equal(isUtilityOnly('div[class*="fixed"]'), false);
   assert.equal(isUtilityOnly('div'), false);
+});
+
+test('array selectors are judged by their first part', () => {
+  const flagged = (selector) => pageWideSelectors(selector).some(isGenericClickTarget);
+  assert.equal(flagged(['cmm-cookie-banner', 'input[type=checkbox]']), false);
+  assert.equal(flagged(['wookie-consent, cookie-consent', 'input']), false);
+  assert.equal(flagged(['input[type=checkbox]', 'x']), true);
+  assert.equal(flagged(['div', 'input']), true);
+  assert.equal(flagged(["xpath///div[@id='x']", 'input']), false);
+  assert.equal(flagged(['input[type=checkbox]']), true);
 });
 
 test('every disabled rule name exists in the engine', () => {

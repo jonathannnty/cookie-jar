@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { listShipped } from '../../scripts/ship-list.mjs';
+import { killCommand } from './kill-command.js';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const POLL_MS = 200;
@@ -73,13 +74,8 @@ export async function prepareExtension({ ref } = {}) {
 // so the unique profile dir finds them. Best effort; it never throws.
 export function killBrowser(profile) {
   try {
-    if (process.platform === 'win32') {
-      spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
-        'Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CJ_PROFILE) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
-      ], { env: { ...process.env, CJ_PROFILE: profile }, stdio: 'ignore', timeout: 30000 });
-    } else {
-      spawnSync('pkill', ['-9', '-f', `--user-data-dir=${profile}`], { stdio: 'ignore', timeout: 30000 });
-    }
+    const { cmd, args, env } = killCommand(profile);
+    spawnSync(cmd, args, { env: { ...process.env, ...env }, stdio: 'ignore', timeout: 30000 });
   } catch {
     // nothing more to do
   }
