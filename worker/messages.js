@@ -2,29 +2,37 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Answers the messages of the popup, options and full page; the engine's go to
-// CJEngine. The cookie helpers used here (getClassifiedCookies, removeCookie,
-// applyPreferences) stay in background.js until Task 13 moves them.
+// CJEngine. Nothing here deletes a cookie: deletion is CJCookies's alone.
 const CJMessages = (() => {
+  // The cookies a request to the page carries, from the tab's store (store '0'
+  // without a tab) and every partition, classified by the page's host. Without their
+  // values: the popup never shows one.
+  async function pageCookies(url, tabId) {
+    const host = CookieJarSite.hostOf(url);
+    if (!host) return [];
+    try {
+      const storeId = await CJCookies.storeIdFor(tabId);
+      const cookies = await chrome.cookies.getAll({ url, storeId, partitionKey: {} });
+      return cookies.map(({ value: _value, ...cookie }) => ({
+        ...cookie, classification: CookieClassifier.classifyCookie(cookie, host),
+      }));
+    } catch (_) {
+      return [];
+    }
+  }
+
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
-    GET_COOKIES: async (msg) => ({ cookies: await getClassifiedCookies(msg.url) }),
-    DELETE_COOKIE: async (msg) => ({ ok: await removeCookie(msg.cookie) }),
-    DELETE_CATEGORY: async (msg) => {
-      const cookies = await getClassifiedCookies(msg.url);
-      const targets = cookies.filter(c => c.classification.category === msg.category);
-      let removed = 0;
-      for (const c of targets) {
-        if (await removeCookie(c)) removed++;
-      }
-      return { count: targets.length, removed };
-    },
+    GET_COOKIES: async (msg) => ({ cookies: await pageCookies(msg.url, msg.tabId) }),
     // site: the tab's site (eTLD+1), or null; the popup needs no site code of its own.
     GET_TAB: async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       return { tab: tab || null, site: tab ? CookieJarSite.siteOf(tab.url) : null };
     },
+    // The page's cookies queued for deletion as a set cookie is (CJCookies), from the
+    // tab's store.
     APPLY_PREFS: async (msg) => {
-      await applyPreferences(msg.url, msg.tabId);
+      await CJCookies.applyPreferences(msg.url, msg.tabId);
       return { ok: true };
     },
     GET_TAB_BLOCKED_COUNT: async (msg) => ({ count: CJTabs.blockedCount(msg.tabId) }),

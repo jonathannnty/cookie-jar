@@ -8,11 +8,27 @@ import { ROOT } from './load.js';
 const EXT_ORIGIN = 'chrome-extension://cookiejar-test/';
 const clone = (v) => (v === undefined ? undefined : structuredClone(v));
 const cookieDomain = (c) => String(c.domain || '').replace(/^\./, '');
-const hostOf = (url) => { try { return new URL(url).hostname; } catch { return ''; } };
 const domainCovers = (host, domain) => host === domain || host.endsWith('.' + domain);
 
 function matchesFilter(item, filter) {
   return Object.entries(filter || {}).every(([k, v]) => v === undefined || item[k] === v);
+}
+
+// A request path is the cookie's path or under it (RFC 6265 path-match).
+function pathMatches(requestPath, cookiePath) {
+  if (requestPath === cookiePath) return true;
+  return requestPath.startsWith(cookiePath) && (cookiePath.endsWith('/') || requestPath[cookiePath.length] === '/');
+}
+
+// Whether a request to url carries the cookie: its host (exactly, for a host-only cookie:
+// one whose domain has no leading dot), its path, and https for a secure cookie.
+function urlCarries(url, c) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  const hostOnly = c.hostOnly ?? !String(c.domain || '').startsWith('.');
+  if (hostOnly ? u.hostname !== cookieDomain(c) : !domainCovers(u.hostname, cookieDomain(c))) return false;
+  if (!pathMatches(u.pathname || '/', c.path || '/')) return false;
+  return !c.secure || u.protocol === 'https:';
 }
 
 function cookieMatches(c, d) {
@@ -20,8 +36,18 @@ function cookieMatches(c, d) {
   if (d.storeId !== undefined && (c.storeId ?? '0') !== d.storeId) return false;
   if (d.path !== undefined && c.path !== d.path) return false;
   if (d.domain !== undefined && !domainCovers(cookieDomain(c), String(d.domain).replace(/^\./, ''))) return false;
-  if (d.url !== undefined && !domainCovers(hostOf(d.url), cookieDomain(c))) return false;
+  if (d.url !== undefined && !urlCarries(d.url, c)) return false;
   return true;
+}
+
+// The partitions a cookies call reaches, as Chromium 149 answers it: with no partitionKey,
+// unpartitioned cookies only; with partitionKey {} (getAll), every partition; with a
+// topLevelSite, that partition only, and for remove the unpartitioned cookies as well.
+function partitionMatches(c, partitionKey, { andUnpartitioned = false } = {}) {
+  const site = (c.partitionKey && c.partitionKey.topLevelSite) || null;
+  if (partitionKey === undefined) return site === null;
+  if (!partitionKey.topLevelSite) return true;
+  return site === partitionKey.topLevelSite || (andUnpartitioned && site === null);
 }
 
 function storageChanges(area, next) {
@@ -61,12 +87,35 @@ function createHandlers(ctl, fire) {
       return found ? clone(found) : null;
     },
 
-    'cookies.getAll': (details = {}) => ctl.cookies.filter((c) => cookieMatches(c, details)).map(clone),
-    'cookies.remove': ({ url, name, storeId }) => {
-      const i = ctl.cookies.findIndex((c) => cookieMatches(c, { url, name, storeId }));
-      if (i < 0) return null;
-      ctl.cookies.splice(i, 1);
-      return { url, name, storeId: storeId ?? '0' };
+    'cookies.getAll': (details = {}) => ctl.cookies
+      .filter((c) => cookieMatches(c, details) && partitionMatches(c, details.partitionKey)).map(clone),
+    // The cookie of that name a request to the URL carries first: the longest path, then
+    // the one set first. null when there is none.
+    'cookies.get': (details) => {
+      const found = ctl.cookies.filter((c) => cookieMatches(c, details) && partitionMatches(c, details.partitionKey))
+        .sort((a, b) => (b.path || '/').length - (a.path || '/').length);
+      return found.length ? clone(found[0]) : null;
+    },
+    // Removes every cookie of that name the URL carries in the partitions reached, and
+    // answers with the details even when nothing matched, as Chrome does.
+    // onCookieRemove(fn) answers in its place.
+    'cookies.remove': (details) => {
+      if (ctl.cookieRemoveHandler) return ctl.cookieRemoveHandler(clone(details));
+      for (let i = ctl.cookies.length - 1; i >= 0; i--) {
+        const c = ctl.cookies[i];
+        if (cookieMatches(c, details) && partitionMatches(c, details.partitionKey, { andUnpartitioned: true })) ctl.cookies.splice(i, 1);
+      }
+      const { url, name, storeId, partitionKey } = details;
+      return { url, name, storeId: storeId ?? '0', ...(partitionKey ? { partitionKey: clone(partitionKey) } : {}) };
+    },
+    // The regular store ('0') with the regular tabs, and the incognito one ('1') while an
+    // incognito tab is open.
+    'cookies.getAllCookieStores': () => {
+      const tabs = [...ctl.tabs.values()];
+      const stores = [{ id: '0', tabIds: tabs.filter((t) => !t.incognito).map((t) => t.id) }];
+      const incognito = tabs.filter((t) => t.incognito).map((t) => t.id);
+      if (incognito.length) stores.push({ id: '1', tabIds: incognito });
+      return stores;
     },
   };
 
@@ -143,6 +192,7 @@ export function createChrome({ clock } = {}) {
     cookies: [],
     tabMessageHandler: null,
     scriptHandler: null,
+    cookieRemoveHandler: null,
     storage: { session: {}, local: {}, sync: {} },
     syncItemQuota: 8192,
   };
@@ -204,6 +254,8 @@ export function createChrome({ clock } = {}) {
     onTabMessage: (fn) => { ctl.tabMessageHandler = fn; },
     // fn(injection) gives executeScript's results (an array of {documentId, frameId, result}).
     onExecuteScript: (fn) => { ctl.scriptHandler = fn; },
+    // fn(details) answers cookies.remove in place of the stub's own removal.
+    onCookieRemove: (fn) => { ctl.cookieRemoveHandler = fn; },
   });
 
   return new Proxy({}, {

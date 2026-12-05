@@ -26,6 +26,15 @@ const CookieJarRules = (() => {
     return new RegExp('^' + escaped + '$', 'i');
   }
 
+  // customRules.blockedPatterns as RegExps, skipping entries that are not strings. A
+  // batch of cookies compiles them once and passes them in as ctx.compiledPatterns.
+  function compilePatterns(customRules) {
+    const patterns = customRules && Array.isArray(customRules.blockedPatterns) ? customRules.blockedPatterns : [];
+    return patterns.filter((p) => typeof p === 'string').map(patternToRegex);
+  }
+
+  // ctx: {name, domain, site, expirationDate, now}, and optionally compiledPatterns
+  // (compilePatterns(customRules)), used in place of customRules.blockedPatterns.
   function shouldDelete(classification, prefs, customRules, ctx) {
     if (!ctx) return false;
     prefs = CookiePrefs.mergePrefs(prefs || {});
@@ -39,8 +48,8 @@ const CookieJarRules = (() => {
     const chip = rule && rule.overrides && CHIP_CATEGORIES.includes(category) ? rule.overrides[category] : undefined;
     if (typeof chip === 'boolean') return !chip;
 
-    const patterns = Array.isArray(rules.blockedPatterns) ? rules.blockedPatterns : [];
-    if (patterns.some((p) => typeof p === 'string' && patternToRegex(p).test(ctx.name))) return true;
+    const patterns = Array.isArray(ctx.compiledPatterns) ? ctx.compiledPatterns : compilePatterns(rules);
+    if (patterns.some((re) => re.test(ctx.name))) return true;
     if (category !== 'functional' && Number.isFinite(rules.maxAgeDays) && typeof ctx.expirationDate === 'number' &&
         ctx.expirationDate * 1000 - ctx.now > rules.maxAgeDays * 86400 * 1000) return true;
 
@@ -69,5 +78,5 @@ const CookieJarRules = (() => {
     return { rules: { ...rules, domains }, changed: JSON.stringify(domains) !== JSON.stringify(rules.domains) };
   }
 
-  return { FLOOR, TRACKERS, isKept, patternToRegex, shouldDelete, migrateCustomRules };
+  return { FLOOR, TRACKERS, isKept, patternToRegex, compilePatterns, shouldDelete, migrateCustomRules };
 })();

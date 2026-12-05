@@ -192,6 +192,40 @@ test('every other category is kept: third-party and unknown, even with everythin
   }
 });
 
+// Task 13, ruling 12: a batch compiles the patterns once and passes them in.
+test('shouldDelete answers the same with the patterns compiled once (ctx.compiledPatterns)', () => {
+  const optional = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const rulesList = [
+    noRules,
+    { domains: [], maxAgeDays: null, blockedPatterns: ['_ga*', 'sess?on', 'a.b(c)', null, 5, {}] },
+    { domains: [{ domain: 'shop.com', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['*'] },
+    { blockedPatterns: 'not a list' },
+    undefined,
+  ];
+  const cookies = [
+    ['_ga_X', '.site.com'], ['session', '.site.com'], ['a.b(c)', '.x.com'], ['axb(c)', '.x.com'], ['_fbp', '.shop.com'],
+    ['lang', '.site.com'], ['__cf_bm', '.x.com'], ['5', '.x.com'], ['null', '.x.com'],
+  ];
+  for (const rules of rulesList) {
+    const compiledPatterns = R.compilePatterns(rules);
+    for (const prefs of [optional, simpleStrict]) {
+      for (const [name, domain] of cookies) {
+        const label = `${name} on ${domain}, rules ${JSON.stringify(rules)}`;
+        assert.equal(del(name, domain, prefs, rules, { compiledPatterns }), del(name, domain, prefs, rules), label);
+      }
+    }
+  }
+  assert.equal(R.compilePatterns({ blockedPatterns: ['_ga*', 7] }).length, 1, 'only the string patterns');
+});
+
+test('a compiled list, when given, is the one shouldDelete uses', () => {
+  const optional = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const rules = { domains: [], maxAgeDays: null, blockedPatterns: ['nomatch'] };
+  assert.equal(del('_ga', '.site.com', optional, rules), false);
+  assert.equal(del('_ga', '.site.com', optional, rules, { compiledPatterns: [R.patternToRegex('_ga')] }), true);
+  assert.equal(del('_ga', '.site.com', optional, { ...rules, blockedPatterns: ['_ga'] }, { compiledPatterns: [] }), false);
+});
+
 test('age rule boundary is in days, with expirationDate in seconds and now in milliseconds', () => {
   const prefs = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
   const rules = { domains: [], maxAgeDays: 30, blockedPatterns: [] };

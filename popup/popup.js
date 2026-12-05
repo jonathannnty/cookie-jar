@@ -95,7 +95,7 @@ async function loadTabInfo() {
   try {
     const url = new URL(tab.url);
     const [{ cookies }, { count }] = await Promise.all([
-      bg({ type: 'GET_COOKIES', url: tab.url }),
+      bg({ type: 'GET_COOKIES', url: tab.url, tabId: tab.id }),
       bg({ type: 'GET_TAB_BLOCKED_COUNT', tabId: tab.id }),
     ]);
     const counts = CookieClassifier.countByGroup(cookies || []);
@@ -162,7 +162,7 @@ Object.keys(TOGGLE_CATS).forEach(id => {
     const cat = TOGGLE_CATS[id];
     currentPrefs.categories[cat] = el.checked;
     await chrome.storage.sync.set({ preferences: currentPrefs });
-    if (currentTab?.url) await bg({ type: 'APPLY_PREFS', url: currentTab.url });
+    if (currentTab?.url) await bg({ type: 'APPLY_PREFS', url: currentTab.url, tabId: currentTab.id });
     toast(el.checked ? `${cat} allowed` : `${cat} blocked`);
   });
 });
@@ -233,7 +233,7 @@ document.getElementById('btnSettingsSave').addEventListener('click', async () =>
   });
 
   await chrome.storage.sync.set({ preferences: currentPrefs });
-  if (currentTab?.url) await bg({ type: 'APPLY_PREFS', url: currentTab.url });
+  if (currentTab?.url) await bg({ type: 'APPLY_PREFS', url: currentTab.url, tabId: currentTab.id });
 
   settingsOverlay.classList.remove('visible');
   syncMainToggles();

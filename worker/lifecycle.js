@@ -99,15 +99,31 @@ const CJLifecycle = (() => {
     await Promise.all(tabs.map((tab) => reinjectTab(tab.id)));
   }
 
+  // 1.1.2's per-site cookie rules, keyed by hostname, keyed by site instead
+  // (CookieJarRules.migrateCustomRules); written to sync only when that changes them.
+  // Read through the one reader (CJCookies.getCustomRules). A failed write (sync is
+  // full) is logged and leaves them as they were. Never rejects.
+  async function migrateCustomRules() {
+    try {
+      await CJState.writer.run(async () => {
+        const { rules, changed } = CookieJarRules.migrateCustomRules(await CJCookies.getCustomRules());
+        if (changed) await chrome.storage.sync.set({ customRules: rules });
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not migrate the per-site rules', e);
+    }
+  }
+
   // The startup work every listener waits for (CJState.ready): 1.1.2's paused hostnames
-  // merge into pausedSites, and a key the popup no longer needs goes. A start without
-  // session `meta` comes after a reload of the extension or of the browser: it notes
-  // whether an incognito window is open (its pauses were lost), and re-injects
-  // content.js into the open tabs. Never rejects: a step that fails is logged, and the
-  // listeners run.
+  // merge into pausedSites, its per-site rules are keyed by site, and a key the popup
+  // no longer needs goes. A start without session `meta` comes after a reload of the
+  // extension or of the browser: it notes whether an incognito window is open (its
+  // pauses were lost), and re-injects content.js into the open tabs. Never rejects: a
+  // step that fails is logged, and the listeners run.
   async function start() {
     try {
       await CJPauses.migrate();
+      await migrateCustomRules();
       await CJState.writer.run(() => chrome.storage.local.remove('_originTabUrl'));
       const fresh = await CJState.writer.run(async () => {
         if (await CJState.get('session', 'meta', null)) return false;

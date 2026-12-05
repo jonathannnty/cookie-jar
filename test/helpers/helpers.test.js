@@ -139,7 +139,62 @@ test('cookies: getAll filters and remove deletes', async () => {
   const res = await chrome.cookies.remove({ url: 'https://www.example.com/', name: 'a', storeId: '0' });
   assert.deepEqual(res, { url: 'https://www.example.com/', name: 'a', storeId: '0' });
   assert.equal((await chrome.cookies.getAll({ domain: 'example.com' })).length, 1);
-  assert.equal(await chrome.cookies.remove({ url: 'https://www.example.com/', name: 'a', storeId: '0' }), null);
+  // Chrome answers with the details even when nothing was removed.
+  assert.deepEqual(await chrome.cookies.remove({ url: 'https://www.example.com/', name: 'a', storeId: '0' }), res);
+  assert.equal((await chrome.cookies.getAll({ domain: 'example.com' })).length, 1);
+});
+
+test('cookies: hosts, paths, schemes and partitions as Chromium answers them', async () => {
+  const chrome = createChrome({ clock: createClock() });
+  const P = { topLevelSite: 'https://top.test' };
+  chrome._.setCookies([
+    { name: 'p', value: 'part', domain: 'tracker.test', path: '/', secure: true, storeId: '0', partitionKey: P },
+    { name: 'p', value: 'unpart', domain: 'tracker.test', path: '/', secure: true, storeId: '0' },
+    { name: 'h', value: 'host', domain: 'www.sib.test', path: '/', storeId: '0' },
+    { name: 'h', value: 'dom', domain: '.sib.test', path: '/', storeId: '0' },
+    { name: 'q', value: 'root', domain: 'path.test', path: '/', storeId: '0' },
+    { name: 'q', value: 'app', domain: 'path.test', path: '/app', storeId: '0' },
+  ]);
+  const values = (list) => list.map((c) => c.value).sort();
+  const url = 'https://tracker.test/';
+  assert.deepEqual(values(await chrome.cookies.getAll({ url })), ['unpart'], 'no partitionKey: unpartitioned only');
+  assert.deepEqual(values(await chrome.cookies.getAll({ url, partitionKey: {} })), ['part', 'unpart'], '{}: every partition');
+  assert.deepEqual(values(await chrome.cookies.getAll({ url, partitionKey: P })), ['part']);
+  assert.equal((await chrome.cookies.get({ url, name: 'p' })).value, 'unpart');
+  assert.equal((await chrome.cookies.get({ url, name: 'p', partitionKey: P })).value, 'part');
+  assert.equal(await chrome.cookies.get({ url, name: 'p', partitionKey: { topLevelSite: 'https://wrong.test' } }), null);
+  assert.equal(await chrome.cookies.get({ url: 'http://tracker.test/', name: 'p' }), null, 'a secure cookie needs https');
+  assert.equal(await chrome.cookies.get({ url: 'https://sib.test/', name: 'h' }).then((c) => c.value), 'dom', 'host-only: www.sib.test only');
+  assert.equal((await chrome.cookies.get({ url: 'https://path.test/app/x', name: 'q' })).value, 'app', 'the longest path first');
+  assert.equal((await chrome.cookies.get({ url: 'https://path.test/apple', name: 'q' })).value, 'root');
+
+  // remove with a partitionKey also takes the unpartitioned cookie of that name; without, only it.
+  assert.deepEqual(await chrome.cookies.remove({ url, name: 'p', partitionKey: { topLevelSite: 'https://wrong.test' } }),
+    { url, name: 'p', storeId: '0', partitionKey: { topLevelSite: 'https://wrong.test' } });
+  assert.deepEqual(values(await chrome.cookies.getAll({ url, partitionKey: {} })), ['part']);
+  await chrome.cookies.remove({ url: 'http://tracker.test/', name: 'p', partitionKey: P });
+  assert.deepEqual(values(await chrome.cookies.getAll({ url, partitionKey: {} })), ['part'], 'the wrong scheme removes nothing');
+  await chrome.cookies.remove({ url, name: 'p', partitionKey: P });
+  assert.deepEqual(values(await chrome.cookies.getAll({ url, partitionKey: {} })), []);
+  // Every cookie of that name the URL carries goes: host-only and parent domain, shorter paths.
+  await chrome.cookies.remove({ url: 'https://www.sib.test/', name: 'h' });
+  await chrome.cookies.remove({ url: 'https://path.test/app', name: 'q' });
+  assert.deepEqual(chrome._.cookies, []);
+
+  chrome._.setCookies([{ name: 'k', domain: 'a.test', path: '/', storeId: '0' }]);
+  chrome._.onCookieRemove((details) => ({ ...details, answered: true }));
+  assert.deepEqual(await chrome.cookies.remove({ url: 'https://a.test/', name: 'k', storeId: '0' }),
+    { url: 'https://a.test/', name: 'k', storeId: '0', answered: true });
+  assert.equal(chrome._.cookies.length, 1, 'onCookieRemove answers in place of the removal');
+});
+
+test('cookies.getAllCookieStores: the regular store, and the incognito one while an incognito tab is open', async () => {
+  const chrome = createChrome({ clock: createClock() });
+  chrome._.addTab({ id: 1, incognito: false, url: 'https://a.test/' });
+  assert.deepEqual(await chrome.cookies.getAllCookieStores(), [{ id: '0', tabIds: [1] }]);
+  chrome._.addTab({ id: 2, incognito: true, url: 'https://a.test/' });
+  chrome._.addTab({ id: 3, url: 'https://b.test/' });
+  assert.deepEqual(await chrome.cookies.getAllCookieStores(), [{ id: '0', tabIds: [1, 3] }, { id: '1', tabIds: [2] }]);
 });
 
 test('unknown namespaces and methods resolve undefined and are recorded; events work', async () => {

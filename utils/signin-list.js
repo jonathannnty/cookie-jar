@@ -44,7 +44,10 @@ const CookieJarSigninList = (() => {
     return PROVIDER_SUFFIXES.some(s => h === s.slice(1) || h.endsWith(s));
   }
 
-  // Used only in cookies.onChanged where we have the cookie domain, not the tab URL.
+  // Whether a cookie on `domain` belongs to a sign-in provider. `domain` is a cookie's
+  // domain WITHOUT its leading dot: '.google.com' gives false, so a raw cookie.domain
+  // would silently drop the parent-domain cookies below. Cookie code asks through
+  // CookieJarPolicy.cookieHeld, which strips the dot.
   // OAuth providers set cookies on their PARENT domain (e.g. .google.com, .live.com),
   // not the specific auth subdomain (accounts.google.com). isProviderHost() misses these
   // because 'google.com' isn't in the passlist — only 'accounts.google.com' is.

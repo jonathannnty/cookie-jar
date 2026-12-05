@@ -7,6 +7,8 @@ importScripts('./utils/engine-state.js');
 importScripts('./worker/state.js');
 importScripts('./vendor/tldts/tldts.bundle.js');
 importScripts('./utils/site.js');
+importScripts('./utils/cookie-rules.js');
+importScripts('./utils/deletion-queue.js');
 importScripts('./utils/pauses.js');
 importScripts('./utils/signin-list.js');
 importScripts('./utils/policy.js');
@@ -14,6 +16,7 @@ importScripts('./utils/engine-config.js');
 importScripts('./worker/tabs.js');
 importScripts('./worker/policy.js');
 importScripts('./worker/pauses.js');
+importScripts('./worker/cookies.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
 importScripts('./worker/messages.js');
@@ -21,122 +24,8 @@ importScripts('./worker/lifecycle.js');
 
 // Startup work (CJLifecycle.start; it never rejects). Every listener below is
 // registered at top level and waits for it first. The per-tab badge (its count of
-// deleted cookies, or a mark) is CJTabs's.
+// deleted cookies, or a mark) is CJTabs's; cookie deletion is CJCookies's.
 CJState.ready = CJLifecycle.start();
-
-// ── Storage helpers (customRules use sync; logs stay local) ────────────────
-// Prefs and paused domains are read through CJPolicy (worker/policy.js).
-async function getCustomRules() {
-  try {
-    const sync = await chrome.storage.sync.get('customRules');
-    if (sync.customRules) return sync.customRules;
-    const local = await chrome.storage.local.get('customRules');
-    if (local.customRules) {
-      await chrome.storage.sync.set({ customRules: local.customRules });
-    }
-    return local.customRules || { domains: [], maxAgeDays: null, blockedPatterns: [] };
-  } catch {
-    return { domains: [], maxAgeDays: null, blockedPatterns: [] };
-  }
-}
-
-// ── Cookie helpers ─────────────────────────────────────────────────────────
-async function getClassifiedCookies(url) {
-  try {
-    const urlObj = new URL(url);
-    const cookies = await chrome.cookies.getAll({ url });
-    return cookies.map(c => ({
-      ...c,
-      classification: CookieClassifier.classifyCookie(c, urlObj.hostname),
-    }));
-  } catch {
-    return [];
-  }
-}
-
-async function removeCookie(cookie) {
-  const scheme = cookie.secure ? 'https' : 'http';
-  const domain = cookie.domain.startsWith('.') ? cookie.domain.slice(1) : cookie.domain;
-  const result = await chrome.cookies.remove({ url: `${scheme}://${domain}${cookie.path}`, name: cookie.name });
-  return result !== null;
-}
-
-function patternToRegex(pattern) {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp('^' + escaped + '$', 'i');
-}
-
-// Returns false to block, true to allow, null to fall back to global prefs.
-function checkCustomRules(cookie, hostname, category, rules) {
-  if (rules.blockedPatterns?.length) {
-    for (const p of rules.blockedPatterns) {
-      if (patternToRegex(p).test(cookie.name)) return false;
-    }
-  }
-  if (rules.maxAgeDays !== null && cookie.expirationDate) {
-    const maxMs = rules.maxAgeDays * 86400 * 1000;
-    if (cookie.expirationDate * 1000 - Date.now() > maxMs) return false;
-  }
-  if (rules.domains?.length) {
-    const rule = rules.domains.find(d => hostname === d.domain || hostname.endsWith('.' + d.domain));
-    if (rule?.overrides?.[category] !== undefined) return rule.overrides[category];
-  }
-  return null;
-}
-
-async function appendBlockedLog(entries) {
-  if (!entries.length) return;
-  const data = await chrome.storage.local.get('blockedLog');
-  const log = data.blockedLog || [];
-  log.push(...entries);
-  if (log.length > 50000) log.splice(0, log.length - 50000);
-  await chrome.storage.local.set({ blockedLog: log });
-}
-
-// ── Core apply logic ───────────────────────────────────────────────────────
-async function applyPreferences(url, tabId) {
-  if (!url?.startsWith('http')) return;
-  try {
-    const urlObj = new URL(url);
-    if (CookieJarSigninList.isProviderHost(urlObj.hostname)) return;
-
-    const [prefs, rules, paused] = await Promise.all([CJPolicy.getPrefs(), getCustomRules(), CJPolicy.getPausedDomains()]);
-    if (!prefs.autoApply) return;
-
-    if (paused.has(urlObj.hostname)) return;
-
-    const cookies = await getClassifiedCookies(url);
-    const blocked = [];
-
-    for (const cookie of cookies) {
-      const { category } = cookie.classification;
-      const custom = checkCustomRules(cookie, urlObj.hostname, category, rules);
-      let allowed;
-      if (custom !== null) {
-        allowed = custom;
-      } else if (prefs.mode === 'simple') {
-        const needed = CookieClassifier.isNecessaryCategory(category);
-        allowed = needed ? prefs.simple.necessary : prefs.simple.optional;
-      } else {
-        allowed = prefs.categories[category] !== false;
-      }
-
-      if (!allowed) {
-        const removed = await removeCookie(cookie);
-        if (removed) {
-          blocked.push({ ts: Date.now(), domain: urlObj.hostname, category });
-        }
-      }
-    }
-
-    if (blocked.length) {
-      await appendBlockedLog(blocked);
-      CJTabs.addBlocked(tabId, blocked.length);
-    }
-  } catch {
-    // silently skip non-http URLs or permission errors
-  }
-}
 
 // ── Lifecycle ──────────────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(async (details) => {
@@ -160,7 +49,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     let oauthPage = false;
     try { oauthPage = CookieJarSigninList.isProviderHost(new URL(tab.url).hostname); } catch (_) {}
     if (!oauthPage) {
-      applyPreferences(tab.url, tabId);
+      CJCookies.applyPreferences(tab.url, tabId);
     }
   }
 });
@@ -170,11 +59,26 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJTabs.onTabRemoved(tabId);
 });
 
-// A new top-level page: the tab record follows it (CJTabs.onTopCommit). A page
-// back from the back/forward cache is restored (CJEngine.onRestore).
+// A top-level navigation starts: deletions for the tab's site and the one it goes
+// to wait until it commits or fails (CJCookies, 30 s at most).
+chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
+  await CJState.ready;
+  await CJCookies.onBeforeNavigate(details);
+});
+
+// A new top-level page: the tab's navigation has ended (CJCookies), and the tab
+// record follows it (CJTabs.onTopCommit). A page back from the back/forward cache is
+// restored (CJEngine.onRestore).
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
+  CJCookies.onNavigationEnd(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
+});
+
+// A top-level navigation that failed has ended too (CJCookies).
+chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
+  await CJState.ready;
+  CJCookies.onNavigationEnd(details);
 });
 
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
@@ -191,46 +95,11 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   await CJPauses.onStorageChanged(changes, area);
 });
 
-// ── Real-time cookie interception ──────────────────────────────────────────
-chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
+// ── Cookies ────────────────────────────────────────────────────────────────
+// A cookie set: queued for deletion if the rule deletes it and nothing holds it (CJCookies).
+chrome.cookies.onChanged.addListener(async (info) => {
   await CJState.ready;
-  if (removed) return;
-  if (cause === 'expired' || cause === 'expired_overwrite' || cause === 'evicted') return;
-
-  try {
-    const [prefs, rules, paused] = await Promise.all([CJPolicy.getPrefs(), getCustomRules(), CJPolicy.getPausedDomains()]);
-    if (!prefs.autoApply) return;
-
-    const domain = cookie.domain.replace(/^\./, '');
-    if (CookieJarSigninList.protectsCookieDomain(domain)) return;
-    if (paused.has(domain)) return;
-
-    const classification = CookieClassifier.classifyCookie(cookie, domain);
-    const { category } = classification;
-
-    const custom = checkCustomRules(cookie, domain, category, rules);
-    let allowed;
-    if (custom !== null) {
-      allowed = custom;
-    } else if (prefs.mode === 'simple') {
-      const needed = CookieClassifier.isNecessaryCategory(category);
-      allowed = needed ? prefs.simple.necessary : prefs.simple.optional;
-    } else {
-      allowed = prefs.categories[category] !== false;
-    }
-
-    if (!allowed) {
-      const removed = await removeCookie(cookie);
-      if (removed) {
-        await appendBlockedLog([{ ts: Date.now(), domain, category }]);
-        // Update badge for any active tab on this domain
-        const tabs = await chrome.tabs.query({ url: `*://${domain}/*` });
-        for (const t of tabs) CJTabs.addBlocked(t.id, 1);
-      }
-    }
-  } catch {
-    // best-effort — ignore errors
-  }
+  await CJCookies.onChanged(info);
 });
 
 // ── Messages ───────────────────────────────────────────────────────────────
