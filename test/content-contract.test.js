@@ -110,16 +110,18 @@ test("GET_PAGE_STATE: a snapshot that fails keeps no layer, so no sample finds t
 });
 
 // A page of 800 x 600 with no shadow roots, as the checks read it: html, body, and more
-// elements made with node(), each with the whole viewport as its box. shown(): the
-// elements at every point, topmost first, as elementsFromPoint gives them;
-// elementFromPoint gives the first.
+// elements made with node(), each with the whole viewport as its box, rendered, and with
+// no children (a text node of their own text only). shown(): the elements at every
+// point, topmost first, as elementsFromPoint gives them; elementFromPoint gives the first.
 function pageOf(shown) {
   const noop = () => {};
   const window = { innerWidth: 800, innerHeight: 600, addEventListener: noop, getComputedStyle: (node) => node.computed };
   const document = { readyState: 'complete', querySelectorAll: () => [], addEventListener: noop, defaultView: window };
   window.document = document;
   const node = (localName, parentElement, position = 'static', textContent = '') => ({
-    localName, parentElement, textContent, shadowRoot: null,
+    localName, parentElement, textContent, shadowRoot: null, children: [],
+    childNodes: textContent ? [{ nodeType: 3, data: textContent }] : [],
+    checkVisibility: () => true,
     computed: { position, overflowY: 'visible', backgroundImage: 'none' },
     getRootNode: () => document,
     getAttribute: () => null,

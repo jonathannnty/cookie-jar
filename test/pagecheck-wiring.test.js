@@ -3,9 +3,10 @@
 // policy is active, the top document is sampled once it has loaded, and again 3 s
 // later. Covered by one layer of the snapshot in both samples, or locked in both after a
 // cosmetic action: the engine's style leaves, and banner handling is off for the site for
-// 7 days, which the tab's '!' shows. A local site gets the style removal only: no
-// automatic pause, so no mark. Driven through background.js's listeners against the
-// chrome stub and the fake clock.
+// 7 days, which the tab's '!' shows; the style also leaves the store's other tabs whose
+// top page is on the site. A local site gets the style removal only: no automatic pause,
+// so no mark. Driven through background.js's listeners against the chrome stub and the
+// fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadBackground } from './helpers/load.js';
@@ -62,6 +63,7 @@ function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
   const bg = loadBackground({ chrome, clock });
   bg.get('CJState').now = clock.now;
   const h = {
+    bg,
     clock,
     chrome,
     A,
@@ -221,6 +223,88 @@ test('local sites get the style removal but no record', async () => {
   assert.equal((await h.record()).mark, null, 'no mark');
   assert.deepEqual(h.badges(), badges, 'no badge change');
   assert.equal((await h.policy()).mode, 'active');
+});
+
+test('the automatic pause takes the engine style off every frame of the other tabs that show the site, in the same store only', async () => {
+  const h = setup();
+  const PAGE_2 = 'https://shop.example/b';
+  const NEWS = 'https://news.example/';
+  const frame = (frameId, parentFrameId, documentId, url) => ({ frameId, parentFrameId, documentId, url, documentLifecycle: 'active' });
+  // Tab 2 shows the site, with a frame; tab 3 shows another site with the site in a
+  // frame; tab 4 shows the site in incognito.
+  const tabs = {
+    2: { tab: { id: 2, windowId: 1, active: false, incognito: false, url: PAGE_2 }, frames: [frame(0, -1, 'T2', PAGE_2), frame(5, 0, 'T2F', FRAME_URL)] },
+    3: { tab: { id: 3, windowId: 1, active: false, incognito: false, url: NEWS }, frames: [frame(0, -1, 'T3', NEWS), frame(6, 0, 'T3F', 'https://www.shop.example/embed')] },
+    4: { tab: { id: 4, windowId: 2, active: true, incognito: true, url: PAGE_2 }, frames: [frame(0, -1, 'T4', PAGE_2)] },
+  };
+  for (const [id, { tab, frames }] of Object.entries(tabs)) {
+    h.chrome._.addTab(tab);
+    h.chrome._.setFrames(tab.id, frames);
+    await h.commit(frames[0].documentId, frames[0].url, Number(id));
+  }
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone(); // tab 1, at 0 s
+  await h.clock.advance(3500);
+  // At 3.5 s the engine acts in tab 2 too, while the policy is still active there.
+  const T2 = { tab: tabs[2].tab, frameId: 0, documentId: 'T2', url: PAGE_2 };
+  await h.message({ type: 'init', url: PAGE_2 }, T2);
+  await h.actOn(T2, true);
+  assert.deepEqual(h.sent('optOut').map((s) => s.tabId), [1, 2], 'both tabs were acted on');
+  const since = h.clock.now() + 1000;
+  await h.clock.advance(1000); // 4.5 s: tab 1 steps back
+  await h.clock.advance(20000);
+  const STYLE = [['autoconsent-css-rules']];
+  assert.deepEqual(h.styleRemovals(), [
+    { target: { tabId: 1, documentIds: ['A'] }, args: STYLE },
+    { target: { tabId: 2, documentIds: ['T2', 'T2F'] }, args: STYLE },
+  ], 'not tab 3, where the site is only a frame, nor tab 4, in incognito');
+  // The record and tab 1's mark are as tab 1's step back left them.
+  assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + WEEK } });
+  assert.equal((await h.record()).mark, '!');
+  // Tab 2's own check found the site's banners off, so it sampled nothing. It gets no
+  // mark: its popup explains through the policy.
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').filter((s) => s.tabId === 2), []);
+  assert.equal(plain(await h.bg.get('CJTabs').getTab(2)).mark, null);
+  const decision = await h.policy(2);
+  assert.deepEqual([decision.mode, names(decision)], ['banners-off', ['auto-page-covered']]);
+});
+
+test("the automatic pause goes to the store of the tab as Chrome reports it, not the tab record's", async () => {
+  // An incognito tab whose record says regular (newTab's default): the record goes to
+  // session storage, and Turn back on ends it there.
+  const h = setup({ incognito: true });
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.bg.get('CJTabs').updateTab(1, (tab) => Object.assign(tab, { incognito: false }));
+  await h.clock.advance(4500);
+  assert.equal(h.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
+  assert.equal(plain(h.chrome._.storage.session.incognitoAutoPauses)[SITE].reason, 'auto-page-covered');
+  assert.equal((await h.record()).mark, '!');
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'auto-page-covered' }), { ok: true });
+  assert.deepEqual(plain(h.chrome._.storage.session.incognitoAutoPauses), {});
+
+  // A tab Chrome cannot read when the record is written: session storage.
+  const gone = setup();
+  gone.samples.push(COVERED(3), COVERED(3));
+  await gone.bannerDone();
+  await gone.clock.advance(4000);
+  gone.chrome._.tabs.delete(1);
+  await gone.clock.advance(500);
+  assert.equal(gone.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
+  assert.equal(plain(gone.chrome._.storage.session.incognitoAutoPauses)[SITE].reason, 'auto-page-covered');
+
+  // The same at expiry: a commit after until in a tab Chrome cannot read, whose record
+  // says regular, ends the session record.
+  const expired = setup({ incognito: true });
+  expired.samples.push(COVERED(3), COVERED(3));
+  await expired.bannerDone();
+  await expired.clock.advance(4500);
+  const { until } = plain(expired.chrome._.storage.session.incognitoAutoPauses)[SITE];
+  await expired.bg.get('CJTabs').updateTab(1, (tab) => Object.assign(tab, { incognito: false }));
+  expired.chrome._.tabs.delete(1);
+  await expired.clock.advance(until - expired.clock.now());
+  await expired.commit('C', NEXT_URL);
+  assert.deepEqual(plain(expired.chrome._.storage.session.incognitoAutoPauses), {});
 });
 
 test('a pause that lands before the check cancels it', async () => {

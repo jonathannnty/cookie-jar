@@ -21,6 +21,8 @@
   const LOCKING = new Set(['hidden', 'clip']);
   // checkVisibility's options, also by the names Chrome 120 knows them by.
   const VISIBLE = { opacityProperty: true, visibilityProperty: true, checkOpacity: true, checkVisibilityCSS: true };
+  // For a layer's content: rendered, and not hidden by visibility. Opacity does not count.
+  const RENDERED = { visibilityProperty: true, checkVisibilityCSS: true };
   // How deep layerAt and layersAt follow shadow roots into one another.
   const MAX_SHADOW_DEPTH = 32;
 
@@ -143,8 +145,41 @@
     return false;
   }
 
-  // What isCoverCandidate needs to know about a layer, from its computed style, its box,
-  // its ARIA attributes and the length of its text, its open shadow roots' included.
+  // Whether a node has text of its own: a child text node with more than whitespace.
+  function ownsText(node) {
+    for (const child of node.childNodes) if (child.nodeType === 3 && /\S/.test(child.data)) return true;
+    return false;
+  }
+
+  // The content an element holds itself, as describe's field for it: its own text (or its
+  // open shadow root's), else a control, a busy marker or media; null when none.
+  function contentOf(el) {
+    if (ownsText(el) || (el.shadowRoot && ownsText(el.shadowRoot))) return 'hasText';
+    if (el.matches(INTERACTIVE)) return 'hasInteractive';
+    if (el.matches(BUSY)) return 'busy';
+    if (el.matches(MEDIA)) return 'hasMedia';
+    return null;
+  }
+
+  // The field of the first element, el or under it (in open shadow roots too), that holds
+  // content which renders: checkVisibility, on display and visibility. null when none does.
+  function firstRendered(el) {
+    const stack = [el];
+    while (stack.length) {
+      const node = stack.pop();
+      const field = contentOf(node);
+      if (field && node.checkVisibility(RENDERED)) return field;
+      const next = node.shadowRoot ? [...node.shadowRoot.children, ...node.children] : [...node.children];
+      for (let i = next.length - 1; i >= 0; i--) stack.push(next[i]);
+    }
+    return null;
+  }
+
+  // What isCoverCandidate needs to know about a layer: first what its computed style, box,
+  // ARIA attributes and the focus tell; then, only if those leave it a possible cover,
+  // whether it holds content the person can see (spec 5.4; the engine's hide leaves a
+  // banner's text and controls in the page, unrendered). That reading stops at the first
+  // rendered match: its field is true, and the content fields not read are null.
   function describe(el, win) {
     const style = win.getComputedStyle(el);
     const box = el.getBoundingClientRect();
@@ -152,21 +187,24 @@
     const vh = win.innerHeight;
     const width = Math.max(0, Math.min(box.right, vw) - Math.max(box.left, 0));
     const height = Math.max(0, Math.min(box.bottom, vh) - Math.max(box.top, 0));
-    const scopes = [el, ...shadowRootsIn(el)];
-    const holds = (selector) => el.matches(selector) || scopes.some((scope) => scope.querySelector(selector) !== null);
     const role = el.getAttribute('role');
-    return {
+    const d = {
       tag: el.localName,
       position: style.position,
       isDialog: el.localName === 'dialog' || role === 'dialog' || role === 'alertdialog',
       ariaModal: el.getAttribute('aria-modal') === 'true',
       coverage: vw > 0 && vh > 0 ? (width * height) / (vw * vh) : 0,
-      hasText: scopes.some((scope) => (scope.textContent || '').trim().length > 0),
-      hasInteractive: holds(INTERACTIVE),
+      hasText: null,
+      hasInteractive: null,
       containsFocus: holdsFocus(el, win.document),
-      busy: holds(BUSY),
-      hasMedia: scopes.some((scope) => scope.querySelector(MEDIA) !== null) || /url\(/i.test(style.backgroundImage || ''),
+      busy: null,
+      hasMedia: null,
     };
+    const none = { hasText: false, hasInteractive: false, busy: false, hasMedia: false };
+    if (!isCoverCandidate({ ...d, ...none })) return d;
+    if (/url\(/i.test(style.backgroundImage || '')) return { ...d, hasMedia: true };
+    const field = firstRendered(el);
+    return field ? { ...d, [field]: true } : { ...d, ...none };
   }
 
   // Whether the page cannot scroll now: html or body hides or clips vertical overflow, or

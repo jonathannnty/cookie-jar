@@ -236,6 +236,19 @@ const CJPauses = (() => {
     return removeStylesReached(new Set([site]), incognitoOnly);
   }
 
+  // A new automatic pause of site (CJPageCheck): the engine's style elements (ids) leave
+  // every showing frame of each open tab of its store (incognito or not) whose top page
+  // is on the site, but exceptTabId's. Unlike a pause of the person's, it does not reach
+  // a page where the site is only a frame (spec 5.8 "Scope").
+  async function removeEngineStylesForTopSite(site, incognito, ids, exceptTabId) {
+    const tabs = (await openTabs()).filter((tab) => Boolean(tab.incognito) === incognito && tab.id !== exceptTabId);
+    await Promise.all(tabs.map(async (tab) => {
+      const frames = await framesReached(tab.id, new Set([site]));
+      // Its top frame is among them only when its top page is on the site.
+      if (frames.some((f) => f.parentFrameId === -1)) await removeEngineStyles(tab.id, frames.map((f) => f.documentId), ids);
+    }));
+  }
+
   // A page back from the back/forward cache, whose own site is not paused: engine
   // styles leave the frames of sites paused (for the tab's incognito state) while it
   // sat in the cache, where executeScript could not reach it.
@@ -282,6 +295,6 @@ const CJPauses = (() => {
 
   return {
     migrate, effective, list, pause, resume, importSites, removeEngineStyles, removeEngineStylesForSite,
-    removeEngineStylesInPausedFrames, onStorageChanged, heldState,
+    removeEngineStylesForTopSite, removeEngineStylesInPausedFrames, onStorageChanged, heldState,
   };
 })();

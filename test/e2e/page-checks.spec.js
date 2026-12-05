@@ -1,9 +1,9 @@
 // The covered-page and locked-page checks (R4; stories D2 and E6). After the engine
 // hides a banner, a page left covered by a layer that came with the banner (even one
-// that lay beneath it), or left locked by the hide, gets the banner back (the engine's
-// style leaves), banner handling goes off for its site for 7 days, and the tab shows
-// '!'. A web app's own lock and its full-screen root are left alone. content.js
-// answers in documents with no body.
+// that lay beneath it, or a wrapper whose only content the hide took away), or left
+// locked by the hide, gets the banner back (the engine's style leaves), banner handling
+// goes off for its site for 7 days, and the tab shows '!'. A web app's own lock and its
+// full-screen root are left alone. content.js answers in documents with no body.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -48,6 +48,31 @@ async function waitForAutoPause(site, timeout = 15000) {
 const hasEngineStyle = (page) => page.evaluate(() => Boolean(document.querySelector('style#autoconsent-css-rules')));
 const policyOf = (tabId) => ctx.sw.evaluate((id) => CJPolicy.forTab(id), tabId);
 
+// From now on the worker notes, by tab, each GET_PAGE_STATE sample it sends: its
+// chrome.tabs.sendMessage is wrapped once, and still sends every message.
+const watchSamples = () => ctx.sw.evaluate(() => {
+  if (self.cjSamples) return;
+  self.cjSamples = [];
+  const send = chrome.tabs.sendMessage;
+  chrome.tabs.sendMessage = function sendMessage(tabId, message, ...rest) {
+    if (message && message.type === 'GET_PAGE_STATE' && message.op === 'sample') self.cjSamples.push(tabId);
+    return send.call(this, tabId, message, ...rest);
+  };
+});
+const samplesOf = (tabId) => ctx.sw.evaluate((id) => self.cjSamples.filter((sampled) => sampled === id).length, tabId);
+
+// The number of samples sent to the tab once there are count; an error if there are
+// fewer after timeout ms.
+async function waitForSamples(tabId, count, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const sent = await samplesOf(tabId);
+    if (sent >= count) return sent;
+    if (Date.now() >= deadline) throw new Error(`${sent} samples of tab ${tabId} after ${timeout} ms, not ${count}`);
+    await sleep(200);
+  }
+}
+
 // Opens path on host and waits until the engine is done with the page's banner (cmp).
 async function openDone(t, host, path, cmp) {
   const page = await ctx.context.newPage();
@@ -84,6 +109,12 @@ test('cmp-wall-backdrop: a backdrop that lay beneath a full-viewport banner, lef
   assert.equal(await page.locator('#cwarn-backdrop').isVisible(), true, "the page's own backdrop is left as it is");
 });
 
+test('cmp-wrapper-backdrop: a wrapper left over the page, whose only content the hide took away, brings the banner back', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openDone(t, 'wrap.test', '/cmp-wrapper-backdrop.html', 'cwarn');
+  await assertSteppedBack(page, tabId, 'wrap.test', 'auto-page-covered');
+  assert.equal(await page.locator('#cwarn-wrapper').isVisible(), true, "the page's own wrapper is left as it is");
+});
+
 test('cmp-cosmetic-lock: a lock the hide left brings the banner back, and banners go off for the site', { timeout: 90000 }, async (t) => {
   const { page, tabId } = await openDone(t, 'lock.test', '/cmp-cosmetic-lock.html', 'cwarn');
   await assertSteppedBack(page, tabId, 'lock.test', 'auto-page-locked');
@@ -109,9 +140,13 @@ test("scroll-lock-after-mount: an app's own lock is left as it is", { timeout: 9
 });
 
 test('fullscreen-app-cmp: a full-screen app root is not a cover: the banner is rejected and nothing else happens', { timeout: 90000 }, async (t) => {
+  await watchSamples();
   const { page, tabId } = await openDone(t, 'app.test', '/fullscreen-app-cmp.html', 'truyo');
   assert.match(await page.evaluate(() => document.cookie), /consent=rejected/, 'the banner was rejected');
-  await sleep(6500); // the checks have run: 1.5 s, then two samples 3 s apart
+  // The check has run: 1.5 s after the banner, sample A, then sample B 3 s later.
+  await waitForSamples(tabId, 2);
+  await sleep(1000); // the verdict on sample B
+  assert.equal(await samplesOf(tabId), 2, 'samples A and B');
   assert.equal(await autoPauseOf('app.test'), null);
   assert.equal(await page.locator('#app').isVisible(), true, 'the app root shows');
   assert.equal((await readTab(ctx.sw, tabId)).mark, null);

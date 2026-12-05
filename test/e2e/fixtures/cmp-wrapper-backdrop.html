@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Book shop</title>
+<!-- E6 with a wrapper: the cookie warning the engine's cosmetic "cwarn" rule recognises
+     (#cwarn-box holding #cwarn-button, as in cwarn.html) sits inside #cwarn-wrapper,
+     which is fixed over the whole viewport with a backdrop colour and no content of its
+     own. The rule's opt-out hides only the box, so the wrapper is left covering the
+     page: it still holds the box's text and button, but the person sees none of it. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #cwarn-wrapper {
+    position: fixed; inset: 0; z-index: 1000; background: rgba(0, 0, 0, 0.5);
+    display: flex; align-items: center; justify-content: center;
+  }
+  #cwarn-box { background: #fff; padding: 24px; max-width: 360px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Book shop</h1>
+  <p>Novels, maps and atlases.</p>
+</main>
+<div id="cwarn-wrapper">
+  <div id="cwarn-box">
+    <p>This site uses cookies.</p>
+    <button type="button" id="cwarn-button">OK</button>
+  </div>
+</div>
+</body>
+</html>

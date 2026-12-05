@@ -95,18 +95,21 @@ function under(children) {
   return out;
 }
 
-// What elements, shadow roots and the document share: their light tree's text and queries.
+// What elements, shadow roots and the document share: their light tree's children, child
+// nodes (a text node of their own text first), text and queries.
 function tree(node, children, ownText = '') {
   for (const child of children) child.parentElement = node.nodeType === 1 ? node : null;
+  node.children = children;
+  node.childNodes = [...(ownText ? [{ nodeType: 3, data: ownText }] : []), ...children];
   Object.defineProperty(node, 'textContent', { get: () => ownText + children.map((child) => child.textContent).join('') });
   node.querySelectorAll = (selector) => under(children).filter((d) => matches(d, selector));
   node.querySelector = (selector) => node.querySelectorAll(selector)[0] || null;
   return node;
 }
 
-// An element. box: [left, top, width, height]. shadow: {children, hits(x, y), all(x, y)}
-// for an open shadow root whose elementFromPoint answers with hits, and whose
-// elementsFromPoint answers with all.
+// An element. box: [left, top, width, height]. shadow: {children, text, hits(x, y),
+// all(x, y)} for an open shadow root (with text of its own, if given) whose
+// elementFromPoint answers with hits, and whose elementsFromPoint answers with all.
 function el(localName, { style = {}, box = [0, 0, 0, 0], attrs = {}, text = '', children = [], shadow = null, modal = false } = {}) {
   const node = {
     nodeType: 1, localName, children, modal, parentElement: null, shadowRoot: null, root: null,
@@ -119,13 +122,22 @@ function el(localName, { style = {}, box = [0, 0, 0, 0], attrs = {}, text = '', 
       return top.root || top;
     },
     matches: (selector) => matches(node, selector),
-    // As Chrome's: no box (display none), or invisible when the options ask.
-    checkVisibility: (o = {}) => node.computed.display !== 'none'
-      && !((o.visibilityProperty || o.checkVisibilityCSS) && node.computed.visibility !== 'visible'),
+    // As Chrome's: false with no box (display: none on it or on an ancestor, across
+    // shadow hosts), or, when the options ask, when its visibility is not visible. Its
+    // visibility is its own style's, else the nearest ancestor's that sets one (it inherits).
+    checkVisibility: (o = {}) => {
+      let visibility;
+      for (let n = node; n; n = n.parentElement || n.getRootNode().host || null) {
+        if (n.computed.display === 'none') return false;
+        if (visibility === undefined) visibility = n.ownVisibility;
+      }
+      return !((o.visibilityProperty || o.checkVisibilityCSS) && (visibility || 'visible') !== 'visible');
+    },
+    ownVisibility: style.visibility,
   };
   tree(node, children, text);
   if (shadow) {
-    const root = tree({ nodeType: 11, host: node, activeElement: shadow.activeElement || null }, shadow.children);
+    const root = tree({ nodeType: 11, host: node, activeElement: shadow.activeElement || null }, shadow.children, shadow.text);
     root.elementFromPoint = (x, y) => (shadow.hits ? shadow.hits(x, y) : null);
     root.elementsFromPoint = (x, y) => (shadow.all ? shadow.all(x, y) : []);
     for (const child of shadow.children) child.root = root;
@@ -295,6 +307,88 @@ test('describe: geometry, ARIA, text, controls, media, busy and focus, inside op
   const host = el('cj-field', { shadow: { children: [inShadow], activeElement: inShadow } });
   assert.equal(describe(layer({ children: [host] }), { activeElement: host }).containsFocus, true, 'focus in a shadow root under it');
   assert.equal(describe(layer(), { activeElement: field }).containsFocus, false, 'focus elsewhere');
+});
+
+// The engine's hide rule (vendor/autoconsent): display: none, a low z-index and no
+// pointer events, on the banner box. Here the box sits in a fixed full-viewport wrapper
+// with a backdrop colour and no content of its own (story E6).
+const HIDE = { display: 'none', zIndex: '-1', pointerEvents: 'none' };
+const wrapperOf = (boxStyle, content = [el('p', { text: 'This site uses cookies.' }), el('button', { text: 'OK' })]) => el('div', {
+  style: { ...FIXED, backgroundColor: 'rgba(0, 0, 0, 0.5)' }, box: FULL, children: [el('div', { style: boxStyle, children: content })],
+});
+const described = (node) => K.describe(node, page({ body: el('body', { children: [node] }) }).win);
+const contentOf = (d) => [d.hasText, d.hasInteractive, d.busy, d.hasMedia];
+
+test('describe counts only rendered content: a wrapper whose text and button sit in a hidden box is a cover candidate', () => {
+  const textless = {
+    tag: 'div', position: 'fixed', isDialog: false, ariaModal: false, coverage: 1, hasText: false,
+    hasInteractive: false, containsFocus: false, busy: false, hasMedia: false,
+  };
+  for (const [boxStyle, label] of [[HIDE, 'display: none'], [{ visibility: 'hidden' }, 'visibility: hidden']]) {
+    const d = described(wrapperOf(boxStyle));
+    assert.deepEqual(d, textless, label);
+    assert.equal(K.isCoverCandidate(d), true, label);
+  }
+  const shown = described(wrapperOf({}));
+  assert.equal(shown.hasText, true, 'with the box shown, its text counts');
+  assert.equal(K.isCoverCandidate(shown), false);
+});
+
+test('describe: text, controls, busy markers and media count only where the element holding them renders', () => {
+  for (const [field, content] of [
+    ['hasText', () => el('p', { text: 'This site uses cookies.' })],
+    ['hasInteractive', () => el('button')],
+    ['busy', () => el('div', { attrs: { role: 'progressbar' } })],
+    ['hasMedia', () => el('img')],
+  ]) {
+    for (const boxStyle of [HIDE, { visibility: 'hidden' }]) {
+      assert.deepEqual(contentOf(described(wrapperOf(boxStyle, [content()]))), [false, false, false, false], `${field}, ${JSON.stringify(boxStyle)}`);
+    }
+    assert.equal(described(wrapperOf({}, [content()]))[field], true, `${field}, shown`);
+  }
+  // A child that sets visibility: visible again shows inside an invisible box.
+  const shownAgain = described(wrapperOf({ visibility: 'hidden' }, [el('p', { style: { visibility: 'visible' }, text: 'Cookies' })]));
+  assert.equal(shownAgain.hasText, true);
+  // Text right in a shadow root renders as its host's: it counts where the host renders.
+  for (const [boxStyle, rendered] of [[{}, true], [HIDE, false]]) {
+    const host = el('cj-notice', { shadow: { children: [], text: 'This site uses cookies.' } });
+    assert.equal(described(wrapperOf(boxStyle, [host])).hasText, rendered, JSON.stringify(boxStyle));
+  }
+});
+
+test('describe asks checkVisibility about display and visibility, by both names, and not about opacity', () => {
+  const text = el('p', { text: 'This site uses cookies.' });
+  const options = [];
+  text.checkVisibility = (o) => { options.push(o); return true; };
+  assert.equal(described(wrapperOf({}, [text])).hasText, true);
+  assert.deepEqual(options.map((o) => [o.opacityProperty, o.visibilityProperty, o.checkOpacity, o.checkVisibilityCSS]),
+    [[undefined, true, undefined, true]]);
+});
+
+test('describe reads the cheap fields first, and stops at the first rendered match', () => {
+  // Each element under the layer notes when it is asked whether it renders.
+  const asked = [];
+  const watched = (node) => {
+    const check = node.checkVisibility;
+    node.checkVisibility = (o) => { asked.push(node.localName); return check(o); };
+    return node;
+  };
+  // A sticky header over a tenth of the viewport can never be a cover: what it holds is not read.
+  const header = described(el('header', {
+    style: { position: 'sticky' }, box: [0, 0, 800, 60], children: [watched(el('a', { attrs: { href: '/' }, text: 'Home' }))],
+  }));
+  assert.deepEqual([header.coverage, ...contentOf(header)], [0.1, null, null, null, null]);
+  assert.deepEqual(asked, []);
+  // A full-screen app root: hidden text is passed over, and the first rendered text ends the reading.
+  const app = described(el('div', {
+    style: FIXED, box: FULL, children: [
+      watched(el('div', { style: HIDE, text: 'Settings' })),
+      watched(el('h1', { text: 'Board' })),
+      watched(el('button', { text: 'New card' })),
+    ],
+  }));
+  assert.deepEqual(contentOf(app), [true, null, null, null]);
+  assert.deepEqual(asked, ['div', 'h1']);
 });
 
 test('isLockedNow: html or body hides or clips vertical overflow, or body is fixed; no body is not locked', () => {
