@@ -1,0 +1,146 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadScripts } from './helpers/load.js';
+
+const loaded = loadScripts([
+  'vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/prefs.js',
+  'utils/cookie-classifier.js', 'utils/cookie-rules.js',
+], {}, ['CookieJarRules', 'CookieClassifier', 'CookiePrefs', 'CookieJarSite']);
+const { CookieClassifier, CookiePrefs, CookieJarSite } = loaded;
+const R = loaded.CookieJarRules;
+
+// Objects built inside the vm context have another realm's prototypes; compare as plain data.
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+const NOW = Date.UTC(2026, 11, 4);
+const FAR = NOW / 1000 + 400 * 86400;
+const days = (n) => NOW / 1000 + n * 86400;
+
+// Third-party on purpose: only an explicit floor pattern or isKept keeps the cookie.
+const classify = (name, domain) => CookieClassifier.classifyCookie({ name, domain, expirationDate: FAR }, 'unrelated.test');
+const ctx = (name, domain, extra) => ({ name, domain, site: CookieJarSite.siteOf(domain), expirationDate: FAR, now: NOW, ...extra });
+
+const simpleStrict = CookiePrefs.mergePrefs({ mode: 'simple', simple: { necessary: true, optional: false, functional: false } });
+const advancedAllOff = CookiePrefs.mergePrefs({ mode: 'advanced', categories: { tracking: false, advertising: false, analytics: false, functional: false, 'third-party': false, unknown: false } });
+const patternsMatchingEverything = { domains: [], maxAgeDays: 0, blockedPatterns: ['*'] };
+const noRules = { domains: [], maxAgeDays: null, blockedPatterns: [] };
+
+const del = (name, domain, prefs, rules, extra) => R.shouldDelete(classify(name, domain), prefs, rules, ctx(name, domain, extra));
+
+const MUST_KEEP = [ // C1, C3, B11: bot defence, load balancer, queue, payment, CDN, consent, sign-in
+  ['__cf_bm', '.example.com'], ['cf_clearance', '.example.com'], ['_abck', '.shop.com'], ['bm_sz', '.shop.com'],
+  ['AWSALB', 'app.com'], ['AWSALBCORS', 'app.com'], ['QueueITAccepted-SDFrts345E-V3_x', '.tickets.com'],
+  ['__stripe_mid', '.shop.com'], ['__stripe_sid', '.shop.com'], ['OptanonConsent', '.news.com'],
+  ['euconsent-v2', '.news.com'], ['CookieConsent', 'site.com'], ['c_user', '.facebook.com'], ['xs', '.facebook.com'],
+  ['datr', '.facebook.com'], ['sb', '.facebook.com'], ['test_cookie', '.example.com'], ['MUID', '.office.com'],
+];
+for (const [name, domain] of MUST_KEEP) test(`kept in every mode: ${name}`, () => {
+  for (const prefs of [simpleStrict, advancedAllOff]) {
+    assert.equal(R.shouldDelete(classify(name, domain), prefs, patternsMatchingEverything, ctx(name, domain)), false);
+  }
+});
+
+test('the rest of the keep list: MUIDB and MC1 on Microsoft sites, MUID elsewhere is not kept', () => {
+  for (const [n, d] of [['MUIDB', '.office.com'], ['MC1', '.cloud.microsoft'], ['MUID', 'cloud.microsoft']]) {
+    assert.equal(R.isKept(n, d), true, n + d);
+    assert.equal(del(n, d, simpleStrict, patternsMatchingEverything), false, n + d);
+  }
+  assert.equal(R.isKept('MUID', '.bing.com'), false);
+  assert.equal(R.isKept('MUID', null), false);
+  assert.equal(R.isKept('test_cookie', null), true);
+  assert.equal(R.isKept('test_cookie', '.doubleclick.net'), false);
+});
+
+test('FLOOR and TRACKERS are exposed', () => {
+  assert.deepEqual(plain([...R.FLOOR].sort()), ['authentication', 'necessary', 'session']);
+  assert.deepEqual(plain([...R.TRACKERS].sort()), ['advertising', 'analytics', 'tracking']);
+});
+
+test('test_cookie on doubleclick.net is deleted as advertising', () => {
+  assert.equal(classify('test_cookie', '.doubleclick.net').category, 'advertising');
+  assert.equal(del('test_cookie', '.doubleclick.net', simpleStrict, noRules), true);
+  assert.equal(del('test_cookie', '.doubleclick.net', CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } }), noRules), false);
+});
+
+test('functional kept in Simple by default, deleted when simple.functional is false', () => {
+  const keep = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: false } });
+  assert.equal(classify('lang', '.site.com').category, 'functional');
+  assert.equal(del('lang', '.site.com', keep, noRules), false);
+  assert.equal(del('lang', '.site.com', simpleStrict, noRules), true);
+  const adv = (f) => CookiePrefs.mergePrefs({ mode: 'advanced', categories: { functional: f } });
+  assert.equal(del('lang', '.site.com', adv(false), noRules), true);
+  assert.equal(del('lang', '.site.com', adv(true), noRules), false);
+});
+
+test('age rule deletes a long-lived tracker but never functional or floor cookies', () => {
+  const prefs = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const rules = { domains: [], maxAgeDays: 30, blockedPatterns: [] };
+  assert.equal(del('_ga', '.site.com', prefs, rules, { expirationDate: days(400) }), true);
+  assert.equal(del('_ga', '.site.com', prefs, rules, { expirationDate: days(10) }), false);
+  assert.equal(del('lang', '.site.com', prefs, rules, { expirationDate: days(400) }), false);
+  assert.equal(del('OptanonConsent', '.site.com', prefs, rules, { expirationDate: days(400) }), false);
+  assert.equal(del('_ga', '.site.com', prefs, rules, { expirationDate: undefined }), false);
+});
+
+test('blocked pattern uses glob semantics and deletes non-floor cookies', () => {
+  const prefs = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const rules = { domains: [], maxAgeDays: null, blockedPatterns: ['_ga*'] };
+  assert.equal(del('_ga_ABC', '.site.com', prefs, rules), true);
+  assert.equal(del('lang', '.site.com', prefs, rules), false);
+  assert.equal(R.patternToRegex('a.b*?').test('A.bxyz'), true);
+  assert.equal(R.patternToRegex('a.b').test('axb'), false);
+  assert.equal(R.patternToRegex('a(b)').test('a(b)'), true);
+});
+
+test('per-site chip decides before patterns and mode', () => {
+  const rules = { domains: [{ domain: 'shop.com', overrides: { tracking: true } }], blockedPatterns: ['*'], maxAgeDays: 0 };
+  assert.equal(del('_fbp', '.shop.com', simpleStrict, rules), false);
+  assert.equal(del('_fbp', '.other.com', simpleStrict, rules), true);
+  const optional = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const off = { domains: [{ domain: 'shop.com', overrides: { analytics: false } }], blockedPatterns: [], maxAgeDays: null };
+  assert.equal(del('_ga', '.shop.com', optional, off), true);
+});
+
+test('per-site overrides ignore non-boolean values and floor categories', () => {
+  const rules = { domains: [{ domain: 'shop.com', overrides: { tracking: 'yes', session: false, necessary: false } }] };
+  assert.equal(del('_fbp', '.shop.com', simpleStrict, rules), true);
+  assert.equal(del('__cf_bm', '.shop.com', simpleStrict, rules), false);
+});
+
+test('missing or partial customRules count as empty', () => {
+  assert.equal(del('_ga', '.site.com', simpleStrict, undefined), true);
+  assert.equal(del('_ga', '.site.com', simpleStrict, {}), true);
+  assert.equal(del('_ga', '.site.com', simpleStrict, null), true);
+});
+
+test('autoApply off deletes nothing', () => {
+  const prefs = CookiePrefs.mergePrefs({ ...simpleStrict, autoApply: false });
+  assert.equal(del('_ga', '.site.com', prefs, patternsMatchingEverything), false);
+});
+
+test('migrateCustomRules normalises, merges, drops suffixes, wildcards and floor overrides', () => {
+  const { rules, changed } = R.migrateCustomRules({ domains: [
+    { domain: 'https://www.shop.com/x', overrides: { tracking: true, session: false } },
+    { domain: 'shop.com', overrides: { analytics: false } }, { domain: 'co.uk', overrides: {} }, { domain: '*.ads.com', overrides: {} },
+  ], maxAgeDays: null, blockedPatterns: [] });
+  assert.equal(changed, true);
+  assert.deepEqual(plain(rules.domains), [{ domain: 'shop.com', overrides: { tracking: true, analytics: false } }]);
+});
+
+test('migrateCustomRules: later wins, clean input unchanged, bad input passed through', () => {
+  const merged = R.migrateCustomRules({ domains: [
+    { domain: 'a.com', overrides: { tracking: true, functional: 'x' } },
+    { domain: 'b.com', overrides: {} },
+    { domain: '.a.com', overrides: { tracking: false } },
+  ], maxAgeDays: 5, blockedPatterns: ['x'] });
+  assert.deepEqual(plain(merged.rules.domains), [
+    { domain: 'a.com', overrides: { tracking: false } }, { domain: 'b.com', overrides: {} },
+  ]);
+  assert.equal(merged.rules.maxAgeDays, 5);
+  assert.deepEqual(plain(merged.rules.blockedPatterns), ['x']);
+  const clean = { domains: [{ domain: 'a.com', overrides: { tracking: true } }], maxAgeDays: null, blockedPatterns: [] };
+  assert.equal(R.migrateCustomRules(clean).changed, false);
+  assert.deepEqual(plain(R.migrateCustomRules(null)), { rules: null, changed: false });
+  const nodomains = { maxAgeDays: 1 };
+  assert.deepEqual(plain(R.migrateCustomRules(nodomains)), { rules: nodomains, changed: false });
+});

@@ -1,0 +1,71 @@
+'use strict';
+
+// One decision for "should this cookie be deleted?", used by every cookie path.
+// The floor (necessary, session, authentication) and the keep list can never be
+// deleted, whatever the patterns, age rule, per-site chips, imports or mode say.
+// Needs CookieJarSite (utils/site.js); it does not call chrome.* itself.
+const CookieJarRules = (() => {
+  const FLOOR = new Set(['necessary', 'session', 'authentication']);
+  const TRACKERS = new Set(['tracking', 'advertising', 'analytics']);
+  const CHIP_CATEGORIES = ['tracking', 'advertising', 'analytics', 'functional'];
+  const MICROSOFT_SITES = new Set(['office.com', 'cloud.microsoft']);
+  const MICROSOFT_KEPT = new Set(['MUID', 'MC1', 'MUIDB']);
+
+  // Cookies that look like tracking by name but a site needs. test_cookie is
+  // doubleclick.net's ad probe, but other sites use the name to check cookies work.
+  function isKept(name, domain) {
+    const site = CookieJarSite.siteOf(domain);
+    if (name === 'test_cookie') return site !== 'doubleclick.net';
+    if (MICROSOFT_KEPT.has(name)) return MICROSOFT_SITES.has(site);
+    return false;
+  }
+
+  // Glob patterns: `*` any run, `?` one character; whole name, case-insensitive.
+  function patternToRegex(pattern) {
+    const escaped = String(pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+    return new RegExp('^' + escaped + '$', 'i');
+  }
+
+  function shouldDelete(classification, prefs, customRules, ctx) {
+    if (prefs && prefs.autoApply === false) return false;
+    const category = classification && classification.category;
+    if (FLOOR.has(category) || isKept(ctx.name, ctx.domain)) return false;
+
+    const rules = customRules || {};
+    const domains = Array.isArray(rules.domains) ? rules.domains : [];
+    const rule = domains.find((r) => r && r.domain === ctx.site);
+    const chip = rule && rule.overrides && CHIP_CATEGORIES.includes(category) ? rule.overrides[category] : undefined;
+    if (typeof chip === 'boolean') return !chip;
+
+    const patterns = Array.isArray(rules.blockedPatterns) ? rules.blockedPatterns : [];
+    if (patterns.some((p) => patternToRegex(p).test(ctx.name))) return true;
+    if (category !== 'functional' && Number.isFinite(rules.maxAgeDays) && typeof ctx.expirationDate === 'number' &&
+        ctx.expirationDate * 1000 - ctx.now > rules.maxAgeDays * 86400 * 1000) return true;
+
+    if (prefs.mode === 'advanced') {
+      return (TRACKERS.has(category) || category === 'functional') && prefs.categories[category] === false;
+    }
+    if (TRACKERS.has(category)) return !prefs.simple.optional;
+    if (category === 'functional') return prefs.simple.functional === false;
+    return false;
+  }
+
+  function migrateCustomRules(rules) {
+    if (!rules || !Array.isArray(rules.domains)) return { rules, changed: false };
+    const bySite = new Map();
+    for (const entry of rules.domains) {
+      const site = CookieJarSite.normaliseSiteInput(entry && entry.domain);
+      if (!site) continue;
+      if (!bySite.has(site)) bySite.set(site, {});
+      const merged = bySite.get(site);
+      const overrides = (entry.overrides && typeof entry.overrides === 'object') ? entry.overrides : {};
+      for (const key of CHIP_CATEGORIES) {
+        if (typeof overrides[key] === 'boolean') merged[key] = overrides[key];
+      }
+    }
+    const domains = [...bySite].map(([domain, overrides]) => ({ domain, overrides }));
+    return { rules: { ...rules, domains }, changed: JSON.stringify(domains) !== JSON.stringify(rules.domains) };
+  }
+
+  return { FLOOR, TRACKERS, isKept, patternToRegex, shouldDelete, migrateCustomRules };
+})();

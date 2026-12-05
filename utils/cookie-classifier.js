@@ -94,8 +94,18 @@ const CookieClassifier = (() => {
       // TrustArc consent record
       /^notice_gdpr_prefs$/, /^notice_preferences$/, /^TAconsentID$/, /^cmapi_gtm_bl$/,
       /^gdpr/i, /^usprivacy$/, /^cc_cookie$/,
+      // Akamai Bot Manager sensor and session cookies (bot defence; removing them re-triggers challenges)
+      /^_abck$/, /^bm_sz$/,
+      // Queue-it waiting room: records that the visitor was admitted from the queue
+      /^QueueITAccepted-/,
+      // Stripe fraud prevention: machine and session identifiers needed for payments
+      /^__stripe_mid$/, /^__stripe_sid$/,
+      // Facebook browser integrity and security checks (not used for ads)
+      /^datr$/, /^sb$/,
     ],
     authentication: [
+      // Facebook sign-in: c_user is the logged-in user id, xs is the session token
+      /^c_user$/, /^xs$/,
       /^(auth|access|id|refresh|api|bearer|jwt)[-_]?token$/i,
       /^JSESSIONID$/, /^PHPSESSID$/, /^ASPSESSIONID/,
       /^laravel_session$/, /^laravel_token$/, /^rails_session$/, /^flask_session$/,
@@ -164,16 +174,16 @@ const CookieClassifier = (() => {
     advertising: [
       /^IDE$/, /^DSID$/, /^test_cookie$/, /^__gads$/, /^__gpi$/,
       /^_ttp$/, /^ttcsid$/, /^_rdt_uuid$/, /^_rdt_cid$/,
-      /^_gcl_aw$/, /^_gcl_dc$/, /^_gcl_gb$/, /^_gac_/,
+      /^_gcl_aw$/, /^_gcl_dc$/, /^_gcl_gb$/, /^_gcl_au$/, /^_gac_/,
     ],
     tracking: [
-      /^_fbp$/, /^_fbc$/, /^fr$/, /^datr$/, /^sb$/, /^c_user$/, /^xs$/, /^wd$/,
+      /^_fbp$/, /^_fbc$/, /^fr$/, /^wd$/,
       /^MUID$/, /^MUIDB$/, /^WT_FPC$/, /^MC1$/,
       /^_clck$/, /^_clsk$/,
       /^_hjIncluded/, /^_hjFirstSeen/, /^_hjAbsoluteSession/,
       /^_tt_enable_cookie$/,
       /^ajs_/,
-      /^intercom[-_]/, /^_intercom/,
+      /^intercom[-_](?!session-|id-|device-id-)/, /^_intercom/,
       /^_mkto_trk$/, /^hubspotutk$/, /^__hstc$/, /^__hssc$/, /^__hssrc$/,
       /^ki_[ru]$/,
       /^_uetsid$/, /^_uetvid$/, /^_uetmsclkid$/,
@@ -191,6 +201,8 @@ const CookieClassifier = (() => {
       /^currency$/i, /^timezone$/i,
       /^(user[-_])?preferences$/i,
       /^font[-_]size$/i,
+      // Intercom messenger session, visitor and device ids (needed for the chat to work)
+      /^intercom-session-/, /^intercom-id-/, /^intercom-device-id-/,
     ],
   };
 

@@ -33,3 +33,22 @@ for (const name of CONSENT_COOKIES) {
     assert.equal(category, 'necessary', `${name} -> ${category} (expected 'necessary')`);
   });
 }
+
+// Task 12: reclassifications. Classified third-party to a different site, so only
+// an explicit pattern (not the first-party session fallback) can produce the result.
+const RECLASSIFIED = {
+  authentication: ['c_user', 'xs', 'sb-abc-auth-token'],
+  necessary: ['datr', 'sb', '_abck', 'bm_sz', 'QueueITAccepted-SDFrts345E-V3_x', '__stripe_mid', '__stripe_sid'],
+  tracking: ['fr', '_fbp', '_fbc', 'wd', 'intercom-foo', '_intercom_x'],
+  functional: ['intercom-session-abc', 'intercom-id-abc', 'intercom-device-id-abc'],
+  advertising: ['_gcl_au'],
+};
+for (const [expected, names] of Object.entries(RECLASSIFIED)) {
+  for (const name of names) {
+    test(`"${name}" classifies as ${expected}`, () => {
+      const { category } = CookieClassifier.classifyCookie(
+        { name, domain: '.example.com', expirationDate: Date.now() / 1000 + 86400 }, 'unrelated.test');
+      assert.equal(category, expected);
+    });
+  }
+}
