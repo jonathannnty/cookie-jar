@@ -45,23 +45,29 @@ const CJPolicy = (() => {
     return CJState.writer.run(() => CJTabs.getTab(tabId));
   }
 
-  // The tab's top page: the record's once a commit or a top-frame init has set
-  // topUrl (incognito is set with it), otherwise the tab's as Chrome reports it.
-  async function topOf(tabId) {
+  // The tab's top page and whether the tab is incognito. Each field of hint wins
+  // when given: an engine message's sender shows the page committed when it was
+  // sent, which the record may not show yet (webNavigation.onCommitted can come
+  // later). Then the record's, once a commit or a top-frame init has set topUrl
+  // (incognito is set with it); then the tab's as Chrome reports it.
+  async function topOf(tabId, hint) {
     const record = await recordOf(tabId);
-    if (record && record.topUrl) return { record, topUrl: record.topUrl, incognito: Boolean(record.incognito) };
-    try {
-      const tab = await chrome.tabs.get(tabId);
-      return { record, topUrl: tab.url || null, incognito: Boolean(tab.incognito) };
-    } catch (_) {
-      return { record, topUrl: null, incognito: Boolean(record && record.incognito) };
+    const known = Boolean(record && record.topUrl);
+    let topUrl = hint.topUrl || (known ? record.topUrl : null);
+    let incognito = typeof hint.incognito === 'boolean' ? hint.incognito : (known ? Boolean(record.incognito) : undefined);
+    if (!topUrl || incognito === undefined) {
+      let tab = null;
+      try { tab = await chrome.tabs.get(tabId); } catch (_) { /* tab gone */ }
+      if (!topUrl) topUrl = (tab && tab.url) || null;
+      if (incognito === undefined) incognito = tab ? Boolean(tab.incognito) : Boolean(record && record.incognito);
     }
+    return { record, topUrl, incognito };
   }
 
   // The decide input for a frame at url, or for the top page when url is undefined.
   // A tab with no known top page counts the frame as its own top.
-  async function inputFor(tabId, url) {
-    const [{ record, topUrl, incognito }, prefs, paused] = await Promise.all([topOf(tabId), getPrefs(), pausedSites()]);
+  async function inputFor(tabId, url, hint = {}) {
+    const [{ record, topUrl, incognito }, prefs, paused] = await Promise.all([topOf(tabId, hint), getPrefs(), pausedSites()]);
     const frameUrl = url === undefined ? topUrl : url;
     return {
       url: frameUrl,
@@ -76,8 +82,9 @@ const CJPolicy = (() => {
     };
   }
 
-  async function forFrame(tabId, url) {
-    return CookieJarPolicy.decide(await inputFor(tabId, url));
+  // hint, optional: {topUrl, incognito} from an engine message's sender (CJEngine).
+  async function forFrame(tabId, url, hint) {
+    return CookieJarPolicy.decide(await inputFor(tabId, url, hint));
   }
 
   async function forTab(tabId) {

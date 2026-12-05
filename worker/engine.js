@@ -31,13 +31,22 @@ const CJEngine = (() => {
     return chrome.tabs.sendMessage(sender.tab.id, message, { documentId: sender.documentId }).catch(() => {});
   }
 
+  // The policy for the sender's document. Its top page comes from the message, not
+  // the tab record, which may still show the page before (onCommitted can arrive
+  // after this message): a top frame is its own top page, and a sub-frame's is the
+  // tab's URL as Chrome sent it with the message.
+  async function policyFor(sender) {
+    const url = urlOf(sender);
+    const top = await CJTabs.isTopFrame(sender);
+    const hint = { topUrl: top ? url : sender.tab.url, incognito: sender.tab.incognito };
+    return { url, top, decision: await CJPolicy.forFrame(sender.tab.id, url, hint) };
+  }
+
   // The engine runs in the top frame, and in a sub-frame only where one of its
   // frame rules could match: a compact frame rule's urlPattern, or the URL check
   // of the Sourcepoint frame rule. Nowhere while the policy is not active.
   async function onInit(sender) {
-    const url = urlOf(sender);
-    const top = await CJTabs.isTopFrame(sender);
-    const decision = await CJPolicy.forFrame(sender.tab.id, url);
+    const { url, top, decision } = await policyFor(sender);
     const compact = self.autoconsentFilterCompactRules(await loadRules(), { url, mainFrame: top });
     const enabled = decision.mode === 'active'
       && (top || compact.r.length > 0 || CookieJarEngineConfig.isSourcepointFrameUrl(url));
@@ -49,7 +58,7 @@ const CJEngine = (() => {
 
   // A frame where the policy stands down gets false and nothing runs.
   async function onEval(sender, msg) {
-    const decision = await CJPolicy.forFrame(sender.tab.id, urlOf(sender));
+    const { decision } = await policyFor(sender);
     if (decision.mode !== 'active') {
       await reply(sender, { id: msg.id, type: 'evalResp', result: false });
       return;

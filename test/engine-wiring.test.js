@@ -237,3 +237,60 @@ test('policy reads the tab record after changes already queued on the writer', a
   assert.equal(frameDecision.mode, 'active'); // a read ahead of the queued change gives 'not-web'
   assert.equal(tabDecision.mode, 'active');
 });
+
+// An engine message can reach the worker before webNavigation.onCommitted has moved
+// the tab record to the new page. The decision follows the page the message came
+// from (Chrome sends the tab's committed URL with it), not the record's stale topUrl.
+const PAGE_A = 'https://a.example/';
+const PAGE_B = 'https://b.example/';
+// The sender as Chrome describes it once its tab shows tabUrl.
+const inTabOn = (sender, tabUrl) => ({ ...sender, tab: { ...sender.tab, url: tabUrl } });
+const staleRecord = (h, topUrl) => h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { topDocumentId: 'DOC-OLD', topUrl }));
+// A top frame showing url in tab 1.
+function topFrameOn(h, documentId, url) {
+  h.chrome._.setFrames(1, [{ frameId: 0, parentFrameId: -1, documentId, url }]);
+  return inTabOn(frame(0, documentId, url), url);
+}
+
+test('stale record, paused target: a top-frame init on a paused site stands down', async () => {
+  const h = setup({ sync: { pausedDomains: ['a.example'] } });
+  await staleRecord(h, PAGE_B);
+  const [reply] = await h.engine({ type: 'init', url: PAGE_A }, topFrameOn(h, 'DOC-A', PAGE_A));
+  assert.equal(reply.msg.config.enabled, false);
+  assert.equal((await h.doc('DOC-A')).engine.state, 'disabled');
+});
+
+// Reasons from the top URL alone (local-site here; the auto pauses later) are where a
+// stale record lets the engine start: paused-by-you also checks the frame's own site.
+test('stale record: a top-frame init on a local site stands down after a public page', async () => {
+  const h = setup();
+  await staleRecord(h, PAGE_B);
+  const local = 'http://localhost:3000/';
+  const [reply] = await h.engine({ type: 'init', url: local }, topFrameOn(h, 'DOC-LOCAL', local));
+  assert.equal(reply.msg.config.enabled, false);
+  assert.equal((await h.doc('DOC-LOCAL')).engine.state, 'disabled');
+});
+
+test('stale record, unpaused target: a top-frame init on an unpaused site runs', async () => {
+  const h = setup({ sync: { pausedDomains: ['a.example'] } });
+  await staleRecord(h, PAGE_A);
+  const [reply] = await h.engine({ type: 'init', url: PAGE_B }, topFrameOn(h, 'DOC-B', PAGE_B));
+  assert.equal(reply.msg.config.enabled, true);
+  assert.equal((await h.doc('DOC-B')).engine.state, 'detecting');
+});
+
+test('stale record: a sub-frame init in a tab now on a paused site stands down', async () => {
+  const h = setup({ sync: { pausedDomains: ['a.example'] } });
+  await staleRecord(h, PAGE_B);
+  const [reply] = await h.engine({ type: 'init', url: SP.url }, inTabOn(SP, PAGE_A)); // a frame the engine would run in
+  assert.equal(reply.msg.config.enabled, false);
+  assert.equal((await h.doc('DOC-SP')).engine.state, 'disabled');
+});
+
+test('stale record: an eval from a sub-frame in a tab now on a paused site answers false', async () => {
+  const h = setup({ sync: { pausedDomains: ['a.example'] } });
+  await staleRecord(h, PAGE_B);
+  const replies = await h.engine({ type: 'eval', id: 'E3', code: '', snippetId: 'EVAL_0' }, inTabOn(SP, PAGE_A));
+  assert.deepEqual(replies, [{ tabId: 1, msg: { id: 'E3', type: 'evalResp', result: false }, options: { documentId: 'DOC-SP' } }]);
+  assert.equal(h.scriptRuns().length, 0);
+});
