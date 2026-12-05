@@ -1,0 +1,133 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadScripts } from './helpers/load.js';
+
+const { CookieJarPolicy: P, CookiePrefs } = loadScripts(
+  ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/signin-list.js', 'utils/prefs.js', 'utils/policy.js'],
+  {}, ['CookieJarPolicy', 'CookiePrefs']);
+
+// The 12 reasons of the brief's status table (a fixture, not imported).
+const ALL_PHASE1_REASONS = ['active', 'paused-by-you', 'auto-page-covered', 'auto-page-locked', 'signin-page',
+  'local-site', 'tab-unknown', 'needs-reload', 'banners-off-by-you', 'cookies-off-by-you', 'not-web', 'no-access'];
+
+const now = 1_000_000;
+const prefsWith = (over = {}) => {
+  const p = CookiePrefs.mergePrefs({});
+  return { ...p, ...over, autoConsent: { ...p.autoConsent, ...(over.autoConsent || {}) },
+    simple: { ...p.simple, ...(over.simple || {}) }, categories: { ...p.categories, ...(over.categories || {}) } };
+};
+const base = {
+  url: 'https://www.hackerrank.com/', topUrl: 'https://www.hackerrank.com/', incognito: false, now,
+  prefs: prefsWith(), pausedSites: [], autoPauses: {}, tab: null, access: 'ok',
+};
+const plain = (v) => JSON.parse(JSON.stringify(v)); // outer-realm copy for deepEqual
+const names = (d) => plain(d.reasons.map((r) => r.reason));
+
+test('active with no reasons offers Something broken', () => {
+  assert.deepEqual(JSON.parse(JSON.stringify(P.decide(base))),
+    { mode: 'active', reasons: [], actions: [{ reason: 'active', action: 'something-broken' }] });
+});
+
+test('a pause on the top site stands down every frame of the tab', () => {
+  const d = P.decide({ ...base, url: 'https://cdn.other.com/x', pausedSites: ['hackerrank.com'] });
+  assert.equal(d.mode, 'stand-down'); assert.equal(d.reasons[0].reason, 'paused-by-you');
+});
+
+test('a pause on the frame site alone also stands down', () => {
+  const d = P.decide({ ...base, url: 'https://cdn.other.com/x', pausedSites: ['other.com'] });
+  assert.deepEqual(names(d), ['paused-by-you']);
+});
+
+test('not-web and no-access replace everything', () => {
+  const nw = P.decide({ ...base, topUrl: 'chrome://settings', url: 'chrome://settings', pausedSites: ['settings'] });
+  assert.deepEqual(names(nw), ['not-web']); assert.equal(nw.mode, 'stand-down');
+  assert.deepEqual(plain(nw.actions.map((a) => a.action)), ['something-broken']);
+  const na = P.decide({ ...base, access: 'none', pausedSites: ['hackerrank.com'] });
+  assert.deepEqual(names(na), ['no-access']); assert.equal(na.mode, 'stand-down');
+});
+
+test('order: needs-reload > paused > auto > unknown > local > sign-in > banners-off > cookies-off', () => {
+  const d = P.decide({
+    ...base, topUrl: 'http://localhost/', url: 'https://accounts.google.com/o/oauth2/auth',
+    tab: { unknown: true, needsReload: true }, pausedSites: ['localhost'],
+    autoPauses: { localhost: { reason: 'auto-page-covered', since: now - 1000, until: now + 60000 } },
+    prefs: prefsWith({ autoApply: false, autoConsent: { enabled: false } }),
+  });
+  const expected = ['needs-reload', 'paused-by-you', 'auto-page-covered', 'tab-unknown', 'local-site',
+    'signin-page', 'banners-off-by-you', 'cookies-off-by-you'];
+  assert.equal(d.mode, 'stand-down');
+  assert.deepEqual(names(d), expected);
+  assert.deepEqual(plain(d.reasons.map((r) => r.until)), expected.map((r) => (r === 'auto-page-covered' ? now + 60000 : null)));
+  assert.deepEqual(plain(d.actions.map((a) => a.reason)), expected);
+  assert.deepEqual(plain(d.actions.map((a) => a.action)), expected.map((r) => P.ACTIONS[r]));
+});
+
+for (const reason of ['auto-page-covered', 'auto-page-locked']) {
+  test(`${reason} is banners-off, not stand-down; cookies still handled`, () => {
+    const d = P.decide({ ...base, autoPauses: { 'hackerrank.com': { reason, since: now - 5, until: now + 100 } } });
+    assert.equal(d.mode, 'banners-off');
+    assert.deepEqual(names(d), [reason]);
+    assert.deepEqual(plain(d.actions), [{ reason, action: 'turn-back-on' }]);
+  });
+}
+
+test('an expired auto record is ignored; a record without until applies', () => {
+  const rec = (until) => ({ 'hackerrank.com': { reason: 'auto-page-locked', since: 1, until } });
+  assert.equal(P.decide({ ...base, autoPauses: rec(now) }).mode, 'active');
+  assert.equal(P.decide({ ...base, autoPauses: rec(now - 1) }).mode, 'active');
+  for (const until of [null, undefined]) {
+    const d = P.decide({ ...base, autoPauses: rec(until) });
+    assert.equal(d.mode, 'banners-off'); assert.equal(d.reasons[0].until, null);
+  }
+});
+
+test('cookies-off-by-you is listed while active, for each of its three causes', () => {
+  const causes = [
+    prefsWith({ autoApply: false }),
+    prefsWith({ mode: 'simple', simple: { necessary: true, optional: true } }),
+    prefsWith({ mode: 'advanced', categories: { tracking: true, advertising: true, analytics: true } }),
+  ];
+  for (const prefs of causes) {
+    const d = P.decide({ ...base, prefs });
+    assert.equal(d.mode, 'active');
+    assert.deepEqual(names(d), ['cookies-off-by-you']);
+    assert.deepEqual(plain(d.actions), [{ reason: 'cookies-off-by-you', action: 'turn-on' }]);
+  }
+  const partial = P.decide({ ...base, prefs: prefsWith({ mode: 'advanced', categories: { tracking: true, advertising: false, analytics: false } }) });
+  assert.deepEqual(names(partial), []);
+});
+
+test('sign-in, local and unknown-tab reasons on their own', () => {
+  assert.deepEqual(names(P.decide({ ...base, url: 'https://login.microsoftonline.com/x' })), ['signin-page']);
+  assert.deepEqual(names(P.decide({ ...base, topUrl: 'https://id.atlassian.com/', url: 'https://x.com/' })), ['signin-page']);
+  assert.deepEqual(names(P.decide({ ...base, topUrl: 'http://localhost:3000/', url: 'http://localhost:3000/' })), ['local-site']);
+  const run = P.decide({ ...base, topUrl: 'http://localhost/', url: 'http://localhost/', prefs: prefsWith({ runOnLocalSites: true }) });
+  assert.equal(run.mode, 'active');
+  assert.deepEqual(names(P.decide({ ...base, tab: { unknown: true } })), ['tab-unknown']);
+  assert.deepEqual(names(P.decide({ ...base, tab: { needsReload: true } })), ['needs-reload']);
+});
+
+test('an unparsable url does not throw and gives no site-based reason', () => {
+  const d = P.decide({ ...base, url: 'http://', pausedSites: ['hackerrank.com'] });
+  assert.deepEqual(names(d), ['paused-by-you']); // via the top site only
+  assert.doesNotThrow(() => P.decide({ ...base, url: '', topUrl: 'https://', pausedSites: ['x.com'] }));
+});
+
+test('every reason has at least one action', () => {
+  for (const r of ALL_PHASE1_REASONS) assert.ok(P.ACTIONS[r], r);
+});
+
+test('cookieHeld scopes', () => {
+  const held = { pausedSites: new Set(['paused.com']), pausedFrameSites: new Set(['tracker.net']), narrowSites: new Set(['unknown.org']), runOnLocalSites: false };
+  assert.equal(P.cookieHeld({ domain: '.www.paused.com' }, held), true);
+  assert.equal(P.cookieHeld({ domain: 'x.com', partitionKey: { topLevelSite: 'https://paused.com' } }, held), true);
+  assert.equal(P.cookieHeld({ domain: '.tracker.net' }, held), true);
+  assert.equal(P.cookieHeld({ domain: 'localhost' }, held), true);
+  assert.equal(P.cookieHeld({ domain: '.google.com' }, held), true);   // sign-in list parent reach, unchanged from 1.1.2
+  assert.equal(P.cookieHeld({ domain: '.ads.example' }, held), false);
+  assert.equal(P.cookieHeld({ domain: 'x.com', partitionKey: { topLevelSite: 'https://unknown.org' } }, held), true);
+  assert.equal(P.cookieHeld({ domain: '.unknown.org' }, held), true);
+  assert.equal(P.cookieHeld({ domain: 'x.com', partitionKey: { topLevelSite: 'http://localhost' } }, held), true);
+  assert.equal(P.cookieHeld({ domain: 'x.com', partitionKey: {} }, held), false);
+  assert.equal(P.cookieHeld({ domain: 'localhost' }, { ...held, runOnLocalSites: true }), false);
+});

@@ -7,74 +7,12 @@ importScripts('./utils/engine-state.js');
 importScripts('./worker/state.js');
 importScripts('./vendor/tldts/tldts.bundle.js');
 importScripts('./utils/site.js');
+importScripts('./utils/signin-list.js');
 importScripts('./worker/tabs.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 
 // Nothing to load at startup yet; startup work will chain onto this promise.
 CJState.ready = Promise.resolve();
-
-// ── OAuth / Identity-Provider passlist ───────────────────────────────────────
-// These domains exist solely for authentication. Any interference (cookie
-// deletion or consent CSS) breaks OAuth flows with ERR_TOO_MANY_REDIRECTS.
-const OAUTH_PASSLIST = new Set([
-  'accounts.google.com',
-  'login.microsoftonline.com',
-  'login.live.com',
-  'account.live.com',
-  'login.windows.net',
-  'account.microsoft.com',
-  'accounts.microsoft.com',
-  'appleid.apple.com',
-  'auth.apple.com',
-  'idmsa.apple.com',
-  'gsa.apple.com',
-  'auth.atlassian.com',
-  'id.atlassian.com',
-  'login.atlassian.net',
-  'login.salesforce.com',
-  'identity.salesforce.com',
-  'auth.services.mozilla.com',
-  'accounts.firefox.com',
-]);
-
-// Any subdomain of these is also exempt.
-const OAUTH_PASSLIST_SUFFIXES = [
-  '.okta.com', '.oktapreview.com',
-  '.auth0.com',
-  '.onelogin.com',
-  '.pingidentity.com',
-  '.duosecurity.com', '.duo.com',
-  '.forgerock.io', '.forgerock.com',
-];
-
-function isOAuthDomain(hostname) {
-  if (!hostname) return false;
-  const h = hostname.toLowerCase();
-  if (OAUTH_PASSLIST.has(h)) return true;
-  return OAUTH_PASSLIST_SUFFIXES.some(s => h === s.slice(1) || h.endsWith(s));
-}
-
-// Used only in cookies.onChanged where we have the cookie domain, not the tab URL.
-// OAuth providers set cookies on their PARENT domain (e.g. .google.com, .live.com),
-// not the specific auth subdomain (accounts.google.com). isOAuthDomain() misses these
-// because 'google.com' isn't in the passlist — only 'accounts.google.com' is.
-// This function also protects any parent domain whose subdomain is in the passlist.
-function isOAuthCookieDomain(domain) {
-  if (!domain) return false;
-  const h = domain.toLowerCase();
-  if (isOAuthDomain(h)) return true;
-  // If any passlist hostname ends with '.h', then h is a parent of an OAuth provider.
-  // e.g. 'accounts.google.com'.endsWith('.google.com') → protect 'google.com' cookies.
-  for (const host of OAUTH_PASSLIST) {
-    if (host.endsWith('.' + h)) return true;
-  }
-  // Same for suffix-based entries: .okta.com covers okta.com as a parent domain.
-  for (const suffix of OAUTH_PASSLIST_SUFFIXES) {
-    const bare = suffix.slice(1); // '.okta.com' → 'okta.com'
-    if (bare === h || bare.endsWith('.' + h)) return true;
-  }
-  return false;
-}
 
 // ── Autoconsent engine ───────────────────────────────────────────────────────
 // Vendored DuckDuckGo autoconsent (MPL-2.0). The isolated-world content bundle
@@ -113,7 +51,7 @@ function autoconsentConfig(prefs, enabled) {
 }
 
 async function isAutoconsentEnabledFor(hostname) {
-  if (isOAuthDomain(hostname)) return false;
+  if (CookieJarSigninList.isProviderHost(hostname)) return false;
   const [prefs, paused] = await Promise.all([getPrefs(), getPausedDomains()]);
   if (!prefs.autoConsent.enabled) return false;
   if (paused.has(hostname)) return false;
@@ -301,7 +239,7 @@ async function applyPreferences(url, tabId) {
   if (!url?.startsWith('http')) return;
   try {
     const urlObj = new URL(url);
-    if (isOAuthDomain(urlObj.hostname)) return;
+    if (CookieJarSigninList.isProviderHost(urlObj.hostname)) return;
 
     const [prefs, rules, paused] = await Promise.all([getPrefs(), getCustomRules(), getPausedDomains()]);
     if (!prefs.autoApply) return;
@@ -356,7 +294,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   }
   if (changeInfo.status === 'complete' && tab.url) {
     let oauthPage = false;
-    try { oauthPage = isOAuthDomain(new URL(tab.url).hostname); } catch (_) {}
+    try { oauthPage = CookieJarSigninList.isProviderHost(new URL(tab.url).hostname); } catch (_) {}
     if (!oauthPage) {
       applyPreferences(tab.url, tabId);
     }
@@ -377,7 +315,7 @@ chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
     if (!prefs.autoApply) return;
 
     const domain = cookie.domain.replace(/^\./, '');
-    if (isOAuthCookieDomain(domain)) return;
+    if (CookieJarSigninList.protectsCookieDomain(domain)) return;
     if (paused.has(domain)) return;
 
     const classification = CookieClassifier.classifyCookie(cookie, domain);
