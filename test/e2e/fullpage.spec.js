@@ -373,6 +373,26 @@ test('fullpage-rules: a pattern that would match everything shows "Use a full co
   assert.equal(await message.isVisible(), false, 'the message is gone');
 });
 
+test('fullpage-rules: the age rule stores at least 1 day, whatever the days field holds when it is turned on', { timeout: 60000 }, async (t) => {
+  await removeSync('customRules');
+  t.after(() => removeSync('customRules'));
+  const page = await openRules(t);
+  const maxAgeDays = async () => (await readSync('customRules'))?.maxAgeDays;
+  // Turned on: the field's 30 days.
+  await page.click('.cust-persist-toggle');
+  await until('the age rule is 30 days', async () => await maxAgeDays() === 30);
+  // -5 typed, then the field left: 1 day.
+  await page.fill('#custMaxDays', '-5');
+  await page.locator('#custMaxDays').blur();
+  await until('the age rule is 1 day', async () => await maxAgeDays() === 1);
+  // Turned off, then on again while the field still says -5: 1 day, never -5.
+  await page.click('.cust-persist-toggle');
+  await until('the age rule is off', async () => await maxAgeDays() === null);
+  await page.click('.cust-persist-toggle');
+  await until('the age rule is on again', async () => typeof await maxAgeDays() === 'number');
+  assert.equal(await maxAgeDays(), 1);
+});
+
 test('fullpage-stats: a logged category shows as text in the chart\'s tooltip', { timeout: 60000 }, async (t) => {
   t.after(() => ctx.sw.evaluate(() => chrome.storage.local.remove('blockedLog')));
   // The markup-like category's slice comes second: the donut's hit test misses a slice

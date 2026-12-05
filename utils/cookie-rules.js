@@ -60,7 +60,10 @@ const CookieJarRules = (() => {
 
     const patterns = Array.isArray(ctx.compiledPatterns) ? ctx.compiledPatterns : compilePatterns(rules);
     if (patterns.some((re) => re.test(ctx.name))) return true;
-    if (category !== 'functional' && Number.isFinite(rules.maxAgeDays) && typeof ctx.expirationDate === 'number' &&
+    // The age rule: 1 day at least. A smaller number (a negative one would take every
+    // persistent cookie) is no rule.
+    if (category !== 'functional' && Number.isFinite(rules.maxAgeDays) && rules.maxAgeDays >= 1 &&
+        typeof ctx.expirationDate === 'number' &&
         ctx.expirationDate * 1000 - ctx.now > rules.maxAgeDays * 86400 * 1000) return true;
 
     if (prefs.mode === 'advanced') {

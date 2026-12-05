@@ -840,8 +840,10 @@ custAddDomain?.addEventListener('click', async () => {
 custDomainInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddDomain?.click(); });
 custDomainInput?.addEventListener('input', () => showMessage('custDomainError', ''));
 
+// Turned on, the rule takes the days field's number, 1 day at least: the field may still
+// hold what was typed before (the change handler below stores its clamp, not the text).
 custPersistToggle?.addEventListener('change', async () => {
-  customRules.maxAgeDays = custPersistToggle.checked ? (parseInt(custMaxDays?.value) || 30) : null;
+  customRules.maxAgeDays = custPersistToggle.checked ? Math.max(1, parseInt(custMaxDays?.value) || 30) : null;
   if (custMaxDays) custMaxDays.disabled = !custPersistToggle.checked;
   await saveCustomRules();
 });

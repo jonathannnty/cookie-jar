@@ -22,7 +22,7 @@ const ctx = (name, domain, extra) => ({ name, domain, site: CookieJarSite.siteOf
 
 const simpleStrict = CookiePrefs.mergePrefs({ mode: 'simple', simple: { necessary: true, optional: false, functional: false } });
 const advancedAllOff = CookiePrefs.mergePrefs({ mode: 'advanced', categories: { tracking: false, advertising: false, analytics: false, functional: false, 'third-party': false, unknown: false } });
-const patternsMatchingEverything = { domains: [], maxAgeDays: 0, blockedPatterns: ['*'] };
+const patternsMatchingEverything = { domains: [], maxAgeDays: 1, blockedPatterns: ['*'] }; // 1 day: the shortest age rule
 const noRules = { domains: [], maxAgeDays: null, blockedPatterns: [] };
 
 const del = (name, domain, prefs, rules, extra) => R.shouldDelete(classify(name, domain), prefs, rules, ctx(name, domain, extra));
@@ -80,6 +80,17 @@ test('age rule deletes a long-lived tracker but never functional or floor cookie
   assert.equal(del('lang', '.site.com', prefs, rules, { expirationDate: days(400) }), false);
   assert.equal(del('OptanonConsent', '.site.com', prefs, rules, { expirationDate: days(400) }), false);
   assert.equal(del('_ga', '.site.com', prefs, rules, { expirationDate: undefined }), false);
+});
+
+test('an age rule under 1 day is no rule: a negative, zero or fractional maxAgeDays deletes nothing', () => {
+  const prefs = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  for (const maxAgeDays of [-5, -1, 0, 0.5]) {
+    const rules = { domains: [], maxAgeDays, blockedPatterns: [] };
+    assert.equal(del('_ga', '.site.com', prefs, rules, { expirationDate: days(400) }), false, `maxAgeDays ${maxAgeDays}`);
+    assert.equal(del('_fbp', '.site.com', prefs, rules, { expirationDate: days(2) }), false, `maxAgeDays ${maxAgeDays}`);
+  }
+  // A day is the shortest rule.
+  assert.equal(del('_ga', '.site.com', prefs, { domains: [], maxAgeDays: 1, blockedPatterns: [] }, { expirationDate: days(2) }), true);
 });
 
 test('blocked pattern uses glob semantics and deletes non-floor cookies', () => {
