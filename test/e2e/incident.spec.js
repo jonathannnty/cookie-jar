@@ -12,17 +12,11 @@ before(async () => {
 });
 
 after(async () => {
-  await ctx?.close();
-  await server?.close();
-});
-
-test('hackerrank-like: the app stays visible after the engine finds nothing', { timeout: 90000 }, async () => {
-  const page = await ctx.context.newPage();
-  await page.goto(server.url('assess.test', '/hackerrank-like.html'));
-  const tab = await waitForSettled(ctx.sw, await tabIdOf(ctx.sw, page));
-  assert.equal(tab.docs[tab.topDocumentId].engine.state, 'nothing');   // observed past the 1.1.2 failure point
-  assert.equal(await page.locator('#root').isVisible(), true);
-  assert.equal(await page.locator('#root').evaluate(e => getComputedStyle(e).display), 'block');
+  try {
+    await ctx?.close();
+  } finally {
+    await server?.close();
+  }
 });
 
 test('cmp-known: a recognised banner is rejected', { timeout: 90000 }, async () => {

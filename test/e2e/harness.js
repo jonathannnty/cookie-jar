@@ -67,6 +67,9 @@ export async function prepareExtension({ ref } = {}) {
 // Chromium (new headless) with a temp profile; *.test hosts resolve to 127.0.0.1.
 // close() closes the browser and removes the profile and the prepared extension dir.
 export async function launch({ extensionDir, withExtension = true } = {}) {
+  if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
+    throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
+  }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cj-profile-'));
   const args = ['--host-resolver-rules=MAP *.test 127.0.0.1'];
   if (withExtension) args.unshift(`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`);
@@ -76,8 +79,10 @@ export async function launch({ extensionDir, withExtension = true } = {}) {
     context = await chromium.launchPersistentContext(profile, { channel: 'chromium', headless: true, args });
     if (withExtension) sw = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   } catch (err) {
-    await context?.close();
-    removeDir(profile);
+    // Clean up everything, but report the launch failure, not a cleanup failure.
+    await context?.close().catch(() => {});
+    try { removeDir(profile); } catch {}
+    try { if (prepared.delete(extensionDir)) removeDir(extensionDir); } catch {}
     throw err;
   }
   return {
@@ -85,9 +90,15 @@ export async function launch({ extensionDir, withExtension = true } = {}) {
     sw,
     extensionId: sw ? new URL(sw.url()).host : null,
     async close() {
-      await context.close();
-      removeDir(profile);
-      if (prepared.delete(extensionDir)) removeDir(extensionDir);
+      try {
+        await context.close();
+      } finally {
+        try {
+          removeDir(profile);
+        } finally {
+          if (prepared.delete(extensionDir)) removeDir(extensionDir);
+        }
+      }
     },
   };
 }

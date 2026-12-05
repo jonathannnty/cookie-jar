@@ -74,108 +74,6 @@ function isOAuthCookieDomain(domain) {
   return false;
 }
 
-// ── Consent banner CSS — injected at USER origin (beats all author !important) ──
-// User-origin !important cannot be overridden by any author-origin CSS or JS
-// inline style, making this immune to CMP re-show loops.
-const CONSENT_BANNER_SELECTORS = [
-  '#cookie-consent-banner','#cookie-consent','#cookieConsent','#cookie-banner',
-  '#cookieBanner','#cookie-notice','#cookieNotice','#cookie-bar','#cookiebar',
-  '.cookie-consent-banner','.cookie-consent','.cookie-banner','.cookie-notice','.cookie-bar',
-  '[id*="cookie-consent"]','[id*="cookie_consent"]',
-  '[class*="cookie-consent"]','[class*="cookie_consent"]',
-  // OneTrust
-  '#onetrust-consent-sdk','#onetrust-banner-sdk','#onetrust-pc-sdk','#onetrust-pc-btn-handler',
-  '#ot-sdk-btn-floating','.ot-floating-button','#ot-floating-button__open',
-  // CookieBot
-  '#CybotCookiebotDialog','#CybotCookiebotDialogBodyUnderlay',
-  // CookieYes
-  '#cookie-law-info-bar','#cky-consent','.cky-consent-container',
-  '#cky-btn-revisit','.cky-btn-revisit',
-  // Quantcast
-  '#qc-cmp2-container','#qc-cmp2-ui',
-  // SourcePoint
-  '.sp-message-container',
-  // Didomi
-  '.didomi-popup-container','#didomi-host',
-  // Usercentrics
-  '#usercentrics-root',
-  // cc-cookie
-  '.cc-window','#cc--main','#cookiebanner',
-  // TrustArc
-  '#truste-consent-track','#truste-show-consent','#truste-frame',
-  '#consent_blackbar','.truste_overlay','.truste_box_overlay',
-  // Ketch — banner + inner light-DOM children
-  'ketch-consent','#ketch-consent','#ketch-banner','#ketch-consent-banner',
-  '[id*="ketch"]','[class*="ketch-module"]','[class*="ketch-consent"]',
-  // Shopify Customer Privacy
-  'shopify-pc-banner','#shopify-pc-banner','#shopify-pc__banner',
-  '#shopify-pc-modal','#shopify-pc__modal','shopify-consent-tracking-api',
-  '[id*="shopify-pc"]','[id*="shopify-pc__"]','[class*="shopify-pc"]',
-  // Termly
-  '#termly-code-snippet-support','[id*="termly"]',
-  // Evidon / Ghostery
-  '#_evidon_banner','#evidon-barrier-overlay','.evidon-banner',
-  // Iubenda
-  '#iubenda-cs-banner','.iubenda-cs-container','[id*="iubenda"]',
-  // Osano
-  '.osano-cm-window','.osano-cm-dialog','#osano-cm-window',
-  // Complianz
-  '#cmplz-cookiebanner-container','.cmplz-cookiebanner',
-  // Moove GDPR
-  '#moove_gdpr_cookie_modal','#moove_gdpr_cookie_info_bar',
-  // Borlabs
-  '#BorlabsCookie','.borlabs-cookie',
-  // CookieHub
-  '#ch2','.ch2-container','#cookiehub',
-  // Civic
-  '#ccc','.ccc-alert',
-  // Cookie Notice (WP)
-  '.cn-notice-container','#cookie-notice-container',
-  // Le Monde / custom Didomi
-  '[class*="gdpr-lmd"]',
-  // Generic catch-alls
-  '[id*="privacy-banner"]','[id*="privacy-overlay"]',
-  '[id*="consent-banner"]','[id*="consent-modal"]','[id*="consent-dialog"]',
-  '[class*="consent-modal"]','[class*="consent-dialog"]','[class*="consent-overlay"]',
-  '[class*="consent-popup"]',
-  '[class*="cookie-modal"]','[class*="cookie-overlay"]','[class*="cookie-popup"]',
-  '[class*="cookie-banner"]','[class*="cookie-wall"]',
-  '[id*="gdpr"]','[class*="gdpr"]',
-  // Twitch / generic consent-banner class pattern
-  '[class*="consent-banner"]',
-  // Cookie settings / preference panels (H&M and others)
-  '[id*="cookie-settings"]','[class*="cookie-settings"]',
-  '[id*="cookie-preference"]','[class*="cookie-preference"]',
-  '[id*="cookie-pref"]','[class*="cookie-pref"]',
-  '[id*="privacy-preference"]','[class*="privacy-preference"]',
-  '[class*="privacy-banner"]','[class*="privacy-overlay"]',
-  // Manage-cookies floating buttons
-  '[class*="manage-cookies"]','[id*="manage-cookies"]',
-  '[class*="manage-consent"]','[id*="manage-consent"]',
-  // Amazon
-  '#sp-cc','#sp-cc-reallow-btn','.sp-cc','[id*="sp-cc"]',
-  // YouTube consent bump
-  'ytd-consent-bump-v2-renderer',
-  '#consent-bump',
-  '[id*="consent-bump"]',
-  '[class*="consent-bump"]',
-];
-
-const HIDE_PROPS = 'display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;';
-const CONSENT_BANNER_CSS =
-  CONSENT_BANNER_SELECTORS.join(',\n') + '{' + HIDE_PROPS + '}\n' +
-  CONSENT_BANNER_SELECTORS.map(s => ':root ' + s).join(',\n') + '{' + HIDE_PROPS + '}';
-
-async function injectConsentCSS(tabId) {
-  try {
-    await chrome.scripting.insertCSS({
-      target: { tabId, allFrames: true },
-      css: CONSENT_BANNER_CSS,
-      origin: 'USER',
-    });
-  } catch (_) { /* tab may not be injectable (chrome://, extension pages, etc.) */ }
-}
-
 // ── Autoconsent engine ───────────────────────────────────────────────────────
 // Vendored DuckDuckGo autoconsent (MPL-2.0). The isolated-world content bundle
 // detects the CMP and clicks "reject all"; this worker supplies rules/config and
@@ -228,26 +126,6 @@ function evalAutoconsentSnippet(tabId, frameId, snippetId) {
   });
 }
 
-// After the engine resolves consent on a frame, some sites leave a residual
-// scroll-lock (html/body overflow:hidden) that they would normally clear via
-// their own — now suppressed — banner. Force-restore scrolling on that frame.
-// Gated on the engine's success signal so a legitimate modal is never unlocked.
-function clearScrollLockIn(tabId, frameId) {
-  chrome.scripting.executeScript({
-    target: { tabId, frameIds: [frameId] },
-    func: () => {
-      for (const el of [document.documentElement, document.body]) {
-        if (!el) continue;
-        const cs = getComputedStyle(el);
-        if (cs.overflow === 'hidden' || cs.overflowY === 'hidden') {
-          el.style.setProperty('overflow', 'auto', 'important');
-          el.style.setProperty('overflow-y', 'auto', 'important');
-        }
-      }
-    },
-  }).catch(() => {});
-}
-
 async function handleAutoconsentMessage(msg, sender) {
   if (!sender.tab) return;
   const tabId = sender.tab.id;
@@ -280,31 +158,18 @@ async function handleAutoconsentMessage(msg, sender) {
       chrome.tabs.sendMessage(tabId, { id: msg.id, type: 'evalResp', result: res.result }, { frameId });
       return;
     }
-    case 'optOutResult':
-      // A real CMP opt-out succeeded — clear any residual scroll-lock it left.
-      if (msg.result) clearScrollLockIn(tabId, frameId);
-      return;
     case 'popupFound':
       CJTabs.recordEngine(sender, 'popup-found', { cmp: msg.cmp });
       return;
     case 'autoconsentDone':
       CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
-      // Engine finished resolving consent on this frame — ensure the page scrolls.
-      clearScrollLockIn(tabId, frameId);
       return;
     case 'report': {
       const state = msg.state ? CookieJarEngineState.fromLifecycle(msg.state.lifecycle) : null;
       if (state) CJTabs.recordEngine(sender, state);
-      // No CMP rule matched after all detection retries. The engine stands down
-      // here, so let content.js run its CSS/JS banner hide for this frame (this
-      // replaces the EasyList filterlist fallback removed in autoconsent 16).
-      if (msg.state && msg.state.lifecycle === 'nothingDetected') {
-        chrome.tabs.sendMessage(tabId, { type: 'AUTOCONSENT_NOTHING_DETECTED' }, { frameId })
-          .catch(() => {});
-      }
       return;
     }
-    // optInResult / selfTestResult / autoconsentError / visualDelay —
+    // optOutResult / optInResult / selfTestResult / autoconsentError / visualDelay —
     // acknowledged; no action needed.
     default:
       return;
@@ -492,23 +357,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     try { oauthPage = isOAuthDomain(new URL(tab.url).hostname); } catch (_) {}
     if (!oauthPage) {
       applyPreferences(tab.url, tabId);
-      if (tab.url.startsWith('http')) {
-        isAutoconsentEnabledFor(new URL(tab.url).hostname).then(on => { if (!on) injectConsentCSS(tabId); });
-      }
     }
   }
-});
-
-// ── Consent CSS injection via webNavigation ────────────────────────────────
-// onCommitted fires when Chrome commits a navigation — the document object
-// exists but no HTML has been parsed yet. This is the earliest point at which
-// insertCSS can succeed, giving USER-origin rules priority over everything
-// the page loads afterwards.
-chrome.webNavigation.onCommitted.addListener(({ tabId, url, frameId }) => {
-  if (frameId !== 0) return; // main frame only
-  if (!url.startsWith('http')) return;
-  try { if (isOAuthDomain(new URL(url).hostname)) return; } catch (_) { return; }
-  isAutoconsentEnabledFor(new URL(url).hostname).then(on => { if (!on) injectConsentCSS(tabId); });
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -613,12 +463,5 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     case 'GET_PAUSED_DOMAINS':
       getPausedDomains().then(set => reply({ domains: [...set] }));
       return true;
-
-    case 'IS_AUTOCONSENT_ON': {
-      let host = '';
-      try { host = new URL(msg.url).hostname; } catch (_) {}
-      isAutoconsentEnabledFor(host).then(on => reply({ on }));
-      return true;
-    }
   }
 });
