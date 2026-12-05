@@ -1,0 +1,392 @@
+// The covered-page and locked-page checks after a banner action (CJPageCheck). Before
+// optOut, the top document takes a snapshot. 1.5 s after autoconsentDone, while the
+// policy is active, the top document is sampled once it has loaded, and again 3 s
+// later. Covered by one layer of the snapshot in both samples, or locked in both after a
+// cosmetic action: the engine's style leaves, banner handling is off for the site for 7
+// days (not for a local site), and the tab shows '!'. Driven through background.js's
+// listeners against the chrome stub and the fake clock.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadBackground } from './helpers/load.js';
+import { createChrome } from './helpers/chrome-stub.js';
+import { createClock } from './helpers/clock.js';
+
+const TOP_URL = 'https://www.shop.example/cart';
+const SITE = 'shop.example';
+const FRAME_URL = 'https://cmp.example/notice';
+const NEXT_URL = 'https://www.shop.example/next';
+const WEEK = 7 * 86400000;
+
+// Values from the vm are copied into this realm before deepEqual.
+const plain = (value) => (value === undefined ? undefined : structuredClone(value));
+// Lets every queued promise chain finish; the fake clock's timers wait for advance().
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+// The top document's answers to GET_PAGE_STATE 'sample'.
+const CLEAR = { readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false };
+const COVERED = (layerKey) => ({ ...CLEAR, cover: { covered: true, layerKey } });
+const LOCKED = { ...CLEAR, locked: true };
+const LOADING = { ...CLEAR, readyState: 'interactive' };
+const GONE = () => { throw new Error('Could not establish connection. Receiving end does not exist.'); };
+
+// Tab 1 shows url in document A, with a sub-frame B at FRAME_URL. sync: what sync
+// storage holds when the worker starts.
+function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  Object.assign(chrome._.storage.sync, plain(sync));
+  // A worker that has run in this session already: its start re-injects nothing.
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  const tab = { id: 1, windowId: 1, active: true, incognito, url };
+  chrome._.addTab(tab);
+  const A = { tab, frameId: 0, documentId: 'A', url };
+  const B = { tab, frameId: 3, documentId: 'B', url: FRAME_URL };
+  chrome._.setFrames(1, [
+    { frameId: 0, parentFrameId: -1, documentId: 'A', url, documentLifecycle: 'active' },
+    { frameId: 3, parentFrameId: 0, documentId: 'B', url: FRAME_URL, documentLifecycle: 'active' },
+  ]);
+  const sent = [];
+  // The samples the page answers with, in order; CLEAR once they run out.
+  const samples = [];
+  // The pages' answers by message type: (documentId, msg) => the reply. Nobody has
+  // typed; every other message gets no reply.
+  const answers = {
+    GET_INPUT_STATE: () => ({ inputSeen: false }),
+    GET_PAGE_STATE: (_documentId, msg) => (msg.op === 'snapshot' ? { ok: true } : (samples.shift() || CLEAR)),
+  };
+  chrome._.onTabMessage((tabId, msg, options) => {
+    sent.push(plain({ tabId, msg, options }));
+    return answers[msg.type] ? answers[msg.type](options && options.documentId, msg) : undefined;
+  });
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  const h = {
+    clock,
+    chrome,
+    A,
+    B,
+    samples,
+    answers,
+    // The tab messages sent so far (with this type, and op).
+    sent: (type, op) => sent.filter((s) => (type === undefined || s.msg.type === type) && (op === undefined || s.msg.op === op)),
+    // A message through background.js's listener; resolves with its reply, if any.
+    async message(msg, from = {}) {
+      const reply = await chrome._.emit('runtime.onMessage', msg, from);
+      await flush();
+      return plain(reply);
+    },
+    // webNavigation.onCommitted for a new top-level document of tab 1.
+    async commit(documentId, docUrl) {
+      await chrome._.emit('webNavigation.onCommitted', {
+        tabId: 1, frameId: 0, parentFrameId: -1, documentId, url: docUrl, documentLifecycle: 'active',
+        frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
+      });
+      await flush();
+    },
+    record: async () => plain(await bg.get('CJTabs').getTab(1)),
+    policy: async () => plain(await bg.get('CJPolicy').forTab(1)),
+    // executeScript's calls so far: where they ran and with which style ids.
+    styleRemovals: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript')
+      .map((c) => plain({ target: c.args[0].target, args: c.args[0].args })),
+    badges: () => chrome._.calls.filter((c) => c.api === 'action.setBadgeText' && c.args[0].tabId === 1).map((c) => c.args[0].text),
+    autoPauses: () => plain(chrome._.storage.local.autoPauses),
+    // Tab 1 shows A, whose engine has started; the engine in `from` finds a banner,
+    // Cookie Jar sends optOut, and the engine reports it done.
+    async bannerDone(from = A, isCosmetic = true) {
+      await h.commit('A', url);
+      await h.message({ type: 'init', url }, A);
+      await h.actOn(from, isCosmetic);
+    },
+    async actOn(from, isCosmetic) {
+      await h.message({ type: 'popupFound', cmp: 'cwarn', url: from.url }, from);
+      await h.message({ type: 'autoconsentDone', cmp: 'cwarn', isCosmetic, url: from.url }, from);
+    },
+  };
+  return h;
+}
+
+// No style removal, no automatic pause and no mark, once every chain under way has ended.
+async function assertNothingDone(h, message) {
+  await flush();
+  await flush();
+  assert.deepEqual(h.styleRemovals(), [], message);
+  assert.equal(h.chrome._.storage.local.autoPauses, undefined, message);
+  assert.equal(h.chrome._.storage.session.incognitoAutoPauses, undefined, message);
+  const record = await h.record();
+  assert.equal(record && record.mark, null, message);
+  assert.equal(h.badges().includes('!'), false, message);
+}
+
+test("the snapshot is the top document's, taken before optOut", async () => {
+  const h = setup();
+  await h.bannerDone(h.B, false); // a banner in the sub-frame
+  const types = h.sent().map((s) => s.msg.type);
+  assert.deepEqual(h.sent('GET_PAGE_STATE').map((s) => [s.msg.op, s.options]), [['snapshot', { documentId: 'A' }]]);
+  assert.ok(types.indexOf('GET_PAGE_STATE') < types.indexOf('optOut'), 'before optOut');
+});
+
+test('a snapshot that is not answered holds optOut back 500 ms at most', async () => {
+  const h = setup();
+  h.answers.GET_PAGE_STATE = () => new Promise(() => {});
+  await h.commit('A', TOP_URL);
+  await h.message({ type: 'init', url: TOP_URL }, h.A);
+  await h.message({ type: 'popupFound', cmp: 'cwarn', url: TOP_URL }, h.A);
+  await h.clock.advance(499);
+  assert.deepEqual(h.sent('optOut'), []);
+  await h.clock.advance(1);
+  assert.equal(h.sent('optOut').length, 1);
+});
+
+test('covered twice by the same layer: styles removed, 7-day banners-off record, ! mark', async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  const doneAt = h.clock.now();
+  await h.clock.advance(1499);
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample'), [], 'nothing for 1.5 s');
+  await h.clock.advance(1);
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').map((s) => s.options), [{ documentId: 'A' }], 'sample A, of the top document');
+  await h.clock.advance(2999);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 1, 'sample B comes 3 s later');
+  await assertNothingDone(h, 'nothing before sample B');
+  await h.clock.advance(1);
+  const since = doneAt + 4500;
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: [['autoconsent-css-rules']] }]);
+  assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + 604800000 } });
+  assert.equal((await h.record()).mark, '!');
+  assert.equal(h.badges().at(-1), '!');
+  const decision = await h.policy();
+  assert.deepEqual([decision.mode, decision.reasons], ['banners-off', [{ reason: 'auto-page-covered', until: since + WEEK }]]);
+  assert.deepEqual(decision.actions, [{ reason: 'auto-page-covered', action: 'turn-back-on' }]);
+});
+
+test('covered by two different layers, or in one sample only: nothing happens', async () => {
+  for (const pair of [[COVERED(3), COVERED(4)], [COVERED(3), CLEAR], [CLEAR, COVERED(3)]]) {
+    const h = setup();
+    h.samples.push(...pair);
+    await h.bannerDone();
+    await h.clock.advance(4500);
+    assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2);
+    await assertNothingDone(h, JSON.stringify(pair));
+  }
+});
+
+test('locked in both samples after a cosmetic action: the same, with auto-page-locked', async () => {
+  const h = setup();
+  h.samples.push(LOCKED, LOCKED);
+  await h.bannerDone(h.A, true);
+  const since = h.clock.now() + 4500;
+  await h.clock.advance(4500);
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: [['autoconsent-css-rules']] }]);
+  assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-locked', since, until: since + WEEK } });
+  assert.equal((await h.record()).mark, '!');
+
+  // Covered and locked: covered names it.
+  const both = setup();
+  both.samples.push({ ...COVERED(3), locked: true }, { ...COVERED(3), locked: true });
+  await both.bannerDone(both.A, true);
+  await both.clock.advance(4500);
+  assert.equal(both.autoPauses()[SITE].reason, 'auto-page-covered');
+});
+
+test('locked, but the engine clicked (not cosmetic), or locked in one sample only: nothing happens', async () => {
+  const clicked = setup();
+  clicked.samples.push(LOCKED, LOCKED);
+  await clicked.bannerDone(clicked.A, false);
+  await clicked.clock.advance(4500);
+  assert.equal(clicked.sent('GET_PAGE_STATE', 'sample').length, 2);
+  await assertNothingDone(clicked, 'not cosmetic');
+
+  const once = setup();
+  once.samples.push(LOCKED, CLEAR);
+  await once.bannerDone(once.A, true);
+  await once.clock.advance(4500);
+  await assertNothingDone(once, 'locked once');
+});
+
+test('local sites get the style removal but no record', async () => {
+  const url = 'http://localhost:3000/';
+  const h = setup({ url, sync: { preferences: { runOnLocalSites: true } } });
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(4500);
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: [['autoconsent-css-rules']] }]);
+  assert.equal(h.chrome._.storage.local.autoPauses, undefined);
+  assert.equal((await h.record()).mark, '!');
+  assert.equal(h.badges().at(-1), '!');
+  assert.equal((await h.policy()).mode, 'active');
+});
+
+test('a pause that lands before the check cancels it', async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(1000);
+  await h.chrome.storage.sync.set({ pausedSites: [SITE] });
+  await h.clock.advance(20000);
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample'), [], 'no sample message');
+  await assertNothingDone(h);
+});
+
+test('the record ends only at a top-level commit after until; Turn back on and Resume end it at once', async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(4500);
+  const { until } = h.autoPauses()[SITE];
+  await h.clock.advance(until - 1 - h.clock.now());
+  await h.commit('C', NEXT_URL);
+  assert.equal(h.autoPauses()[SITE].until, until, 'a commit at until - 1 keeps it');
+  assert.equal((await h.policy()).mode, 'banners-off');
+  await h.clock.advance(1);
+  await h.commit('D', 'https://www.other.example/');
+  assert.equal(h.autoPauses()[SITE].until, until, "another site's commit leaves it");
+  await h.commit('E', 'https://shop.example/e');
+  assert.deepEqual(h.autoPauses(), {}, 'a commit on the site at until ends it');
+
+  // Turn back on, for an automatic pause only.
+  const t = setup();
+  t.samples.push(COVERED(3), COVERED(3));
+  await t.bannerDone();
+  await t.clock.advance(4500);
+  assert.deepEqual(await t.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'paused-by-you' }), { ok: false });
+  assert.equal(t.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.deepEqual(await t.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'auto-page-covered' }), { ok: true });
+  assert.deepEqual(t.autoPauses(), {});
+  assert.equal((await t.policy()).mode, 'active');
+
+  // Resume.
+  const r = setup();
+  r.samples.push(LOCKED, LOCKED);
+  await r.bannerDone();
+  await r.clock.advance(4500);
+  assert.equal(r.autoPauses()[SITE].reason, 'auto-page-locked');
+  assert.deepEqual(await r.message({ type: 'RESUME_SITE', site: SITE, incognito: false }), { ok: true });
+  assert.deepEqual(r.autoPauses(), {});
+
+  // In incognito the record lives in session storage only.
+  for (const end of [
+    (i) => i.message({ type: 'RESUME_SITE', site: SITE, incognito: true }),
+    (i) => i.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'auto-page-covered' }),
+  ]) {
+    const i = setup({ incognito: true });
+    i.samples.push(COVERED(3), COVERED(3));
+    await i.bannerDone();
+    const since = i.clock.now() + 4500;
+    await i.clock.advance(4500);
+    assert.equal(i.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
+    assert.deepEqual(plain(i.chrome._.storage.session.incognitoAutoPauses), {
+      [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + WEEK },
+    });
+    assert.equal((await i.policy()).mode, 'banners-off');
+    await end(i);
+    assert.deepEqual(plain(i.chrome._.storage.session.incognitoAutoPauses), {});
+    assert.equal(i.chrome._.storage.local.autoPauses, undefined);
+    assert.equal((await i.policy()).mode, 'active');
+  }
+});
+
+test('sample A waits for the page to have loaded: asked every 500 ms, for 10 s at most', async () => {
+  const h = setup();
+  h.samples.push(LOADING, LOADING, COVERED(3), COVERED(3));
+  await h.bannerDone();
+  await h.clock.advance(1500);
+  await h.clock.advance(500);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2);
+  await h.clock.advance(500);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 3, 'complete: sample A');
+  await h.clock.advance(2999);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 3);
+  await h.clock.advance(1);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 4, 'sample B, 3 s after A');
+  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');
+
+  // A page that never completes: no verdict.
+  const slow = setup();
+  slow.answers.GET_PAGE_STATE = (_id, msg) => (msg.op === 'snapshot' ? { ok: true } : { ...COVERED(3), readyState: 'interactive' });
+  await slow.bannerDone();
+  await slow.clock.advance(1500 + 10000);
+  const asked = slow.sent('GET_PAGE_STATE', 'sample').length;
+  assert.equal(asked, 21, 'at 1.5 s, then every 500 ms for 10 s');
+  await slow.clock.advance(60000);
+  assert.equal(slow.sent('GET_PAGE_STATE', 'sample').length, asked);
+  await assertNothingDone(slow);
+});
+
+test('a new top document, or a sample that fails, ends the check with nothing done', async () => {
+  // The tab moves on between the samples.
+  const moved = setup();
+  moved.samples.push(COVERED(3), COVERED(3));
+  await moved.bannerDone();
+  await moved.clock.advance(1500);
+  await moved.commit('NEXT', NEXT_URL);
+  await moved.clock.advance(10000);
+  assert.equal(moved.sent('GET_PAGE_STATE', 'sample').length, 1, 'the next page is not sampled');
+  await assertNothingDone(moved, 'moved on');
+
+  // The tab moves on while sample B is asked: nothing is done for the page it left.
+  const late = setup();
+  let asked = 0;
+  late.answers.GET_PAGE_STATE = async (_id, msg) => {
+    if (msg.op === 'snapshot') return { ok: true };
+    if (++asked === 2) await late.commit('NEXT', NEXT_URL);
+    return COVERED(3);
+  };
+  await late.bannerDone();
+  await late.clock.advance(4500);
+  assert.equal(asked, 2);
+  await assertNothingDone(late, 'moved on during sample B');
+
+  // Sample A or sample B cannot reach the page: no retry, nothing done.
+  for (const failing of [1, 2]) {
+    const gone = setup();
+    let n = 0;
+    gone.answers.GET_PAGE_STATE = (_id, msg) => {
+      if (msg.op === 'snapshot') return { ok: true };
+      if (++n === failing) GONE();
+      return COVERED(3);
+    };
+    await gone.bannerDone();
+    await gone.clock.advance(20000);
+    assert.equal(gone.sent('GET_PAGE_STATE', 'sample').length, failing, `sample ${failing} failed`);
+    await assertNothingDone(gone, `sample ${failing} failed`);
+  }
+});
+
+test("a sub-frame's banner: the top document is checked, and the style leaves both documents, once each", async () => {
+  const h = setup();
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone(h.B, false);
+  await h.clock.advance(4500);
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').map((s) => s.options), [{ documentId: 'A' }, { documentId: 'A' }]);
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
+  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');
+});
+
+test('one check per page: a second autoconsentDone joins the one under way', async () => {
+  const h = setup();
+  h.samples.push(LOCKED, LOCKED);
+  await h.bannerDone(h.B, false); // the sub-frame's engine clicked
+  await h.clock.advance(1000);
+  await h.actOn(h.A, true); // the top frame's engine hid its banner
+  await h.clock.advance(3500);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2, 'one check: two samples');
+  await h.clock.advance(10000);
+  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2);
+  // The top frame's cosmetic action counts for the lock, and the style leaves both.
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
+  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-locked');
+});
+
+test('a late autoconsentDone from a page the tab has left starts no check', async () => {
+  const h = setup();
+  await h.commit('A', TOP_URL);
+  await h.message({ type: 'init', url: TOP_URL }, h.A);
+  await h.message({ type: 'popupFound', cmp: 'cwarn', url: TOP_URL }, h.A);
+  await h.commit('NEXT', NEXT_URL);
+  await h.message({ type: 'autoconsentDone', cmp: 'cwarn', isCosmetic: true, url: TOP_URL }, h.A);
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.clock.advance(20000);
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample'), []);
+  await assertNothingDone(h);
+});

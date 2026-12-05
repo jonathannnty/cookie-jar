@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Board</title>
+<!-- A full-screen web app: its root #app is fixed over the whole viewport, with text
+     and buttons. A Truyo-shaped consent banner (as in truyo.html, recognised by the
+     engine's "truyo" rule) shows over it at parse time. The app root is never a page
+     cover. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  #app { position: fixed; inset: 0; z-index: 1; background: #f4f4f4; padding: 24px; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <h1>Board</h1>
+  <p>Three lists, nine cards.</p>
+  <button type="button" id="new-card">New card</button>
+</div>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+  const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+  module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+  module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+  document.body.appendChild(module);
+</script>
+</body>
+</html>

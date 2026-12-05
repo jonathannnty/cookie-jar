@@ -3,6 +3,10 @@
 // - CONTENT_READY {legacyTraces}: once per frame, when the document is parsed.
 // - PAGE_EVENT {kind}: 'prerender-activated' and 'pageshow-persisted'.
 // - GET_INPUT_STATE -> {inputSeen}: has the person typed into a text field here?
+// - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
+//   'snapshot' -> {ok}: keeps the layers at the 5 sample points, as a banner is found;
+//   'sample' -> {readyState, cover, locked}: is the page covered by one of those layers,
+//   or locked when it could scroll at DOMContentLoaded?
 // - __cookieJarLegacyStyles(): the <style> elements 1.1.2 added, found as for
 //   legacyTraces. The worker's cleanup after an update (CJLifecycle) runs in this
 //   isolated world and removes them; this script only finds them.
@@ -23,6 +27,11 @@
   // Whether the page could scroll at DOMContentLoaded: true, false, or null when
   // unknown (no body, or injected after DOMContentLoaded). The page checks read it.
   let baselineScrollable = null;
+  // The page checks' layer keys: a small number for each layer met, for this document.
+  const layerKeys = new WeakMap();
+  let lastKey = 0;
+  // The keys of the layers at the sample points when the last snapshot was taken.
+  let snapshotKeys = new Set();
 
   // A send fails while the background has no handler for the type, and throws
   // once the extension is reloaded and this script is orphaned. Both are fine.
@@ -51,12 +60,52 @@
     return false;
   }
 
-  // html and body neither hide nor clip vertical overflow, and body is not fixed.
+  // html and body neither hide nor clip vertical overflow, and body is not fixed
+  // (CookieJarPageCheck.isLockedNow). null with no body.
   function isScrollable() {
-    const body = document.body;
-    if (!body) return null;
-    const locks = (el) => ['hidden', 'clip'].includes(getComputedStyle(el).overflowY);
-    return !locks(document.documentElement) && !locks(body) && getComputedStyle(body).position !== 'fixed';
+    const check = globalThis.CookieJarPageCheck;
+    return check && document.body ? !check.isLockedNow(document, window) : null;
+  }
+
+  function keyOf(layer) {
+    if (!layerKeys.has(layer)) layerKeys.set(layer, ++lastKey);
+    return layerKeys.get(layer);
+  }
+
+  // GET_PAGE_STATE's answer (CookieJarPageCheck): 'snapshot' keeps the layers at the
+  // sample points; 'sample' checks the page against them, and against the baseline.
+  // When it cannot answer (the checks did not load, or a reader threw): no snapshot is
+  // kept, and the page is neither covered nor locked.
+  function pageState(op) {
+    const check = globalThis.CookieJarPageCheck;
+    try {
+      const points = check.samplePoints(window.innerWidth, window.innerHeight);
+      if (op === 'snapshot') {
+        snapshotKeys = new Set(); // one that fails keeps nothing
+        for (const [x, y] of points) {
+          const layer = check.layerAt(document, x, y);
+          if (layer) snapshotKeys.add(keyOf(layer));
+        }
+        return { ok: true };
+      }
+      const candidates = new Map(); // each layer is described once a sample
+      const hits = points.map(([x, y]) => {
+        const layer = check.layerAt(document, x, y);
+        if (!layer) return null;
+        if (!candidates.has(layer)) candidates.set(layer, check.isCoverCandidate(check.describe(layer, window)));
+        return candidates.get(layer) ? keyOf(layer) : null;
+      });
+      const lockedNow = check.isLockedNow(document, window);
+      // Modals are looked for only when one could change the verdict.
+      const visibleModal = baselineScrollable === true && lockedNow && check.hasVisibleModal(document);
+      return {
+        readyState: document.readyState,
+        cover: check.coverVerdict({ hits, snapshotKeys }),
+        locked: check.lockVerdict({ baselineScrollable, lockedNow, visibleModal }),
+      };
+    } catch (_) {
+      return op === 'snapshot' ? { ok: false } : { readyState: document.readyState, cover: { covered: false, layerKey: null }, locked: false };
+    }
   }
 
   function isTextField(el) {
@@ -73,7 +122,9 @@
 
   // Answers at once and never holds a message channel open.
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message && message.type === 'GET_INPUT_STATE') sendResponse({ inputSeen });
+    if (!message) return;
+    if (message.type === 'GET_INPUT_STATE') sendResponse({ inputSeen });
+    if (message.type === 'GET_PAGE_STATE' && (message.op === 'snapshot' || message.op === 'sample')) sendResponse(pageState(message.op));
   });
 
   document.addEventListener('prerenderingchange', () => {

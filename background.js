@@ -17,6 +17,7 @@ importScripts('./worker/tabs.js');
 importScripts('./worker/policy.js');
 importScripts('./worker/pauses.js');
 importScripts('./worker/cookies.js');
+importScripts('./worker/pagecheck.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
 importScripts('./worker/messages.js');

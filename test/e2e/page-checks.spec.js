@@ -1,0 +1,126 @@
+// The covered-page and locked-page checks (R4; stories D2 and E6). After the engine
+// hides a banner, a page left covered by a layer that came with the banner, or left
+// locked by the hide, gets the banner back (the engine's style leaves), banner handling
+// goes off for its site for 7 days, and the tab shows '!'. A web app's own lock and its
+// full-screen root are left alone. content.js answers in documents with no body.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { startServer } from './server.js';
+import { prepareExtension, launch, tabIdOf, readTab, waitForState, waitForSettled } from './harness.js';
+
+const WEEK = 7 * 86400000;
+
+let server;
+let ctx;
+
+before(async () => {
+  server = await startServer();
+  ctx = await launch({ extensionDir: await prepareExtension() });
+});
+
+after(async () => {
+  try {
+    await ctx?.close();
+  } finally {
+    await server?.close();
+  }
+});
+
+// The site's automatic pause in local storage, or null.
+const autoPauseOf = (site) => ctx.sw.evaluate(async (s) => {
+  const { autoPauses } = await chrome.storage.local.get('autoPauses');
+  return (autoPauses && autoPauses[s]) || null;
+}, site);
+
+// The site's automatic pause once it is written; an error if there is none after timeout ms.
+async function waitForAutoPause(site, timeout = 15000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const pause = await autoPauseOf(site);
+    if (pause) return pause;
+    if (Date.now() >= deadline) throw new Error(`No automatic pause of ${site} after ${timeout} ms`);
+    await sleep(200);
+  }
+}
+
+const hasEngineStyle = (page) => page.evaluate(() => Boolean(document.querySelector('style#autoconsent-css-rules')));
+const policyOf = (tabId) => ctx.sw.evaluate((id) => CJPolicy.forTab(id), tabId);
+
+// Opens path on host and waits until the engine is done with the page's banner (cmp).
+async function openDone(t, host, path, cmp) {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url(host, path));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const tab = await waitForSettled(ctx.sw, tabId);
+  const { state, cmp: found } = tab.docs[tab.topDocumentId].engine;
+  assert.deepEqual([state, found], ['done', cmp], `${host}: the engine is done with the banner`);
+  return { page, tabId };
+}
+
+// The page stepped back from: the banner shows again, the engine's style is gone, the
+// site's banners are off for 7 days with reason, and the tab shows '!'.
+async function assertSteppedBack(page, tabId, site, reason) {
+  const pause = await waitForAutoPause(site);
+  assert.deepEqual([pause.kind, pause.reason, pause.until - pause.since], ['banner', reason, WEEK]);
+  assert.equal(await hasEngineStyle(page), false, "the engine's style is gone");
+  assert.equal(await page.locator('#cwarn-box').isVisible(), true, 'the banner is back');
+  assert.equal((await readTab(ctx.sw, tabId)).mark, '!');
+  const policy = await policyOf(tabId);
+  assert.deepEqual([policy.mode, policy.reasons.map((r) => r.reason)], ['banners-off', [reason]]);
+}
+
+test('cmp-leftover-overlay: a backdrop left over the page brings the banner back, and banners go off for the site', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openDone(t, 'overlay.test', '/cmp-leftover-overlay.html', 'cwarn');
+  await assertSteppedBack(page, tabId, 'overlay.test', 'auto-page-covered');
+  assert.equal(await page.locator('#cwarn-backdrop').isVisible(), true, "the page's own backdrop is left as it is");
+});
+
+test('cmp-cosmetic-lock: a lock the hide left brings the banner back, and banners go off for the site', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openDone(t, 'lock.test', '/cmp-cosmetic-lock.html', 'cwarn');
+  await assertSteppedBack(page, tabId, 'lock.test', 'auto-page-locked');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).overflowY), 'hidden', 'Cookie Jar never unlocks a page');
+});
+
+test("scroll-lock-after-mount: an app's own lock is left as it is", { timeout: 90000 }, async (t) => {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url('mount.test', '/scroll-lock-after-mount.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const tab = await waitForSettled(ctx.sw, tabId);
+  assert.equal(tab.docs[tab.topDocumentId].engine.state, 'nothing');
+  await page.waitForFunction(() => document.documentElement.classList.contains('app-mounted'));
+  await sleep(2000);
+  const styles = await page.evaluate(() => ({
+    overflow: getComputedStyle(document.documentElement).overflowY,
+    html: document.documentElement.getAttribute('style'),
+    body: document.body.getAttribute('style'),
+  }));
+  assert.deepEqual(styles, { overflow: 'hidden', html: null, body: null }, 'still locked, and no style written to html or body');
+  assert.equal(await autoPauseOf('mount.test'), null);
+});
+
+test('fullscreen-app-cmp: a full-screen app root is not a cover: the banner is rejected and nothing else happens', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openDone(t, 'app.test', '/fullscreen-app-cmp.html', 'truyo');
+  assert.match(await page.evaluate(() => document.cookie), /consent=rejected/, 'the banner was rejected');
+  await sleep(6500); // the checks have run: 1.5 s, then two samples 3 s apart
+  assert.equal(await autoPauseOf('app.test'), null);
+  assert.equal(await page.locator('#app').isVisible(), true, 'the app root shows');
+  assert.equal((await readTab(ctx.sw, tabId)).mark, null);
+  assert.equal((await policyOf(tabId)).mode, 'active');
+});
+
+// The SVG page has no body. Chromium shows an XML file in its tree viewer, whose
+// document has an html root and a body of its own.
+test('no-body-documents: content.js runs in an SVG and an XML page, and finds them neither covered nor locked', { timeout: 90000 }, async (t) => {
+  for (const [host, path] of [['svg.test', '/plain.svg'], ['xml.test', '/plain.xml']]) {
+    const page = await ctx.context.newPage();
+    t.after(() => page.close());
+    await page.goto(server.url(host, path));
+    const tabId = await tabIdOf(ctx.sw, page);
+    await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true, { timeout: 15000 });
+    const answer = await ctx.sw.evaluate((id) => chrome.tabs.sendMessage(id, { type: 'GET_PAGE_STATE', op: 'sample' }), tabId);
+    assert.deepEqual([answer.cover.covered, answer.locked], [false, false], path);
+  }
+});

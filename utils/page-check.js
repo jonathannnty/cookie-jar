@@ -1,0 +1,157 @@
+// Cookie Jar's covered-page and locked-page checks, as content.js runs them in a page
+// (spec 5.4): pure verdicts, and DOM readers that only read (test/lint-content.test.js
+// holds the file to that). Injected before content.js into the same isolated world;
+// one IIFE that sets CookieJarPageCheck once, so a second injection changes nothing.
+(() => {
+  'use strict';
+
+  if (globalThis.CookieJarPageCheck) return;
+
+  // Never a cover: the page itself, and media, which a full-screen viewer or game fills
+  // the viewport with.
+  const NOT_COVERS = new Set(['html', 'body', 'video', 'canvas', 'iframe', 'img', 'svg', 'picture', 'embed', 'object']);
+  const MEDIA = 'img, video, canvas, iframe, svg, picture, embed, object';
+  const INTERACTIVE = [
+    'a[href]', 'area[href]', 'button', 'input:not([type="hidden"])', 'select', 'textarea', 'summary',
+    '[tabindex]:not([tabindex="-1"])', '[contenteditable]:not([contenteditable="false"])',
+    '[role="button"]', '[role="link"]', '[role="checkbox"]', '[role="menuitem"]', '[role="tab"]', '[role="textbox"]',
+  ].join(', ');
+  const BUSY = '[aria-busy="true"], [role="progressbar"]';
+  const MODAL = 'dialog:modal, [aria-modal="true"]';
+  const LOCKING = new Set(['hidden', 'clip']);
+  // checkVisibility's options, also by the names Chrome 120 knows them by.
+  const VISIBLE = { opacityProperty: true, visibilityProperty: true, checkOpacity: true, checkVisibilityCSS: true };
+  // How deep layerAt follows shadow roots into one another.
+  const MAX_SHADOW_DEPTH = 32;
+
+  // ── Verdicts ─────────────────────────────────────────────────────────────
+
+  // The 5 sample points of a w x h viewport: its centre, then the centres of its quarters.
+  function samplePoints(w, h) {
+    return [[w / 2, h / 2], [w * 0.25, h * 0.25], [w * 0.75, h * 0.25], [w * 0.25, h * 0.75], [w * 0.75, h * 0.75]];
+  }
+
+  // A layer that may cover the page (describe's d): fixed or sticky, not the page or
+  // media, not a dialog, at least 90% of the viewport, and nothing in it to read, use,
+  // watch or wait for, nor the focus.
+  function isCoverCandidate(d) {
+    return Boolean(d) && !NOT_COVERS.has(d.tag) && (d.position === 'fixed' || d.position === 'sticky')
+      && !d.isDialog && !d.ariaModal && d.coverage >= 0.9
+      && !d.hasText && !d.hasInteractive && !d.containsFocus && !d.busy && !d.hasMedia;
+  }
+
+  // Covered: at least 4 of the 5 hits are one layer that was in the snapshot (it came
+  // with the banner). hits: the key of the candidate layer at each point, or null.
+  function coverVerdict({ hits, snapshotKeys }) {
+    const counts = new Map();
+    for (const key of hits || []) if (key !== null && key !== undefined) counts.set(key, (counts.get(key) || 0) + 1);
+    for (const [key, count] of counts) {
+      if (count >= 4 && snapshotKeys && snapshotKeys.has(key)) return { covered: true, layerKey: key };
+    }
+    return { covered: false, layerKey: null };
+  }
+
+  // Locked: it could scroll when it was parsed (null is unknown), it cannot now, and no
+  // modal that would explain it is showing.
+  function lockVerdict({ baselineScrollable, lockedNow, visibleModal }) {
+    return baselineScrollable === true && Boolean(lockedNow) && !visibleModal;
+  }
+
+  // ── DOM readers (read only) ─────────────────────────────────────────────
+
+  // The element an element sits in: its parent, or across a shadow boundary its host.
+  const parentOf = (el) => el.parentElement || el.getRootNode().host || null;
+
+  // The open shadow roots in el's subtree, el's own included, and in theirs.
+  function shadowRootsIn(el) {
+    const roots = [];
+    const visit = (nodes) => {
+      for (const node of nodes) {
+        if (!node.shadowRoot) continue;
+        roots.push(node.shadowRoot);
+        visit(node.shadowRoot.querySelectorAll('*'));
+      }
+    };
+    visit([el, ...el.querySelectorAll('*')]);
+    return roots;
+  }
+
+  // The layer at a point: the nearest fixed or sticky ancestor-or-self of the topmost
+  // element there, found inside open shadow roots. null when there is none, or no body.
+  function layerAt(doc, x, y) {
+    if (!doc.body) return null;
+    const win = doc.defaultView;
+    let el = doc.elementFromPoint(x, y);
+    for (let depth = 0; el && el.shadowRoot && depth < MAX_SHADOW_DEPTH; depth++) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    for (let node = el; node; node = parentOf(node)) {
+      const { position } = win.getComputedStyle(node);
+      if (position === 'fixed' || position === 'sticky') return node;
+    }
+    return null;
+  }
+
+  // Whether el, or a node under it, holds the focus, inside open shadow roots too.
+  function holdsFocus(el, doc) {
+    let focused = doc.activeElement;
+    while (focused && focused.shadowRoot && focused.shadowRoot.activeElement) focused = focused.shadowRoot.activeElement;
+    for (let node = focused; node; node = parentOf(node)) if (node === el) return true;
+    return false;
+  }
+
+  // What isCoverCandidate needs to know about a layer, from its computed style, its box,
+  // its ARIA attributes and the length of its text, its open shadow roots' included.
+  function describe(el, win) {
+    const style = win.getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    const vw = win.innerWidth;
+    const vh = win.innerHeight;
+    const width = Math.max(0, Math.min(box.right, vw) - Math.max(box.left, 0));
+    const height = Math.max(0, Math.min(box.bottom, vh) - Math.max(box.top, 0));
+    const scopes = [el, ...shadowRootsIn(el)];
+    const holds = (selector) => el.matches(selector) || scopes.some((scope) => scope.querySelector(selector) !== null);
+    const role = el.getAttribute('role');
+    return {
+      tag: el.localName,
+      position: style.position,
+      isDialog: el.localName === 'dialog' || role === 'dialog' || role === 'alertdialog',
+      ariaModal: el.getAttribute('aria-modal') === 'true',
+      coverage: vw > 0 && vh > 0 ? (width * height) / (vw * vh) : 0,
+      hasText: scopes.some((scope) => (scope.textContent || '').trim().length > 0),
+      hasInteractive: holds(INTERACTIVE),
+      containsFocus: holdsFocus(el, win.document),
+      busy: holds(BUSY),
+      hasMedia: scopes.some((scope) => scope.querySelector(MEDIA) !== null) || /url\(/i.test(style.backgroundImage || ''),
+    };
+  }
+
+  // Whether the page cannot scroll now: html or body hides or clips vertical overflow, or
+  // body is fixed. A document with no body (SVG, XML) is not locked.
+  function isLockedNow(doc, win) {
+    const body = doc.body;
+    if (!body) return false;
+    const locks = (el) => LOCKING.has(win.getComputedStyle(el).overflowY);
+    return locks(doc.documentElement) || locks(body) || win.getComputedStyle(body).position === 'fixed';
+  }
+
+  // Whether a modal shows: a dialog opened with showModal, or [aria-modal=true], with a
+  // box, and visible, inside open shadow roots too.
+  function hasVisibleModal(doc) {
+    const root = doc.documentElement;
+    if (!root) return false;
+    for (const scope of [doc, ...shadowRootsIn(root)]) {
+      for (const el of scope.querySelectorAll(MODAL)) {
+        const box = el.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0 && el.checkVisibility(VISIBLE)) return true;
+      }
+    }
+    return false;
+  }
+
+  globalThis.CookieJarPageCheck = {
+    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, layerAt, describe, isLockedNow, hasVisibleModal,
+  };
+})();

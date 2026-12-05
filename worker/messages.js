@@ -47,10 +47,19 @@ const CJMessages = (() => {
       }
     },
     // A pause or resume is one writer task, queued as the message arrives (nothing is
-    // awaited first), so a resume sent right after a pause, unawaited, ends resumed.
+    // awaited first), so a resume sent right after a pause, unawaited, ends resumed. A
+    // resume ends the site's automatic pause too (CJPageCheck), queued with it.
     PAUSE_SITE: (msg) => CJPauses.pause(msg.tabId),
     RESUME_SITE: async (msg) => {
-      await CJPauses.resume(msg.site, Boolean(msg.incognito));
+      const incognito = Boolean(msg.incognito);
+      await Promise.all([CJPauses.resume(msg.site, incognito), CJPageCheck.clearSite(msg.site, incognito)]);
+      return { ok: true };
+    },
+    // The popup's "Turn back on" for an automatic pause of the tab's site: {ok: false}
+    // for any other reason.
+    TURN_BACK_ON: async (msg) => {
+      if (!CJPageCheck.AUTO_REASONS.has(msg.reason)) return { ok: false };
+      await CJPageCheck.turnBackOn(msg.tabId);
       return { ok: true };
     },
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),

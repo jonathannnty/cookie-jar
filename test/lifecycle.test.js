@@ -50,8 +50,9 @@ const RUNNING = { meta: { startedAt: 1, incognitoReset: false } };
 // The block in the <style> elements 1.1.2 added to pages.
 const HIDE_BLOCK = '{display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}';
 
-// tabs: [{id, url, incognito, frames}]; windows: [{id, incognito}]; sync, local,
-// session: what storage holds when the worker starts; prepare(chrome) runs just before.
+// tabs: [{id, url, incognito, discarded, frames}]; windows: [{id, incognito}]; sync,
+// local, session: what storage holds when the worker starts; prepare(chrome) runs just
+// before.
 function setup({
   tabs = [{ id: 1, url: A_URL, frames: A_FRAMES }], windows = [{ id: 1, incognito: false }],
   sync = {}, local = {}, session = {}, prepare = () => {},
@@ -63,7 +64,7 @@ function setup({
   Object.assign(chrome._.storage.session, plain(session));
   for (const w of windows) chrome._.addWindow(w);
   for (const t of tabs) {
-    chrome._.addTab({ id: t.id, windowId: 1, active: false, incognito: Boolean(t.incognito), url: t.url });
+    chrome._.addTab({ id: t.id, windowId: 1, active: false, incognito: Boolean(t.incognito), discarded: Boolean(t.discarded), url: t.url });
     if (t.frames) chrome._.setFrames(t.id, t.frames);
   }
   const sent = [];
@@ -76,6 +77,8 @@ function setup({
     chrome,
     CJTabs: bg.get('CJTabs'),
     CJPolicy: bg.get('CJPolicy'),
+    // The startup work every listener waits for (CJLifecycle.start).
+    ready: bg.get('CJState').ready,
     // The messages sent to tab documents so far with this type (the engine's replies).
     sent: (type) => sent.filter((s) => s.msg.type === type),
     // The startup work every listener waits for, and what it set going.
@@ -96,6 +99,8 @@ function setup({
     record: async (tabId = 1) => plain(await bg.get('CJTabs').getTab(tabId)),
     // executeScript's calls so far (the probe, then the injections), as given (a func does not clone).
     injections: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript').map((c) => c.args[0]),
+    // The writes of session `tabs` so far.
+    tabsWrites: () => chrome._.calls.filter((c) => c.api === 'storage.session.set' && 'tabs' in c.args[0]).length,
     // The badge texts set for a tab so far, in order.
     badges: (tabId = 1) => chrome._.calls.filter((c) => c.api === 'action.setBadgeText' && c.args[0].tabId === tabId)
       .map((c) => c.args[0].text),
@@ -127,7 +132,7 @@ test('a worker start without session state marks open web tabs unknown and re-in
   const probeIn = (globals) => vm.runInNewContext(`(${probe.func})()`, globals);
   assert.deepEqual([probeIn({}), probeIn({ __cookieJarContentV2: true })], [false, true]);
   assert.deepEqual(injections.map((i) => plain(i.target)), [{ tabId: 1, allFrames: true }, { tabId: 1, allFrames: true }]);
-  assert.deepEqual(plain(injections[0].files), ['content.js'], 'content.js first');
+  assert.deepEqual(plain(injections[0].files), ['utils/page-check.js', 'content.js'], 'the page checks, then content.js, first');
   assert.equal(typeof injections[1].func, 'function', 'then the cleanup');
   const record = await h.record(1);
   assert.deepEqual(flagsOf(record), [true, false, null]);
@@ -148,13 +153,43 @@ test('a worker start in a running session re-injects nothing', async () => {
   assert.deepEqual(h.chrome._.storage.session.meta, RUNNING.meta);
 });
 
-test('a tab that cannot be scripted stays unknown, and nothing is logged', async (t) => {
+test('a tab that cannot be scripted is not left unknown (no CONTENT_READY can come), and nothing is logged', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
+  // Chrome forbids scripting the page (the Chrome Web Store, an https error page).
   const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(() => { throw new Error('Cannot access contents of the page.'); }) });
   await h.start();
   assert.equal(h.injections().length, 3, 'the probe and both injections were tried');
-  assert.deepEqual(flagsOf(await h.record()), [true, false, null]);
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', false, false, null]);
   assert.equal(warn.mock.callCount(), 0);
+
+  // An injection that succeeds keeps the tab unknown until its content.js reports.
+  const injected = setup();
+  await injected.start();
+  assert.deepEqual(flagsOf(await injected.record()), [true, false, null]);
+  await injected.message(READY(false), TOP);
+  assert.deepEqual(flagsOf(await injected.record()), [false, false, null]);
+});
+
+test('a failed injection leaves alone a tab whose record shows another page by then', async () => {
+  const NEXT_URL = 'https://a.test/next';
+  let fail;
+  const h = setup({
+    prepare: (chrome) => chrome._.onExecuteScript((injection) => {
+      if (injection.target.documentIds) return [{ frameId: 0, documentId: injection.target.documentIds[0], result: false }];
+      if (injection.files) return new Promise((_resolve, reject) => { fail = reject; });
+      return undefined;
+    }),
+  });
+  await h.start();
+  // While content.js is injected, the tab moves to a page whose record is unknown again
+  // (a test of the condition only: the record names NEXT as its top).
+  await h.emit('webNavigation.onCommitted', commitOf('NEXT', NEXT_URL));
+  await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { unknown: true }));
+  fail(new Error('Frame with ID 0 was removed.'));
+  await flush();
+  const record = await h.record();
+  assert.deepEqual([record.topDocumentId, record.unknown], ['NEXT', true]);
 });
 
 test('CONTENT_READY from the top frame clears unknown; legacy traces set needsReload and the ! mark', async () => {
@@ -253,19 +288,22 @@ test('incognito reset note while an incognito window stays open', async () => {
   await h.start();
   const startedAt = h.clock.now();
   assert.deepEqual(h.chrome._.storage.session.meta, { startedAt, incognitoReset: true });
-  // Pauses and resumes made in incognito since the reload.
-  await h.chrome.storage.session.set({ incognitoPauses: ['b.test'], incognitoResumes: ['c.test'] });
+  // Pauses, resumes and automatic pauses made in incognito since the reload.
+  const auto = { 'd.test': { kind: 'banner', reason: 'auto-page-covered', since: startedAt, until: startedAt + 604800000 } };
+  await h.chrome.storage.session.set({ incognitoPauses: ['b.test'], incognitoResumes: ['c.test'], incognitoAutoPauses: auto });
 
   h.chrome._.removeWindow(2);
   await h.emit('windows.onRemoved', 2);
   assert.deepEqual(h.chrome._.storage.session.meta, { startedAt, incognitoReset: true }, 'an incognito window is still open');
   assert.deepEqual([h.chrome._.storage.session.incognitoPauses, h.chrome._.storage.session.incognitoResumes], [['b.test'], ['c.test']]);
+  assert.deepEqual(h.chrome._.storage.session.incognitoAutoPauses, auto);
 
   h.chrome._.removeWindow(3);
   await h.emit('windows.onRemoved', 3);
   assert.deepEqual(h.chrome._.storage.session.meta, { startedAt, incognitoReset: false });
   assert.equal(h.chrome._.storage.session.incognitoPauses, undefined);
   assert.equal(h.chrome._.storage.session.incognitoResumes, undefined);
+  assert.equal(h.chrome._.storage.session.incognitoAutoPauses, undefined);
 });
 
 // Task 8's record rules hold for CONTENT_READY (ruling R16).
@@ -519,4 +557,55 @@ test('only an update from 1.x marks tabs for its stylesheet', async () => {
     await h.emit('runtime.onInstalled', { reason: 'update', previousVersion });
     assert.deepEqual(flagsOf(await h.record()), flags, previousVersion);
   }
+});
+
+// A start stays fast with many tabs, and a doc without the engine's entry is no error
+// (ruling R19).
+
+test('a start probes every tab at once and flags them in one write: done after one probe timeout', async () => {
+  const tabs = Array.from({ length: 50 }, (_, i) => {
+    const url = `https://t${i + 1}.test/`;
+    return { id: i + 1, url, frames: [{ frameId: 0, parentFrameId: -1, documentId: `D${i + 1}`, url, documentLifecycle: 'active' }] };
+  });
+  // Busy pages: no probe is answered, so each takes the whole 500 ms.
+  const h = setup({ tabs, prepare: (chrome) => chrome._.onExecuteScript((injection) => (injection.target.documentIds ? new Promise(() => {}) : undefined)) });
+  let started = false;
+  h.ready.then(() => { started = true; });
+  await flush();
+  assert.equal(started, false, 'the probes are waiting');
+  await h.clock.advance(500);
+  await flush();
+  assert.equal(started, true, 'one probe timeout, not 50');
+  assert.equal(h.tabsWrites(), 1, 'every flag in one write');
+  for (const t of tabs) {
+    const record = await h.record(t.id);
+    assert.deepEqual([record.topDocumentId, ...flagsOf(record)], [`D${t.id}`, true, false, null], `tab ${t.id}`);
+  }
+  assert.equal(h.injections().length, 50 * 3, 'each tab: the probe, content.js and the cleanup');
+});
+
+test('discarded tabs are left as they are, at a start and at an update; the update marks the others in one write', async () => {
+  const tabs = [{ id: 1, url: A_URL, frames: A_FRAMES, discarded: true }, { id: 2, url: 'https://b.test/' }, { id: 3, url: 'https://c.test/' }];
+  const h = setup({ tabs, sync: AUTO_REJECT_OFF });
+  await h.start();
+  assert.equal(h.injections().some((i) => i.target.tabId === 1), false, 'nothing runs in a discarded tab');
+  assert.equal(await h.record(1), null);
+  assert.deepEqual([flagsOf(await h.record(2)), flagsOf(await h.record(3))], [[true, false, null], [true, false, null]]);
+  const writes = h.tabsWrites();
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.equal(await h.record(1), null, 'its next load holds no 1.1.2 sheet');
+  assert.deepEqual([flagsOf(await h.record(2)), flagsOf(await h.record(3))], [[true, true, '!'], [true, true, '!']]);
+  assert.equal(h.tabsWrites() - writes, 1, 'the update marks in one write');
+  assert.deepEqual([h.badges(1), h.badges(2), h.badges(3)], [[], ['!'], ['!']]);
+});
+
+test("a decision for a doc without the engine's entry changes nothing, and nothing is logged", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ session: RUNNING });
+  await h.start();
+  await h.message(READY(false), TOP); // content.js's doc: no engine entry
+  const before = await h.record();
+  assert.equal(await h.CJTabs.recordDecision(1, 'TOP', 'left-alone', 'typing'), false);
+  assert.deepEqual(await h.record(), before);
+  assert.equal(warn.mock.callCount(), 0);
 });

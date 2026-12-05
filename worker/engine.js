@@ -96,9 +96,11 @@ const CJEngine = (() => {
     if (await CJTabs.recordPopup(sender, msg.cmp) === 'decide') await decide(sender.tab.id, sender.documentId);
   }
 
-  // Before Cookie Jar lets the engine act on a page. Nothing yet; Task 14 takes the
-  // page's snapshot here.
-  async function beforeAction(_tabId, _documentId) {}
+  // Before Cookie Jar lets the engine act on a page: the top document keeps a snapshot
+  // of the layers at its sample points, for the covered-page check (CJPageCheck).
+  async function beforeAction(tabId, _documentId) {
+    await CJPageCheck.snapshot(tabId);
+  }
 
   // Why Cookie Jar stands down for the document at url, or null when it is active:
   // 'paused' when the person paused the site, else the first reason.
@@ -206,8 +208,10 @@ const CJEngine = (() => {
       case 'popupFound':
         await onPopupFound(sender, msg);
         return;
+      // The page checks run behind it, for seconds (CJPageCheck.afterDone never rejects).
       case 'autoconsentDone':
         await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
+        CJPageCheck.afterDone(sender.tab.id, sender.documentId);
         return;
       case 'report': {
         const state = msg.state ? CookieJarEngineState.fromLifecycle(msg.state.lifecycle) : null;

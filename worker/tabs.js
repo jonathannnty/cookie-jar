@@ -78,20 +78,49 @@ const CJTabs = (() => {
     tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== documentId), documentId].slice(-SEEN_TOP_DOCS);
   }
 
-  // Flags the tab's page when the worker starts or the extension updates (unknown;
-  // needsReload and the mark), in one writer task. They are about the document in the
-  // tab's main frame then, page: {documentId, url, incognito}, or null when it could
-  // not be read. A record that knows no top document takes that one as shown (its own
-  // late commit then changes nothing), so the flags hold no later document
-  // (CJPolicy's flagsApply). Resolves to the record, or null for a closed tab.
-  function flagPage(tabId, page, flags) {
-    return updateTab(tabId, (tab) => {
-      if (page && !tab.topDocumentId) {
-        Object.assign(tab, { topDocumentId: page.documentId, topUrl: page.url, topSite: siteOf(page.url), incognito: page.incognito });
-        tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== page.documentId), page.documentId].slice(-SEEN_TOP_DOCS);
+  // Flags a tab's page (unknown; needsReload and the mark). They are about the document
+  // in the tab's main frame then, page: {documentId, url, incognito}, or null when it
+  // could not be read. A record that knows no top document takes that one as shown (its
+  // own late commit then changes nothing), so the flags hold no later document
+  // (CJPolicy's flagsApply).
+  function flagTab(tab, page, flags) {
+    if (page && !tab.topDocumentId) {
+      Object.assign(tab, { topDocumentId: page.documentId, topUrl: page.url, topSite: siteOf(page.url), incognito: page.incognito });
+      tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== page.documentId), page.documentId].slice(-SEEN_TOP_DOCS);
+    }
+    return Object.assign(tab, flags);
+  }
+
+  // Flags the tabs' pages when the worker starts or the extension updates, all in one
+  // writer task that writes the records once. entries: [{tabId, page, flags}] (flagTab).
+  // A closed tab gets no record. Resolves to the ids of the tabs flagged.
+  function flagPages(entries) {
+    return CJState.writer.run(async () => {
+      const [closed, tabs] = await Promise.all([CJState.get('session', CLOSED_KEY, []), CJState.get('session', KEY, {})]);
+      const flagged = [];
+      for (const { tabId, page, flags } of entries) {
+        if (closed.includes(tabId)) continue;
+        tabs[String(tabId)] = flagTab(tabs[String(tabId)] || newTab(), page, flags);
+        flagged.push(tabId);
       }
-      return Object.assign(tab, flags);
+      if (flagged.length) await chrome.storage.session.set({ [KEY]: tabs });
+      return flagged;
     });
+  }
+
+  // content.js could not be injected into the tab's page (Chrome forbids it there), so
+  // no CONTENT_READY can come: the tab is not unknown any more, if its record's top is
+  // still documentId (null: the page could not be read, nor its top known). Never throws.
+  async function dropUnknown(tabId, documentId) {
+    try {
+      await CJState.update('session', KEY, (tabs) => {
+        const tab = tabs && tabs[String(tabId)];
+        if (tab && tab.unknown && tab.topDocumentId === documentId) tab.unknown = false;
+        return tabs;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a page content.js cannot run in', e);
+    }
   }
 
   // Moves the doc's engine state through CookieJarEngineState.next. `at` changes
@@ -260,14 +289,15 @@ const CJTabs = (() => {
   // (leftAlone, kept from the first time). The doc is marked decided, so no later
   // popupFound starts another decision. Resolves to whether the doc took the state:
   // not when it is no longer in the record (its page has been replaced; it is not
-  // added back) or its state is terminal. Never throws: failures are logged and
-  // resolve to false.
+  // added back), has no engine entry (content.js's late report made it again after its
+  // page's commit dropped it), or its state is terminal. Never throws: failures are
+  // logged and resolve to false.
   async function recordDecision(tabId, documentId, state, leftAlone = null) {
     let applied = false;
     try {
       await updateTab(tabId, (tab) => {
         const doc = tab.docs[documentId];
-        if (!doc) return tab;
+        if (!doc || !doc.engine) return tab;
         const before = doc.engine.state;
         applyState(doc, state);
         if (doc.engine.state !== state) return tab;
@@ -292,7 +322,8 @@ const CJTabs = (() => {
   // content.js reports it (prerender-activated); either can come first. So a commit
   // changes nothing for a document the record holds as prerendering (onActivated
   // takes it, with its frames' docs) or already has as its shown top document.
-  // The new page drops the tab's mark, and the badge follows.
+  // The new page drops the tab's mark, and the badge follows; an automatic pause of its
+  // site whose 7 days are over ends (CJPageCheck.expireOnCommit).
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
   // back/forward cache), else false. Never throws.
@@ -318,6 +349,11 @@ const CJTabs = (() => {
       return false;
     }
     if (markChanged) await refreshBadge(details.tabId);
+    try {
+      await CJPageCheck.expireOnCommit(details.tabId, siteOf(details.url), CJState.now());
+    } catch (e) {
+      console.warn('Cookie Jar: could not end an automatic pause', e);
+    }
     return restored;
   }
 
@@ -447,7 +483,7 @@ const CJTabs = (() => {
   const blockedCount = (tabId) => blocked.get(tabId) || 0;
 
   return {
-    getTab, updateTab, isTopFrame, isOrTakesTop, flagPage,
+    getTab, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
     refreshBadge, addBlocked, clearBlocked, blockedCount,

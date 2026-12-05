@@ -1,7 +1,8 @@
 // content.js's contract with the worker. The engine bundle's message listener sits in the
-// same isolated world and returns a Promise for every message, so content.js's answer to
-// GET_INPUT_STATE wins only because it is given synchronously. Loaded twice into one
-// context, as a re-injection into the same frame would be.
+// same isolated world and returns a Promise for every message, so content.js's answers to
+// GET_INPUT_STATE and GET_PAGE_STATE win only because they are given synchronously.
+// utils/page-check.js, then content.js, loaded twice into one context, as a re-injection
+// into the same frame would load them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -11,9 +12,10 @@ import { ROOT } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
-const FILE = path.join(ROOT, 'content.js');
+const FILES = ['utils/page-check.js', 'content.js'].map((file) => path.join(ROOT, file));
 
-// A parsed page with no 1.1.2 traces: content.js reports at once.
+// A parsed page with no 1.1.2 traces, and no body (an SVG or XML document has none):
+// content.js reports at once.
 function loadTwice() {
   const chrome = createChrome({ clock: createClock() });
   const noop = () => {};
@@ -22,10 +24,21 @@ function loadTwice() {
     document: { readyState: 'complete', querySelectorAll: () => [], addEventListener: noop },
     window: { addEventListener: noop },
   });
-  const code = fs.readFileSync(FILE, 'utf8');
-  vm.runInContext(code, ctx, { filename: FILE });
-  assert.doesNotThrow(() => vm.runInContext(code, ctx, { filename: FILE }), 'the second load');
+  for (const load of ['the first load', 'the second load']) {
+    for (const file of FILES) {
+      const code = fs.readFileSync(file, 'utf8');
+      assert.doesNotThrow(() => vm.runInContext(code, ctx, { filename: file }), `${path.basename(file)}, ${load}`);
+    }
+  }
   return chrome;
+}
+
+// The answers the listener gave during the call, and what it returned.
+function ask(chrome, message) {
+  const [listener] = chrome._.listeners('runtime.onMessage');
+  const answers = [];
+  const returned = listener(message, {}, (answer) => answers.push(structuredClone(answer)));
+  return { answers, returned };
 }
 
 test('content.js loaded twice reports once and listens once', () => {
@@ -43,9 +56,26 @@ test('GET_INPUT_STATE is answered before the listener returns', () => {
   assert.equal(returned, undefined, 'no message channel is held open');
 });
 
+test("GET_PAGE_STATE 'snapshot' is answered before the listener returns", () => {
+  const { answers, returned } = ask(loadTwice(), { type: 'GET_PAGE_STATE', op: 'snapshot' });
+  assert.deepEqual(answers, [{ ok: true }], 'sendResponse was called during the call');
+  assert.equal(returned, undefined, 'no message channel is held open');
+});
+
+test("GET_PAGE_STATE 'sample' is answered before the listener returns: no body, neither covered nor locked", () => {
+  const chrome = loadTwice();
+  ask(chrome, { type: 'GET_PAGE_STATE', op: 'snapshot' });
+  const { answers, returned } = ask(chrome, { type: 'GET_PAGE_STATE', op: 'sample' });
+  assert.deepEqual(answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
+  assert.equal(returned, undefined, 'no message channel is held open');
+});
+
 test('content.js answers no other message', () => {
   const [listener] = loadTwice()._.listeners('runtime.onMessage');
-  for (const message of [{ type: 'optOut' }, { type: 'initResp' }, { type: 'PAGE_EVENT', kind: 'pageshow-persisted' }, {}, null]) {
+  for (const message of [
+    { type: 'optOut' }, { type: 'initResp' }, { type: 'PAGE_EVENT', kind: 'pageshow-persisted' }, {}, null,
+    { type: 'GET_PAGE_STATE' }, { type: 'GET_PAGE_STATE', op: 'reset' },
+  ]) {
     let answered = false;
     assert.equal(listener(message, {}, () => { answered = true; }), undefined, JSON.stringify(message));
     assert.equal(answered, false, JSON.stringify(message));

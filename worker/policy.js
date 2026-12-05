@@ -82,8 +82,9 @@ const CJPolicy = (() => {
   async function inputFor(tabId, url, hint = {}) {
     const [{ record, topUrl, incognito }, prefs] = await Promise.all([topOf(tabId, hint), getPrefs()]);
     // Read once the record is, behind every change queued on the writer: a pause queued
-    // before this decision counts. Incognito pauses count only for an incognito tab.
-    const paused = await CJPauses.effective(incognito);
+    // before this decision counts. Incognito pauses count only for an incognito tab, and
+    // an incognito tab's automatic pauses are its session's own (CJPageCheck).
+    const [paused, autoPauses] = await Promise.all([CJPauses.effective(incognito), CJPageCheck.autoPauses(incognito)]);
     const frameUrl = url === undefined ? topUrl : url;
     return {
       url: frameUrl,
@@ -92,7 +93,7 @@ const CJPolicy = (() => {
       now: CJState.now(),
       prefs,
       pausedSites: [...paused],
-      autoPauses: {}, // Tasks 9 to 14 add the auto records
+      autoPauses,
       tab: record && flagsApply(record, hint)
         ? { unknown: Boolean(record.unknown) && !vouches(record, hint), needsReload: Boolean(record.needsReload) }
         : null,

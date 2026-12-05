@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Whiteboard</title>
+<!-- D2: a web app that locks scrolling itself once it has mounted, as web IDEs and
+     whiteboards do: after load it puts a class on html, which its stylesheet gives
+     overflow: hidden (no inline style). No consent banner. Its status ticks every
+     100 ms, as a live app's does, so the engine's search for a banner ends (it waits
+     for a change between tries). Cookie Jar leaves the lock as it is. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; min-height: 200vh; }
+  html.app-mounted { overflow: hidden; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Whiteboard</h1>
+  <p>Drag shapes onto the board. Saved <span id="tick">0</span> times.</p>
+</main>
+<script>
+  addEventListener('load', () => {
+    setTimeout(() => document.documentElement.classList.add('app-mounted'), 100);
+  });
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

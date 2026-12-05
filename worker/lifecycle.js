@@ -4,16 +4,20 @@
 // The worker's start, and what an update or reload of the extension leaves in open
 // tabs. chrome.storage.session is lost on any reload of the extension, and Chrome does
 // not inject content scripts into tabs that were open before it: a start that finds no
-// session `meta` injects content.js into every open web tab whose page does not run
-// this instance's content.js already, which stands down (unknown) until its content.js
-// reports (CONTENT_READY). Where 1.1.2's hiding remains, only a reload clears it: the
-// tab stands down (needsReload), and its badge shows '!'. These flags are about the
-// page the tab shows when they are set, never a later one. Cookie Jar takes out its
-// own leftover style elements, never the site's styles.
+// session `meta` injects content.js (after utils/page-check.js, as the manifest does)
+// into every open web tab whose page does not run this instance's content.js already,
+// which stands down (unknown) until its content.js reports (CONTENT_READY). Where
+// 1.1.2's hiding remains, only a reload clears it: the tab stands down (needsReload),
+// and its badge shows '!'. These flags are about the page the tab shows when they are
+// set, never a later one. Discarded tabs are left as they are: nothing runs in them,
+// and their next load commits as any page does. Cookie Jar takes out its own leftover
+// style elements, never the site's styles.
 const CJLifecycle = (() => {
   // How long a page has to answer the probe (runsContent); a busy page then counts as
   // one that did not answer.
   const PROBE_TIMEOUT_MS = 500;
+  // The page scripts, in the manifest's order.
+  const CONTENT_FILES = ['utils/page-check.js', 'content.js'];
 
   // A page Cookie Jar runs in: http(s), and not a sign-in provider's.
   const runsIn = (url) => /^https?:\/\//i.test(url || '') && !CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url));
@@ -32,12 +36,16 @@ const CJLifecycle = (() => {
     if (typeof legacyStyles === 'function') for (const style of legacyStyles()) style.remove();
   }
 
-  // content.js into all the tab's frames, then the cleanup. A frame or tab that cannot
-  // be scripted is no error.
-  async function inject(tabId) {
+  // The page scripts into all the tab's frames, then the cleanup. A frame or tab that
+  // cannot be scripted is no error; when Chrome refuses the whole tab (the Chrome Web
+  // Store, an https error page), no CONTENT_READY can come, so the tab is not left
+  // unknown about its page (CJTabs.dropUnknown).
+  async function inject(tabId, page) {
     const target = { tabId, allFrames: true };
-    try { await chrome.scripting.executeScript({ target, files: ['content.js'] }); } catch (_) { /* not scriptable */ }
+    let injected = true;
+    try { await chrome.scripting.executeScript({ target, files: CONTENT_FILES }); } catch (_) { injected = false; }
     try { await chrome.scripting.executeScript({ target, func: removeLeftStyles }); } catch (_) { /* not scriptable */ }
+    if (!injected) await CJTabs.dropUnknown(tabId, page ? page.documentId : null);
   }
 
   // The page in the tab's main frame (frame 0): {documentId, url, incognito}, or null
@@ -73,30 +81,50 @@ const CJLifecycle = (() => {
     }
   }
 
-  // A tab whose page Cookie Jar runs in is unknown until its content.js reports, then
-  // gets content.js and the cleanup: unless its page runs this instance's content.js
-  // already (it was loaded after this instance started), which is left as it is. The
-  // flag is about the page the tab shows now (CJTabs.flagPage). Resolves once the tab
-  // is marked: the injection goes on behind it, so a page that is busy or frozen holds
-  // up nothing but the probe. Errors are swallowed; a tab that cannot be scripted stays
-  // unknown, and stands down, until its next page.
-  async function reinjectTab(tabId) {
+  // The page to flag in a tab Cookie Jar runs in ({page}, page as pageOf reads it), or
+  // null: a discarded tab, a page Cookie Jar does not run in, or one that runs this
+  // instance's content.js already (it was loaded after this instance started).
+  async function pageToFlag(tab) {
+    if (tab.discarded || !runsIn(tab.url)) return null;
+    const page = await pageOf(tab);
+    return page && await runsContent(tab.id, page.documentId) ? null : { page };
+  }
+
+  // Each of the tabs whose page Cookie Jar runs in is unknown until its content.js
+  // reports, then gets the page scripts and the cleanup; a page that runs this
+  // instance's content.js already is left as it is. The tabs are probed at once, and
+  // flagged in one writer task (CJTabs.flagPages), about the page each shows now.
+  // Resolves once they are flagged: the injections go on behind, so a page that is busy
+  // or frozen holds up nothing but its probe. Errors are swallowed.
+  async function reinject(tabs) {
+    const found = await Promise.all(tabs.map(async (tab) => {
+      try {
+        const flag = await pageToFlag(tab);
+        return flag && { tabId: tab.id, page: flag.page, flags: { unknown: true } };
+      } catch (_) {
+        return null;
+      }
+    }));
+    const entries = found.filter(Boolean);
+    let flagged = [];
     try {
-      const tab = await chrome.tabs.get(tabId);
-      if (!runsIn(tab.url)) return;
-      const page = await pageOf(tab);
-      if (page && await runsContent(tabId, page.documentId)) return;
-      if (!await CJTabs.flagPage(tabId, page, { unknown: true })) return; // closed
+      if (entries.length) flagged = await CJTabs.flagPages(entries);
     } catch (_) {
       return;
     }
-    inject(tabId);
+    for (const { tabId, page } of entries) if (flagged.includes(tabId)) inject(tabId, page);
+  }
+
+  async function reinjectTab(tabId) {
+    let tab;
+    try { tab = await chrome.tabs.get(tabId); } catch (_) { return; } // gone
+    await reinject([tab]);
   }
 
   async function reinjectAll() {
     let tabs = [];
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* none to read */ }
-    await Promise.all(tabs.map((tab) => reinjectTab(tab.id)));
+    await reinject(tabs);
   }
 
   // 1.1.2's per-site cookie rules, keyed by hostname, keyed by site instead
@@ -149,17 +177,19 @@ const CJLifecycle = (() => {
   // where its auto-reject was off: everywhere with auto-reject off, else on the
   // hostnames in its pausedDomains. The sheet outlives the update and leaves no element
   // content.js could find, so those tabs need a reload: the flag is about the page each
-  // tab shows now (CJTabs.flagPage).
+  // tab shows now, and all are flagged in one writer task (CJTabs.flagPages). A
+  // discarded tab holds no sheet: its next load has none.
   async function markLegacySheets(prefs) {
     const paused = await CJPolicy.getPausedDomains();
     const hostname = (url) => { try { return new URL(url).hostname; } catch (_) { return null; } };
     let tabs = [];
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* none to read */ }
-    const marked = tabs.filter((tab) => runsIn(tab.url) && (prefs.autoConsent.enabled === false || paused.has(hostname(tab.url))));
-    await Promise.all(marked.map(async (tab) => {
-      const record = await CJTabs.flagPage(tab.id, await pageOf(tab), { needsReload: true, mark: '!' });
-      if (record) await CJTabs.refreshBadge(tab.id);
-    }));
+    const marked = tabs.filter((tab) => !tab.discarded && runsIn(tab.url)
+      && (prefs.autoConsent.enabled === false || paused.has(hostname(tab.url))));
+    if (!marked.length) return;
+    const entries = await Promise.all(marked.map(async (tab) => ({ tabId: tab.id, page: await pageOf(tab), flags: { needsReload: true, mark: '!' } })));
+    const flagged = await CJTabs.flagPages(entries);
+    await Promise.all(flagged.map((tabId) => CJTabs.refreshBadge(tabId)));
   }
 
   // runtime.onInstalled. An update with auto-reject off queues the popup's notice that
@@ -182,15 +212,15 @@ const CJLifecycle = (() => {
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
-  // over: its pauses and resumes go, and so does the note that a reload reset them.
-  // Never rejects.
+  // over: its pauses, resumes and automatic pauses go, and so does the note that a
+  // reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
         if (await incognitoOpen()) return;
         const { meta } = await chrome.storage.session.get('meta');
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
-        await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes']);
+        await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses']);
       });
     } catch (e) {
       console.warn('Cookie Jar: could not end the incognito session', e);
