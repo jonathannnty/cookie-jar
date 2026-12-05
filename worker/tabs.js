@@ -2,8 +2,9 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Per-tab records in chrome.storage.session `tabs`, keyed by String(tabId).
-// Inside a record, each document the engine or content.js runs in is keyed by its
-// documentId. A closed tab's id (session `closedTabs`) never gets a record again.
+// Inside a record, each top-level document, and each sub-frame document the engine
+// runs in, is keyed by its documentId (docs: at most MAX_DOCS). A closed tab's id
+// (session `closedTabs`) never gets a record again.
 // Also the toolbar badge: the record's mark, or the tab's count of deleted cookies.
 const CJTabs = (() => {
   const KEY = 'tabs';
@@ -12,6 +13,12 @@ const CJTabs = (() => {
   const SEEN_TOP_DOCS = 20;
   // How many closed tab ids closedTabs keeps. Chrome never reuses a tab id in a session.
   const CLOSED_TABS = 50;
+  // How many docs a tab's record keeps (makeRoom). Only top frames and the sub-frames
+  // the engine runs in get a doc, so a page needs a few; the limit holds however long
+  // a tab lives, however many frames its page makes.
+  const MAX_DOCS = 32;
+  // A doc whose engine has not changed state for this long has nothing under way.
+  const IDLE_MS = 10 * 60000;
   const BADGE_COLOR = '#665747';
 
   // A URL's site (registrable domain); null when the URL has none.
@@ -38,22 +45,58 @@ const CJTabs = (() => {
     };
   }
 
-  // The sender's doc, created if the record has none. A prerendering page's documents
-  // are marked until the page is shown (onActivated).
-  function docFor(tab, sender, url, top) {
-    if (!tab.docs[sender.documentId]) {
-      tab.docs[sender.documentId] = {
-        frameId: sender.frameId, top, prerender: sender.documentLifecycle === 'prerender', url, site: siteOf(url),
-      };
-    }
-    return tab.docs[sender.documentId];
+  // Whether something under way may still need the doc: an engine at work (a state that
+  // is not final: a banner being found or decided, an optOut running), or one whose
+  // banner action was reported done (its page check reads the doc: CJPageCheck). Not
+  // once its state has stood for IDLE_MS.
+  function atWork(doc, now) {
+    const engine = doc.engine;
+    if (!engine || typeof engine.at !== 'number' || now - engine.at >= IDLE_MS) return false;
+    return engine.state === 'done' || !CookieJarEngineState.TERMINAL.has(engine.state);
   }
 
-  // The doc of a document the engine runs in, with the engine's entry: a doc that
-  // content.js reported first (recordContentReady) has none yet.
-  function engineDocFor(tab, sender, url, top) {
-    const doc = docFor(tab, sender, url, top);
-    if (!doc.engine) Object.assign(doc, { engine: { state: null, cmp: null, isCosmetic: false, at: null }, leftAlone: null });
+  // The doc for documentId has just joined the record. Past MAX_DOCS, docs with nothing
+  // under way go, oldest first. The tab's top document's doc never goes, nor a doc of
+  // frame 0 (the tab's main frame: its messages could add it again), nor one at work.
+  // When that leaves no room, the new doc goes again at once, unless it is one of those
+  // (a top-level page's): the record then holds one more than MAX_DOCS. A sub-frame's
+  // doc that goes is never added back (only its init adds one, and the engine sends one
+  // init), so its document's later messages change nothing: no decision, no optOut, no
+  // page check. A prerendering page's top doc that goes has had no decision (its banner
+  // waits until the page is shown, and is at work meanwhile). Returns whether the new
+  // doc stays.
+  function makeRoom(tab, documentId) {
+    const ids = Object.keys(tab.docs);
+    const excess = ids.length - MAX_DOCS;
+    if (excess <= 0) return true;
+    const now = CJState.now();
+    const kept = (id) => id === tab.topDocumentId || tab.docs[id].frameId === 0;
+    const idle = ids.filter((id) => id !== documentId && !kept(id) && !atWork(tab.docs[id], now));
+    if (idle.length < excess && !kept(documentId)) {
+      delete tab.docs[documentId];
+      return false;
+    }
+    for (const id of idle.slice(0, excess)) delete tab.docs[id];
+    return true;
+  }
+
+  // The sender's doc. A record without one gets one when `add` allows it and there is
+  // room (makeRoom); else null. A prerendering page's documents are marked until the
+  // page is shown (onActivated).
+  function docFor(tab, sender, url, top, add = true) {
+    const id = sender.documentId;
+    if (!tab.docs[id] && add) {
+      tab.docs[id] = { frameId: sender.frameId, top, prerender: sender.documentLifecycle === 'prerender', url, site: siteOf(url) };
+      if (!makeRoom(tab, id)) return null;
+    }
+    return tab.docs[id] || null;
+  }
+
+  // The doc of a document the engine runs in, with the engine's entry (a doc that
+  // content.js reported first has none yet), or null as docFor's.
+  function engineDocFor(tab, sender, url, top, add = true) {
+    const doc = docFor(tab, sender, url, top, add);
+    if (doc && !doc.engine) Object.assign(doc, { engine: { state: null, cmp: null, isCosmetic: false, at: null }, leftAlone: null });
     return doc;
   }
 
@@ -190,8 +233,10 @@ const CJTabs = (() => {
   }
 
   // The engine's init in a document: 'detecting' when enabled, 'disabled' when not.
-  // A top-frame init from a new document makes it the tab's top document, unless its
-  // page is prerendering (the page joins the record when it is shown: onActivated).
+  // A sub-frame where the engine does not run (enabled: false) gets no doc: nothing
+  // will come from it that needs one. A top-frame init from a new document makes it
+  // the tab's top document, unless its page is prerendering (the page joins the record
+  // when it is shown: onActivated).
   // The vendored engine is never re-injected, so a top-frame init comes from a document
   // loaded under this instance of the extension, where content.js runs too: from the
   // tab's top document, or one that takes the top over, the tab is no longer unknown
@@ -204,9 +249,11 @@ const CJTabs = (() => {
     try {
       record = await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const doc = engineDocFor(tab, sender, url, top);
-        doc.top = top;
-        applyState(doc, enabled ? 'detecting' : 'disabled');
+        const doc = engineDocFor(tab, sender, url, top, top || enabled);
+        if (doc) {
+          doc.top = top;
+          applyState(doc, enabled ? 'detecting' : 'disabled');
+        }
         if (top && isOrTakesTop(tab, sender.documentId, sender.documentLifecycle === 'prerender')) {
           const mark = tab.mark;
           if (tab.topDocumentId !== sender.documentId) {
@@ -228,21 +275,24 @@ const CJTabs = (() => {
   }
 
   // content.js's CONTENT_READY: content.js runs in the sender's document, and found
-  // 1.1.2's traces there or not. The doc is created if the record has none. From the
-  // tab's top document, or from a top frame that takes the record over as recordInit
-  // does, the tab is no longer unknown; a record that knew no top document keeps what
-  // the page's other frames reported first. Traces in any frame of the shown page: the
-  // tab needs a reload, and its badge shows the mark. A prerendering document marks its
-  // own doc only; one of the tab's earlier top documents and a closed tab change
-  // nothing. Never throws: failures are logged.
+  // 1.1.2's traces there or not. A top frame's doc is created if the record has none; a
+  // sub-frame gets none (its doc, if the engine runs there, is marked). From the tab's
+  // top document, or from a top frame that takes the record over as recordInit does,
+  // the tab is no longer unknown; a record that knew no top document keeps what the
+  // page's other frames reported first. Traces in any frame of the shown page: the tab
+  // needs a reload, and its badge shows the mark. A prerendering document marks its own
+  // doc only; one of the tab's earlier top documents and a closed tab change nothing.
+  // Never throws: failures are logged.
   async function recordContentReady(sender, { top, url, legacyTraces }) {
     let markChanged = false;
     try {
       await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const doc = docFor(tab, sender, url, top);
-        doc.top = top;
-        doc.contentReady = true;
+        const doc = docFor(tab, sender, url, top, top);
+        if (doc) {
+          doc.top = top;
+          doc.contentReady = true;
+        }
         if (sender.documentLifecycle === 'prerender') return tab;
         const mark = tab.mark;
         if (top) {
@@ -266,12 +316,17 @@ const CJTabs = (() => {
     if (markChanged) await refreshBadge(sender.tab.id);
   }
 
-  // An engine state for the sender's document; creates the doc if its init was not
-  // seen. A message from one of the tab's earlier top documents changes nothing.
+  // An engine state for the sender's document. Frame 0's doc is created if its init was
+  // not seen; any other frame's message applies only to the doc its init added (the
+  // engine reports from every frame before its init is answered). A message from one
+  // of the tab's earlier top documents changes nothing.
   async function recordEngine(sender, state, extra = {}) {
     try {
       return await updateTab(sender.tab.id, (tab) => {
-        if (!isOldTop(tab, sender.documentId)) applyState(engineDocFor(tab, sender, sender.url, sender.frameId === 0), state, extra);
+        if (isOldTop(tab, sender.documentId)) return tab;
+        const main = sender.frameId === 0;
+        const doc = engineDocFor(tab, sender, sender.url, main, main);
+        if (doc) applyState(doc, state, extra);
         return tab;
       });
     } catch (e) {
@@ -284,15 +339,18 @@ const CJTabs = (() => {
   // what comes next. 'decide'; 'wait' for a prerendering page, whose doc then holds
   // pendingPopup until onActivated hands it back; or null when there is nothing to
   // decide: Cookie Jar has decided for the document already (it changes nothing
-  // then), its state does not take 'popup-found' (opting out, or terminal), it is one
-  // of the tab's earlier top documents, or the tab has closed. Never throws.
+  // then), its state does not take 'popup-found' (opting out, or terminal), the record
+  // has no doc for it (a frame other than frame 0 whose init added none, or whose doc
+  // has gone: makeRoom), it is one of the tab's earlier top documents, or the tab has
+  // closed. Never throws.
   async function recordPopup(sender, cmp) {
     let next = null;
     try {
       await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const doc = engineDocFor(tab, sender, sender.url, sender.frameId === 0);
-        if (doc.decided) return tab;
+        const main = sender.frameId === 0;
+        const doc = engineDocFor(tab, sender, sender.url, main, main);
+        if (!doc || doc.decided) return tab;
         applyState(doc, 'popup-found', { cmp });
         if (doc.engine.state === 'popup-found') {
           if (doc.prerender) doc.pendingPopup = true;
@@ -310,10 +368,10 @@ const CJTabs = (() => {
   // Cookie Jar's decision for a document: 'opting-out', or 'left-alone' with why
   // (leftAlone, kept from the first time). The doc is marked decided, so no later
   // popupFound starts another decision. Resolves to whether the doc took the state:
-  // not when it is no longer in the record (its page has been replaced; it is not
-  // added back), has no engine entry (content.js's late report made it again after its
-  // page's commit dropped it), or its state is terminal. Never throws: failures are
-  // logged and resolve to false.
+  // not when it is no longer in the record (its page has been replaced, or the record
+  // had no room: makeRoom; it is not added back), has no engine entry (only content.js
+  // has reported from it), or its state is terminal. Never throws: failures are logged
+  // and resolve to false.
   async function recordDecision(tabId, documentId, state, leftAlone = null) {
     let applied = false;
     try {

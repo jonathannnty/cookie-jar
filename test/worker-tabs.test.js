@@ -87,21 +87,24 @@ test('recordInit from a top frame sets the top fields and creates the doc', asyn
   });
 });
 
-test('recordInit from a sub-frame adds its doc and leaves the top fields alone', async () => {
+test('a sub-frame init adds a doc only where the engine runs, and leaves the top fields alone', async () => {
   const { clock, CJTabs } = setup();
-  await CJTabs.recordInit(SUB, { enabled: false, top: false, url: SUB.url });
+  await CJTabs.recordInit(SUB, { enabled: true, top: false, url: SUB.url });
   let tab = await CJTabs.getTab(7);
   assert.deepEqual([tab.topDocumentId, tab.topUrl, tab.topSite], [null, null, null]);
-
-  await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
-  await CJTabs.recordInit({ ...SUB, documentId: 'DOC-SUB-2' }, { enabled: true, top: false, url: SUB.url });
-  tab = await CJTabs.getTab(7);
-  assert.deepEqual([tab.topDocumentId, tab.topUrl, tab.topSite], ['DOC-TOP', TOP.url, 'shop.test']);
   assert.deepEqual(tab.docs['DOC-SUB'], {
     frameId: 4, top: false, prerender: false, url: SUB.url, site: 'widget.test',
-    engine: { state: 'disabled', cmp: null, isCosmetic: false, at: clock.now() }, leftAlone: null,
+    engine: { state: 'detecting', cmp: null, isCosmetic: false, at: clock.now() }, leftAlone: null,
   });
-  assert.equal(tab.docs['DOC-SUB-2'].engine.state, 'detecting');
+
+  // Where the engine does not run (enabled: false), nothing later can need a doc.
+  await CJTabs.recordInit({ ...SUB, documentId: 'DOC-SUB-OFF' }, { enabled: false, top: false, url: SUB.url });
+  // A top frame's init always adds its doc, the engine on or not.
+  await CJTabs.recordInit(TOP, { enabled: false, top: true, url: TOP.url });
+  tab = await CJTabs.getTab(7);
+  assert.deepEqual([tab.topDocumentId, tab.topUrl, tab.topSite], ['DOC-TOP', TOP.url, 'shop.test']);
+  assert.deepEqual(Object.keys(tab.docs), ['DOC-SUB', 'DOC-TOP']);
+  assert.equal(tab.docs['DOC-TOP'].engine.state, 'disabled');
 });
 
 test('recordInit re-initialising a document keeps a terminal state', async () => {
@@ -112,9 +115,11 @@ test('recordInit re-initialising a document keeps a terminal state', async () =>
   await CJTabs.recordInit(TOP, { enabled: false, top: true, url: TOP.url });
   assert.equal((await engineOf(CJTabs, 'DOC-TOP')).state, 'nothing');
 
+  await CJTabs.recordInit(SUB, { enabled: true, top: false, url: SUB.url });
+  await CJTabs.recordEngine(SUB, 'nothing');
   await CJTabs.recordInit(SUB, { enabled: false, top: false, url: SUB.url });
   await CJTabs.recordInit(SUB, { enabled: true, top: false, url: SUB.url });
-  assert.equal((await engineOf(CJTabs, 'DOC-SUB')).state, 'disabled');
+  assert.equal((await engineOf(CJTabs, 'DOC-SUB')).state, 'nothing');
 });
 
 test('a top init from a new document replaces the top fields and keeps the old docs', async () => {
@@ -136,17 +141,136 @@ test('records apply in call order without awaiting', async () => {
   assert.equal((await engineOf(CJTabs, 'DOC-TOP')).state, 'cmp-detected');
 });
 
-test('recordEngine creates a missing doc from the sender', async () => {
+test("recordEngine and recordPopup add a missing doc for frame 0 only: a sub-frame's messages need its init's doc", async () => {
   const { clock, CJTabs } = setup();
-  await CJTabs.recordEngine(SUB, 'detecting');
   await CJTabs.recordEngine({ ...TOP, documentId: 'DOC-FRAME-0' }, 'detecting');
-  const tab = await CJTabs.getTab(7);
-  assert.deepEqual(tab.docs['DOC-SUB'], {
-    frameId: 4, top: false, prerender: false, url: SUB.url, site: 'widget.test',
+  let tab = await CJTabs.getTab(7);
+  assert.deepEqual(tab.docs['DOC-FRAME-0'], {
+    frameId: 0, top: true, prerender: false, url: TOP.url, site: 'shop.test',
     engine: { state: 'detecting', cmp: null, isCosmetic: false, at: clock.now() }, leftAlone: null,
   });
-  assert.equal(tab.docs['DOC-FRAME-0'].top, true);
   assert.equal(tab.topDocumentId, null, 'only a top-frame init sets the top fields');
+
+  // The engine reports from every frame before its init is answered; a sub-frame's
+  // report, banner or done adds nothing, and its banner gets no decision.
+  await CJTabs.recordEngine(SUB, 'detecting');
+  assert.equal(await CJTabs.recordPopup(SUB, 'truyo'), null);
+  await CJTabs.recordEngine(SUB, 'done', { cmp: 'truyo', isCosmetic: true });
+  assert.deepEqual(Object.keys((await CJTabs.getTab(7)).docs), ['DOC-FRAME-0']);
+
+  // Once its init has added the doc (the engine runs there), they apply to it.
+  await CJTabs.recordInit(SUB, { enabled: true, top: false, url: SUB.url });
+  assert.equal(await CJTabs.recordPopup(SUB, 'truyo'), 'decide');
+  tab = await CJTabs.getTab(7);
+  assert.deepEqual([tab.docs['DOC-SUB'].engine.state, tab.docs['DOC-SUB'].engine.cmp], ['popup-found', 'truyo']);
+});
+
+// A sub-frame of tab 7 whose document is documentId, at url.
+const subFrame = (i, url, documentId = `DOC-F${i}`) => ({ tab: TAB, frameId: 100 + i, documentId, url, documentLifecycle: 'active' });
+// An ad slot's URL, of the length ad URLs run to.
+const adUrl = (i) => `https://ads.tracker.test/slot?i=${i}&${'k=v&'.repeat(100)}`;
+// A consent platform's frame, where the engine runs.
+const cmpUrl = (i) => `https://cmp.example/index.html?message_id=${i}`;
+const docIds = async (CJTabs) => Object.keys((await CJTabs.getTab(7)).docs);
+
+test('500 sub-frame inits on one page leave a bounded record', async () => {
+  const { chrome, CJTabs } = setup();
+  await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
+  await CJTabs.recordContentReady(TOP, { top: true, url: TOP.url, legacyTraces: false });
+  const before = JSON.stringify(await CJTabs.getTab(7));
+  const writes = sessionWrites(chrome);
+  for (let i = 0; i < 500; i++) {
+    // What an ad frame's engine and content.js send: a report, the init (answered
+    // enabled: false), a report while it waits, and CONTENT_READY. Then an about:blank
+    // frame's content.js.
+    const ad = subFrame(i, adUrl(i));
+    await CJTabs.recordEngine(ad, 'detecting');
+    await CJTabs.recordInit(ad, { enabled: false, top: false, url: ad.url });
+    await CJTabs.recordEngine(ad, 'init');
+    await CJTabs.recordContentReady(ad, { top: false, url: ad.url, legacyTraces: false });
+    const blank = subFrame(i, 'about:blank', `DOC-BLANK-${i}`);
+    await CJTabs.recordContentReady(blank, { top: false, url: blank.url, legacyTraces: false });
+  }
+  assert.equal(JSON.stringify(await CJTabs.getTab(7)), before, 'the record holds the top document only');
+  assert.equal(sessionWrites(chrome), writes, 'nothing was written');
+
+  // Frames where the engine runs, each of which finds no banner: the record keeps the
+  // newest, up to the limit.
+  for (let i = 0; i < 500; i++) {
+    const frame = subFrame(1000 + i, cmpUrl(i));
+    await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+    await CJTabs.recordEngine(frame, 'nothing');
+  }
+  const ids = await docIds(CJTabs);
+  assert.equal(ids.length, 32);
+  assert.deepEqual(ids, ['DOC-TOP', ...Array.from({ length: 31 }, (_, k) => `DOC-F${1469 + k}`)]);
+});
+
+test('a full record drops finished docs first, oldest first, and keeps those still at work', async () => {
+  const { clock, CJTabs } = setup();
+  await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
+  // A banner being decided, an optOut under way, and a banner action just reported done
+  // (its page check reads the doc): still at work.
+  const deciding = subFrame(1, cmpUrl(1));
+  const optingOut = subFrame(2, cmpUrl(2));
+  const acted = subFrame(3, cmpUrl(3));
+  for (const frame of [deciding, optingOut, acted]) await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+  assert.equal(await CJTabs.recordPopup(deciding, 'cwarn'), 'decide');
+  await CJTabs.recordEngine(optingOut, 'opting-out');
+  await CJTabs.recordEngine(acted, 'done', { cmp: 'cwarn', isCosmetic: true });
+  // Then 100 frames whose engines have ended: nothing found, or an optOut that failed.
+  for (let i = 0; i < 100; i++) {
+    const frame = subFrame(10 + i, cmpUrl(10 + i));
+    await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+    await CJTabs.recordEngine(frame, i % 2 ? 'nothing' : 'opt-out-failed');
+  }
+  const ids = await docIds(CJTabs);
+  assert.equal(ids.length, 32);
+  assert.deepEqual(ids.slice(0, 4), ['DOC-TOP', 'DOC-F1', 'DOC-F2', 'DOC-F3'], 'the top doc, and the docs still at work');
+  assert.deepEqual(ids.slice(4), Array.from({ length: 28 }, (_, k) => `DOC-F${82 + k}`), 'the newest finished docs');
+  const record = await CJTabs.getTab(7);
+  assert.deepEqual(
+    [record.docs['DOC-F1'].engine.state, record.docs['DOC-F2'].engine.state, record.docs['DOC-F3'].engine.isCosmetic],
+    ['popup-found', 'opting-out', true],
+  );
+  assert.equal(await CJTabs.recordDecision(7, 'DOC-F1', 'opting-out'), true, 'the decision under way still lands');
+
+  // Ten minutes on, nothing is under way in a state unchanged that long: those docs go
+  // as new ones come.
+  await clock.advance(10 * 60000);
+  for (let i = 0; i < 4; i++) {
+    const frame = subFrame(500 + i, cmpUrl(500 + i));
+    await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+  }
+  const later = await docIds(CJTabs);
+  assert.equal(later.length, 32);
+  assert.deepEqual(later.filter((id) => ['DOC-F1', 'DOC-F2', 'DOC-F3'].includes(id)), []);
+  assert.equal(later[0], 'DOC-TOP');
+});
+
+test('when every doc is at work, a new sub-frame doc is not kept, and its messages stand down', async () => {
+  const { CJTabs } = setup();
+  await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
+  for (let i = 0; i < 31; i++) {
+    const frame = subFrame(i, cmpUrl(i));
+    await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+    assert.equal(await CJTabs.recordPopup(frame, 'cwarn'), 'decide');
+  }
+  const full = JSON.stringify(await CJTabs.getTab(7));
+  const late = subFrame(99, cmpUrl(99));
+  await CJTabs.recordInit(late, { enabled: true, top: false, url: late.url });
+  await CJTabs.recordEngine(late, 'detecting');
+  assert.equal(await CJTabs.recordPopup(late, 'cwarn'), null, 'no decision');
+  assert.equal(await CJTabs.recordDecision(7, late.documentId, 'opting-out'), false, 'no optOut');
+  await CJTabs.recordEngine(late, 'done', { cmp: 'cwarn', isCosmetic: true });
+  assert.equal(JSON.stringify(await CJTabs.getTab(7)), full, 'the record is as it was');
+
+  // A new top document's doc is always kept.
+  const next = { ...TOP, documentId: 'DOC-TOP-2', url: 'https://www.shop.test/next' };
+  await CJTabs.recordInit(next, { enabled: true, top: true, url: next.url });
+  const record = await CJTabs.getTab(7);
+  assert.equal(record.topDocumentId, 'DOC-TOP-2');
+  assert.equal(record.docs['DOC-TOP-2'].engine.state, 'detecting');
 });
 
 test('recordEngine: a terminal state is sticky', async () => {

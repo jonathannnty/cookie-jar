@@ -204,7 +204,7 @@ test('CONTENT_READY from the top frame clears unknown; legacy traces set needsRe
   await h.message(READY(true), SUB); // traces in a frame
   record = await h.record();
   assert.deepEqual(flagsOf(record), [false, true, '!']);
-  assert.deepEqual([record.docs.SUB.top, record.docs.SUB.contentReady], [false, true]);
+  assert.deepEqual(Object.keys(record.docs), ['TOP'], "a sub-frame's report adds no doc");
   assert.deepEqual(h.badges(), ['!']);
 
   // Traces in the top frame do the same.

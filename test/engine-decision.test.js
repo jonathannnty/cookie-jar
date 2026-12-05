@@ -13,7 +13,7 @@ const TOP_URL = 'https://www.shop.example/cart';
 const FRAME_URL = 'https://widget.example/w';
 const NEXT_URL = 'https://www.news.example/story';
 const OTHER_URL = 'https://www.other.example/';
-const CMP_URL = 'https://cmp.example/notice';
+const CMP_URL = 'https://cmp.example/index.html?message_id=1'; // a consent platform's frame, where the engine runs
 const TAB = { id: 1, incognito: false, url: TOP_URL };
 // A message sender: a document in tab 1.
 const sender = (frameId, documentId, url, over = {}) => ({ tab: TAB, frameId, documentId, url, ...over });
@@ -227,8 +227,11 @@ test('a prerendered page shown with a banner in a frame: its frames stay in the 
     await h.start();
     await h.message({ type: 'init', url: FRAME_URL }, B);
     await h.message({ type: 'init', url: NEXT_URL }, R);
+    await h.message({ type: 'init', url: CMP_URL }, S);
+    await h.message({ type: 'init', url: OTHER_URL }, Q);
     await h.message({ ...POPUP, url: CMP_URL }, S);
     await h.message({ ...POPUP, url: OTHER_URL }, Q);
+    assert.equal((await h.doc('Q')).pendingPopup, true, order);
     assert.deepEqual(h.sent('GET_INPUT_STATE'), [], `${order}: nothing is checked while prerendering`);
     assert.equal((await h.doc('S')).pendingPopup, true, order);
 

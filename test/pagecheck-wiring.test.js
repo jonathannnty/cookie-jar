@@ -15,7 +15,8 @@ import { createClock } from './helpers/clock.js';
 
 const TOP_URL = 'https://www.shop.example/cart';
 const SITE = 'shop.example';
-const FRAME_URL = 'https://cmp.example/notice';
+// A consent platform's frame (Sourcepoint's shape), where the engine runs.
+const FRAME_URL = 'https://cmp.example/index.html?message_id=1';
 const NEXT_URL = 'https://www.shop.example/next';
 const WEEK = 7 * 86400000;
 
@@ -100,7 +101,9 @@ function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
       await h.message({ type: 'init', url }, A);
       await h.actOn(from, isCosmetic);
     },
+    // A sub-frame's engine starts first: only its init records it.
     async actOn(from, isCosmetic) {
+      if (from.frameId !== 0) await h.message({ type: 'init', url: from.url }, from);
       await h.message({ type: 'popupFound', cmp: 'cwarn', url: from.url }, from);
       await h.message({ type: 'autoconsentDone', cmp: 'cwarn', isCosmetic, url: from.url }, from);
     },
@@ -564,6 +567,25 @@ test('one check per page: a second autoconsentDone joins the one under way', asy
   await h.clock.advance(10000);
   assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2);
   // The top frame's cosmetic action counts for the lock, and the style leaves both.
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
+  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-locked');
+});
+
+test('frames that come and go while a check runs leave the docs it needs', async () => {
+  const h = setup();
+  h.samples.push(LOCKED, LOCKED);
+  await h.bannerDone(h.B, true); // the sub-frame's engine hid its banner
+  // Meanwhile 60 consent frames start in the page, and their engines find nothing.
+  for (let i = 0; i < 60; i++) {
+    const frame = { tab: h.A.tab, frameId: 100 + i, documentId: `F${i}`, url: `https://cmp.example/index.html?message_id=${100 + i}` };
+    await h.message({ type: 'init', url: frame.url }, frame);
+    await h.message({ type: 'report', state: { lifecycle: 'nothingDetected' } }, frame);
+  }
+  const docs = Object.keys((await h.record()).docs);
+  assert.equal(docs.length, 32, 'the record stays bounded');
+  assert.deepEqual(docs.slice(0, 2), ['A', 'B'], 'the top doc, and the doc the check reads');
+  await h.clock.advance(4500);
+  // B's cosmetic action counts for the lock.
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
   assert.equal(h.autoPauses()[SITE].reason, 'auto-page-locked');
 });

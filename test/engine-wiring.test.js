@@ -76,14 +76,36 @@ test('init: top frame gets enabled detect-only config, replied by documentId', a
   assert.equal(doc.top, true);
 });
 
-test('init: unrelated sub-frame and about:blank-like frames get enabled:false', async () => {
+test('init: unrelated sub-frame and about:blank-like frames get enabled:false, and no doc', async () => {
   const h = setup();
   for (const sender of [WIDGET, BLANK, SRCDOC]) {
     const [reply] = await h.engine({ type: 'init', url: sender.url }, sender);
     assert.equal(reply.msg.config.enabled, false, sender.url);
     assert.deepEqual(reply.options, { documentId: sender.documentId }, sender.url);
-    assert.equal((await h.doc(sender.documentId)).engine.state, 'disabled', sender.url);
+    assert.equal(await h.doc(sender.documentId), undefined, sender.url);
   }
+});
+
+test('500 sub-frame inits on one page leave a bounded record', async () => {
+  const h = setup();
+  await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  await h.engine({ type: 'CONTENT_READY', legacyTraces: false }, TOP);
+  const record = JSON.stringify(await h.CJTabs.getTab(1));
+  const writes = h.chrome._.calls.filter((c) => c.api === 'storage.session.set').length;
+  for (let i = 0; i < 500; i++) {
+    // An ad frame (a new document each refresh): its engine's report, init and report
+    // while it waits, and its content.js's CONTENT_READY; then an about:blank frame's.
+    const ad = frame(100 + i, `DOC-AD-${i}`, `https://ads${i % 7}.tracker.example/slot?i=${i}&${'k=v&'.repeat(100)}`);
+    const report = (lifecycle) => ({ type: 'report', instanceId: `I-${i}`, url: ad.url, mainFrame: false, state: { lifecycle } });
+    await h.engine(report('loading'), ad);
+    const [reply] = await h.engine({ type: 'init', url: ad.url }, ad);
+    assert.equal(reply.msg.config.enabled, false);
+    await h.engine(report('waitingForInitResponse'), ad);
+    await h.engine({ type: 'CONTENT_READY', legacyTraces: false }, ad);
+    await h.engine({ type: 'CONTENT_READY', legacyTraces: false }, frame(600 + i, `DOC-BLANK-${i}`, 'about:blank'));
+  }
+  assert.equal(JSON.stringify(await h.CJTabs.getTab(1)), record, 'the record holds the top document only');
+  assert.equal(h.chrome._.calls.filter((c) => c.api === 'storage.session.set').length, writes, 'nothing was written');
 });
 
 test('init: Sourcepoint frame URL gets enabled:true', async () => {
@@ -374,7 +396,7 @@ test('stale record: a sub-frame init in a tab now on a paused site stands down',
   await staleRecord(h, PAGE_B);
   const [reply] = await h.engine({ type: 'init', url: SP.url }, inTabOn(SP, PAGE_A)); // a frame the engine would run in
   assert.equal(reply.msg.config.enabled, false);
-  assert.equal((await h.doc('DOC-SP')).engine.state, 'disabled');
+  assert.equal(await h.doc('DOC-SP'), undefined, 'no doc: the engine does not run there');
 });
 
 test('stale record: an eval from a sub-frame in a tab now on a paused site answers false', async () => {
