@@ -2,7 +2,14 @@
 
 importScripts('./utils/cookie-classifier.js');
 importScripts('./utils/prefs.js');
+importScripts('./utils/store.js');
+importScripts('./utils/engine-state.js');
+importScripts('./worker/state.js');
+importScripts('./worker/tabs.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
+
+// Nothing to load at startup yet; startup work will chain onto this promise.
+CJState.ready = Promise.resolve();
 
 // ── OAuth / Identity-Provider passlist ───────────────────────────────────────
 // These domains exist solely for authentication. Any interference (cookie
@@ -253,10 +260,14 @@ async function handleAutoconsentMessage(msg, sender) {
       await loadAutoconsentRules();
       const prefs = await getPrefs();
       const enabled = await isAutoconsentEnabledFor(hostname);
+      const top = await CJTabs.isTopFrame(sender);
       const compact = self.autoconsentFilterCompactRules(_compactRules, {
         url: senderUrl,
         mainFrame: frameId === 0,
       });
+      // Not awaited, but queued before the reply, so the writer records it ahead
+      // of every later engine message from this document.
+      CJTabs.recordInit(sender, { enabled, top, url: senderUrl });
       chrome.tabs.sendMessage(tabId, {
         type: 'initResp',
         rules: { autoconsent: [], compact },
@@ -273,11 +284,17 @@ async function handleAutoconsentMessage(msg, sender) {
       // A real CMP opt-out succeeded — clear any residual scroll-lock it left.
       if (msg.result) clearScrollLockIn(tabId, frameId);
       return;
+    case 'popupFound':
+      CJTabs.recordEngine(sender, 'popup-found', { cmp: msg.cmp });
+      return;
     case 'autoconsentDone':
+      CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
       // Engine finished resolving consent on this frame — ensure the page scrolls.
       clearScrollLockIn(tabId, frameId);
       return;
-    case 'report':
+    case 'report': {
+      const state = msg.state ? CookieJarEngineState.fromLifecycle(msg.state.lifecycle) : null;
+      if (state) CJTabs.recordEngine(sender, state);
       // No CMP rule matched after all detection retries. The engine stands down
       // here, so let content.js run its CSS/JS banner hide for this frame (this
       // replaces the EasyList filterlist fallback removed in autoconsent 16).
@@ -286,8 +303,9 @@ async function handleAutoconsentMessage(msg, sender) {
           .catch(() => {});
       }
       return;
-    // popupFound / optInResult / selfTestResult / autoconsentError /
-    // visualDelay — acknowledged; no action needed.
+    }
+    // optInResult / selfTestResult / autoconsentError / visualDelay —
+    // acknowledged; no action needed.
     default:
       return;
   }
