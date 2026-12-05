@@ -1,6 +1,6 @@
 /* Cookie Jar — Popup. Matches Figma WidgetPanel design. */
 
-@import url('https://fonts.googleapis.com/css2?family=Fredoka+One&family=Fredoka:wght@400;500;600;700&display=swap');
+@import url('../styles/fonts.css');
 
 :root {
   --c-primary:   #8B5A2B;

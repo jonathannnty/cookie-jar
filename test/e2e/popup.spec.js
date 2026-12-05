@@ -490,3 +490,27 @@ test('popup-live-region: a render that changes nothing leaves the status line as
   await waitForStatus(popup, ['Active here']);
   assert.equal(await row.evaluate((el) => el.isConnected), true, 'the same row, not a new one');
 });
+
+test('popup-fonts: the popup loads nothing from outside the extension, and its fonts are bundled', { timeout: 90000 }, async (t) => {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  const urls = [];
+  page.on('request', (request) => urls.push(request.url())); // from before goto
+  await page.goto(new URL('/popup/popup.html', ctx.sw.url()).href);
+  await page.waitForSelector('#statusRows .status-row');
+  const fonts = await page.evaluate(async () => {
+    // A face loads when text uses it; load() asks for the two the popup and Options use.
+    await Promise.all([document.fonts.load('16px "Fredoka One"'), document.fonts.load('16px "Inter"')]);
+    await document.fonts.ready;
+    return {
+      fredokaOne: document.fonts.check('16px "Fredoka One"'),
+      inter: document.fonts.check('16px "Inter"'),
+      loaded: [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/"/g, '')),
+    };
+  });
+  assert.ok(urls.length > 0, 'requests were recorded');
+  assert.deepEqual(urls.filter((u) => !u.startsWith('chrome-extension://')), []);
+  assert.equal(fonts.fredokaOne, true);
+  assert.equal(fonts.inter, true);
+  assert.ok(fonts.loaded.includes('Fredoka') || fonts.loaded.includes('Fredoka One'), `a bundled font loaded: ${fonts.loaded}`);
+});

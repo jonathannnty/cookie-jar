@@ -1,7 +1,7 @@
 /* Cookie Jar — shared design tokens & components */
 /* Brand: Fredoka font, warm bakery palette extracted from Figma */
 
-@import url('https://fonts.googleapis.com/css2?family=Fredoka:wght@300;400;500;600;700&family=Inter:wght@300;400;500;600&display=swap');
+@import url('fonts.css');
 
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
