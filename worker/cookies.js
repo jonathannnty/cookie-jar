@@ -130,7 +130,8 @@ const CJCookies = (() => {
 
   // One timer, for the next item due; none while nothing waits. It is process's only
   // caller: a batch it starts while another runs waits for that one, then takes what
-  // is due at the time it starts.
+  // is due at the time it starts. A batch that rejects is logged, and the chain goes on
+  // (as the writer's does), so one failure cannot stop deletion for the worker's life.
   function schedule() {
     if (timer !== null) clearTimeout(timer);
     timer = null;
@@ -139,7 +140,9 @@ const CJCookies = (() => {
     if (at === null) return;
     timer = setTimeout(() => {
       timer = null;
-      batches = batches.then(() => process(CJState.now()));
+      batches = batches.then(() => process(CJState.now())).catch((e) => {
+        console.warn('Cookie Jar: cookie deletion failed', e);
+      });
     }, Math.max(0, at - now));
   }
 

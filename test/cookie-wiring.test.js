@@ -659,6 +659,38 @@ test('a cookie queued before the next one fails to queue still comes due', async
   assert.deepEqual(h.removals().map((d) => d.name), ['_fbp']);
 });
 
+test('a batch that fails before its own error handling does not stop the batches after it', async (t) => {
+  t.mock.method(console, 'warn', () => {});
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  const h = setup();
+  await h.ready();
+  // The worker's clock fails once, as the first batch starts (process(CJState.now())):
+  // a rejection outside process's own try.
+  const state = h.bg.get('CJState');
+  let failNext = false;
+  state.now = () => {
+    if (failNext) {
+      failNext = false;
+      throw new Error('the clock failed');
+    }
+    return h.clock.now();
+  };
+  await h.set(cookie('_fbp', '.shop.com'));
+  failNext = true;
+  await h.clock.advance(5000);
+  assert.equal(failNext, false, 'the batch failed');
+  assert.deepEqual(h.removals(), []);
+  // The next cookie set schedules again: the batches after the failed one run.
+  await h.set(cookie('_ga', '.shop.com'));
+  await h.clock.advance(5000);
+  assert.deepEqual(h.removals().map((d) => d.name), ['_fbp', '_ga']);
+  assert.deepEqual(h.left(), []);
+  assert.deepEqual(unhandled, [], 'no unhandled rejection');
+});
+
 test('a batch reads heldState once per store and compiles the patterns once', async () => {
   const h = setup({
     tabs: [{ id: 1, url: 'https://shop.com/' }, { id: 2, url: 'https://shop.com/', incognito: true }],
