@@ -64,6 +64,14 @@ const CJPolicy = (() => {
     return { record, topUrl, incognito };
   }
 
+  // Whether the record's flags (unknown, needsReload) are about the page of the top
+  // document hint.topDocumentId names. They are not when the record knows another top
+  // document and has never seen this one: a new page whose commit is not in yet.
+  function flagsApply(record, hint) {
+    return !hint.topDocumentId || !record.topDocumentId || hint.topDocumentId === record.topDocumentId
+      || (record.seenTopDocs || []).includes(hint.topDocumentId);
+  }
+
   // The decide input for a frame at url, or for the top page when url is undefined.
   // A tab with no known top page counts the frame as its own top.
   async function inputFor(tabId, url, hint = {}) {
@@ -77,12 +85,13 @@ const CJPolicy = (() => {
       prefs,
       pausedSites: paused,
       autoPauses: {}, // Tasks 9 to 14 add the auto records
-      tab: record ? { unknown: Boolean(record.unknown), needsReload: Boolean(record.needsReload) } : null,
+      tab: record && flagsApply(record, hint) ? { unknown: Boolean(record.unknown), needsReload: Boolean(record.needsReload) } : null,
       access: 'ok',
     };
   }
 
-  // hint, optional: {topUrl, incognito} from an engine message's sender (CJEngine).
+  // hint, optional: {topUrl, incognito, topDocumentId} from an engine message's
+  // sender (CJEngine); topDocumentId only when the sender is a top frame.
   async function forFrame(tabId, url, hint) {
     return CookieJarPolicy.decide(await inputFor(tabId, url, hint));
   }

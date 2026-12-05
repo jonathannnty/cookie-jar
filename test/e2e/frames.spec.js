@@ -65,15 +65,25 @@ test('editor-iframe: about:blank and srcdoc editors get no engine', { timeout: 9
   });
 });
 
-test('cmp-iframe: the engine runs in a Sourcepoint frame, not in a widget frame', { timeout: 90000 }, async (t) => {
+test('cmp-iframe: the engine rejects in a Sourcepoint frame, not in a widget frame, and the page scrolls', { timeout: 90000 }, async (t) => {
   const page = await ctx.context.newPage();
   t.after(() => page.close());
   await page.goto(server.url('news.test', '/cmp-iframe.html'));
-  // Only the gating for now. Task 8 sends the optOut and asserts that the frame
-  // doc reaches 'done', its button was clicked, and the page is unlocked and scrolls.
-  const tab = await waitForState(ctx.sw, await tabIdOf(ctx.sw, page), (record) =>
-    docsOn(record, 'cmp.test').some((doc) => doc.engine.state === 'popup-found')
-    && docsOn(record, 'widget.test').some((doc) => doc.engine.state === 'disabled'));
-  assert.deepEqual(docsOn(tab, 'cmp.test').map((doc) => [doc.engine.state, doc.engine.cmp]), [['popup-found', 'Sourcepoint-frame']]);
+  const tabId = await tabIdOf(ctx.sw, page);
+  // The page removes the notice frame 500 ms after its reject button is clicked. A
+  // removed document reports nothing more, so a 'done' here came before or at removal.
+  await page.waitForFunction(() => !document.getElementById('sp-notice'), null, { timeout: 45000 });
+  const tab = await waitForSettled(ctx.sw, tabId);
+  assert.deepEqual(docsOn(tab, 'cmp.test').map((doc) => [doc.engine.state, doc.engine.cmp]), [['done', 'Sourcepoint-frame']]);
+  assert.equal(await page.evaluate(() => window.__spRejected), true, 'the reject button was clicked');
   assert.deepEqual(docsOn(tab, 'widget.test').map((doc) => doc.engine.state), ['disabled']);
+  assert.deepEqual(
+    await page.evaluate(() => [document.documentElement.getAttribute('style'), document.body.getAttribute('style')]),
+    [null, null],
+    'html and body have no style attribute',
+  );
+  assert.equal(await page.evaluate(() => {
+    document.scrollingElement.scrollTop = 100;
+    return document.scrollingElement.scrollTop;
+  }), 100, 'the page scrolls');
 });

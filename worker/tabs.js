@@ -3,10 +3,14 @@
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Per-tab records in chrome.storage.session `tabs`, keyed by String(tabId).
 // Inside a record, each document the engine runs in is keyed by its documentId.
+// A closed tab's id (session `closedTabs`) never gets a record again.
 const CJTabs = (() => {
   const KEY = 'tabs';
+  const CLOSED_KEY = 'closedTabs';
   // How many of the tab's latest top-level documents seenTopDocs keeps.
   const SEEN_TOP_DOCS = 20;
+  // How many closed tab ids closedTabs keeps. Chrome never reuses a tab id in a session.
+  const CLOSED_TABS = 50;
 
   // A URL's site (registrable domain); null when the URL has none.
   const siteOf = (url) => CookieJarSite.siteOf(url);
@@ -18,15 +22,33 @@ const CJTabs = (() => {
     };
   }
 
+  // A prerendering page's documents are marked until the page is shown (onActivated).
   function docFor(tab, sender, url, top) {
     if (!tab.docs[sender.documentId]) {
       tab.docs[sender.documentId] = {
-        frameId: sender.frameId, top, prerender: false, url, site: siteOf(url),
+        frameId: sender.frameId, top, prerender: sender.documentLifecycle === 'prerender', url, site: siteOf(url),
         engine: { state: null, cmp: null, isCosmetic: false, at: null },
         leftAlone: null,
       };
     }
     return tab.docs[sender.documentId];
+  }
+
+  // A top-level document the tab showed before its current one. Its late messages
+  // change nothing, so they cannot take the record back to that page.
+  const isOldTop = (tab, documentId) => documentId !== tab.topDocumentId && tab.seenTopDocs.includes(documentId);
+
+  // The document at url becomes the tab's top-level page: only its doc is kept, and
+  // the flags of the page before it go.
+  function becomeTop(tab, documentId, url) {
+    tab.topDocumentId = documentId;
+    tab.topUrl = url;
+    tab.topSite = siteOf(url);
+    tab.docs = tab.docs[documentId] ? { [documentId]: tab.docs[documentId] } : {};
+    tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== documentId), documentId].slice(-SEEN_TOP_DOCS);
+    tab.unknown = false;
+    tab.needsReload = false;
+    tab.mark = null;
   }
 
   // Moves the doc's engine state through CookieJarEngineState.next. `at` changes
@@ -48,16 +70,21 @@ const CJTabs = (() => {
     return tabs[String(tabId)] || null;
   }
 
-  // fn receives the tab's record (a new default one if there is none) and
-  // returns the record to store.
+  // fn receives the tab's record (a new default one if there is none) and returns the
+  // record to store. A closed tab gets no record again: fn is not called, nothing is
+  // written, and the result is null.
   async function updateTab(tabId, fn) {
     const id = String(tabId);
+    let closed = false;
+    // Queued just ahead of the update, so a close cannot land between the two.
+    CJState.writer.run(() => CJState.get('session', CLOSED_KEY, []).then((ids) => { closed = ids.includes(tabId); }, () => {}));
     const tabs = await CJState.update('session', KEY, (old) => {
+      if (closed) return old;
       const all = old || {};
       all[id] = fn(all[id] || newTab());
       return all;
     });
-    return tabs[id];
+    return closed ? null : tabs[id];
   }
 
   // The top frame is the outermost one (parentFrameId -1); a prerendered page's
@@ -70,16 +97,19 @@ const CJTabs = (() => {
     return sender.frameId === 0;
   }
 
-  // The engine's init in a document: 'detecting' when enabled, 'disabled' when
-  // not. A top-frame init from a new document makes it the tab's top document.
+  // The engine's init in a document: 'detecting' when enabled, 'disabled' when not.
+  // A top-frame init from a new document makes it the tab's top document, unless its
+  // page is prerendering (the page joins the record when it is shown: onActivated).
+  // An init from one of the tab's earlier top documents changes nothing.
   // Recording never throws: failures are logged and resolve to null.
   async function recordInit(sender, { enabled, top, url }) {
     try {
       return await updateTab(sender.tab.id, (tab) => {
+        if (isOldTop(tab, sender.documentId)) return tab;
         const doc = docFor(tab, sender, url, top);
         doc.top = top;
         applyState(doc, enabled ? 'detecting' : 'disabled');
-        if (top && tab.topDocumentId !== sender.documentId) {
+        if (top && sender.documentLifecycle !== 'prerender' && tab.topDocumentId !== sender.documentId) {
           tab.topDocumentId = sender.documentId;
           tab.topUrl = url;
           tab.topSite = siteOf(url);
@@ -93,11 +123,12 @@ const CJTabs = (() => {
     }
   }
 
-  // An engine state for the sender's document; creates the doc if its init was not seen.
+  // An engine state for the sender's document; creates the doc if its init was not
+  // seen. A message from one of the tab's earlier top documents changes nothing.
   async function recordEngine(sender, state, extra = {}) {
     try {
       return await updateTab(sender.tab.id, (tab) => {
-        applyState(docFor(tab, sender, sender.url, sender.frameId === 0), state, extra);
+        if (!isOldTop(tab, sender.documentId)) applyState(docFor(tab, sender, sender.url, sender.frameId === 0), state, extra);
         return tab;
       });
     } catch (e) {
@@ -106,47 +137,157 @@ const CJTabs = (() => {
     }
   }
 
-  // webNavigation.onCommitted. A new top-level page (outermost frame, not a
-  // prerender: Task 8 handles activation) becomes the tab's top document: docs of
-  // other documents go, and so do the old page's flags. The change is queued on
-  // the writer at once, behind a task that reads incognito from the tab (kept
-  // when the tab cannot be read), so a policy read for the page's frames, which
-  // also goes through the writer, sees it. Never throws; resolves to null on failure.
-  async function onTopCommit(details) {
-    if (details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return null;
-    let incognito; // undefined: keep the record's
-    CJState.writer.run(() => chrome.tabs.get(details.tabId).then((tab) => { incognito = Boolean(tab.incognito); }, () => {}));
+  // popupFound: records 'popup-found' with cmp, as recordEngine does, and resolves to
+  // what comes next. 'decide'; 'wait' for a prerendering page, whose doc then holds
+  // pendingPopup until onActivated hands it back; or null when there is nothing to
+  // decide: the document is already opting out, left alone or done, it is one of the
+  // tab's earlier top documents, or the tab has closed. Never throws.
+  async function recordPopup(sender, cmp) {
+    let next = null;
     try {
-      return await updateTab(details.tabId, (tab) => {
-        const id = details.documentId;
-        tab.topDocumentId = id;
-        tab.topUrl = details.url;
-        tab.topSite = siteOf(details.url);
-        if (incognito !== undefined) tab.incognito = incognito;
-        tab.docs = tab.docs[id] ? { [id]: tab.docs[id] } : {};
-        tab.seenTopDocs = [...tab.seenTopDocs.filter((seen) => seen !== id), id].slice(-SEEN_TOP_DOCS);
-        tab.unknown = false;
-        tab.needsReload = false;
-        tab.mark = null;
+      await updateTab(sender.tab.id, (tab) => {
+        if (isOldTop(tab, sender.documentId)) return tab;
+        const doc = docFor(tab, sender, sender.url, sender.frameId === 0);
+        applyState(doc, 'popup-found', { cmp });
+        if (doc.engine.state === 'popup-found') {
+          if (doc.prerender) doc.pendingPopup = true;
+          next = doc.prerender ? 'wait' : 'decide';
+        }
         return tab;
       });
     } catch (e) {
-      console.warn('Cookie Jar: could not record a top-level commit', e);
+      console.warn('Cookie Jar: could not record a banner', e);
+      return null;
+    }
+    return next;
+  }
+
+  // Cookie Jar's decision for a document: 'opting-out', or 'left-alone' with why
+  // (leftAlone). A document no longer in the record (its page has been replaced) is
+  // not added back. Never throws: failures are logged and resolve to null.
+  async function recordDecision(tabId, documentId, state, leftAlone = null) {
+    try {
+      return await updateTab(tabId, (tab) => {
+        const doc = tab.docs[documentId];
+        if (!doc || doc.engine.state === state) return tab;
+        applyState(doc, state);
+        if (state === 'left-alone' && doc.engine.state === 'left-alone') doc.leftAlone = leftAlone;
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a decision', e);
       return null;
     }
   }
 
-  // tabs.onRemoved: the closed tab's record goes. Never throws.
+  // webNavigation.onCommitted. A new top-level page (outermost frame, not a
+  // prerender: onActivated takes a prerendered page when it is shown) becomes the
+  // tab's top document. The change is queued on the writer at once, behind a task
+  // that reads incognito from the tab (kept when the tab cannot be read), so a policy
+  // read for the page's frames, which also goes through the writer, sees it.
+  // Resolves to true when the commit shows again a top document the tab showed before
+  // (a forward_back qualifier and an id in seenTopDocs: a page back from the
+  // back/forward cache), else false. Never throws.
+  async function onTopCommit(details) {
+    if (details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return false;
+    let incognito; // undefined: keep the record's
+    CJState.writer.run(() => chrome.tabs.get(details.tabId).then((tab) => { incognito = Boolean(tab.incognito); }, () => {}));
+    let restored = false;
+    try {
+      await updateTab(details.tabId, (tab) => {
+        restored = (details.transitionQualifiers || []).includes('forward_back') && tab.seenTopDocs.includes(details.documentId);
+        becomeTop(tab, details.documentId, details.url);
+        if (incognito !== undefined) tab.incognito = incognito;
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a top-level commit', e);
+      return false;
+    }
+    return restored;
+  }
+
+  // content.js's prerender-activated: the prerendered document at url is shown, so
+  // it becomes the tab's top page (as a commit would make it) and is no longer
+  // prerendering. Resolves to true when its banner was waiting for this (pendingPopup,
+  // now cleared), else false. Never throws.
+  async function onActivated(tabId, documentId, url) {
+    let pending = false;
+    try {
+      await updateTab(tabId, (tab) => {
+        becomeTop(tab, documentId, url);
+        const doc = tab.docs[documentId];
+        if (doc) {
+          doc.prerender = false;
+          pending = Boolean(doc.pendingPopup);
+          delete doc.pendingPopup;
+        }
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a prerendered page being shown', e);
+      return false;
+    }
+    return pending;
+  }
+
+  // frameSites: the sites of the tab's frames that are showing now, as getAllFrames
+  // lists them (a prerendering page is not showing). Never throws.
+  async function refreshFrameSites(tabId) {
+    let frames = null;
+    try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
+    if (!frames) return null;
+    const sites = [...new Set(frames.filter((f) => f.documentLifecycle === 'active').map((f) => siteOf(f.url)).filter(Boolean))];
+    try {
+      return await updateTab(tabId, (tab) => Object.assign(tab, { frameSites: sites }));
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a tab\'s frame sites', e);
+      return null;
+    }
+  }
+
+  // tabId is closed for good: it joins closedTabs (the last 50), then its record goes,
+  // once move(all) has had the chance to keep it under another id. Both changes are
+  // queued at once, the close first, so a record change queued later sees it.
+  function closeTab(tabId, move = () => {}) {
+    return Promise.all([
+      CJState.update('session', CLOSED_KEY, (ids) => [...(ids || []).filter((id) => id !== tabId), tabId].slice(-CLOSED_TABS)),
+      CJState.update('session', KEY, (tabs) => {
+        if (tabs) {
+          move(tabs);
+          delete tabs[String(tabId)];
+        }
+        return tabs;
+      }),
+    ]);
+  }
+
+  // tabs.onRemoved: the closed tab's record goes, and no late message brings it back.
+  // Never throws.
   async function onTabRemoved(tabId) {
     try {
-      await CJState.update('session', KEY, (tabs) => {
-        if (tabs) delete tabs[String(tabId)];
-        return tabs;
-      });
+      await closeTab(tabId);
     } catch (e) {
       console.warn('Cookie Jar: could not drop a closed tab\'s record', e);
     }
   }
 
-  return { getTab, updateTab, isTopFrame, recordInit, recordEngine, onTopCommit, onTabRemoved };
+  // webNavigation.onTabReplaced: the record moves to the tab's new id, unless the new
+  // tab's own documents have reported already (that record shows what the tab shows
+  // now). The old id is closed for good. Never throws.
+  async function onTabReplaced(replacedTabId, tabId) {
+    try {
+      await closeTab(replacedTabId, (tabs) => {
+        const record = tabs[String(replacedTabId)];
+        if (record && !tabs[String(tabId)]) tabs[String(tabId)] = record;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not move a replaced tab\'s record', e);
+    }
+  }
+
+  return {
+    getTab, updateTab, isTopFrame, recordInit, recordEngine, recordPopup, recordDecision,
+    onTopCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
+  };
 })();

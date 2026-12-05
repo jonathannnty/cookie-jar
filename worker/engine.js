@@ -7,6 +7,8 @@
 // config, records what it reports, and runs its fixed MAIN-world snippet
 // functions (no eval, no remote code). Every reply goes to the sender's document
 // by documentId, never to a frame id that a newer document may have taken.
+// The engine acts on a banner only when the worker says so (optOut), after the
+// policy and a check that nobody is typing on the page (decide).
 const CJEngine = (() => {
   // The message types the engine's content script sends.
   const TYPES = new Set([
@@ -14,7 +16,14 @@ const CJEngine = (() => {
     'autoconsentDone', 'selfTestResult', 'autoconsentError', 'report', 'visualDelay',
   ]);
 
+  // How long a frame has to answer GET_INPUT_STATE; one that has not answered by
+  // then counts as not typing.
+  const INPUT_TIMEOUT_MS = 500;
+
   let compactRules = null;
+
+  // The decisions under way, by documentId: one at a time for a document.
+  const deciding = new Map();
 
   async function loadRules() {
     if (!compactRules) {
@@ -34,11 +43,16 @@ const CJEngine = (() => {
   // The policy for the sender's document. Its top page comes from the message, not
   // the tab record, which may still show the page before (onCommitted can arrive
   // after this message): a top frame is its own top page, and a sub-frame's is the
-  // tab's URL as Chrome sent it with the message.
+  // tab's URL as Chrome sent it with the message. A top frame's documentId tells the
+  // policy whether the record's flags are about its page.
   async function policyFor(sender) {
     const url = urlOf(sender);
     const top = await CJTabs.isTopFrame(sender);
-    const hint = { topUrl: top ? url : sender.tab.url, incognito: sender.tab.incognito };
+    const hint = {
+      topUrl: top ? url : sender.tab.url,
+      incognito: sender.tab.incognito,
+      topDocumentId: top ? sender.documentId : undefined,
+    };
     return { url, top, decision: await CJPolicy.forFrame(sender.tab.id, url, hint) };
   }
 
@@ -56,23 +70,123 @@ const CJEngine = (() => {
     await reply(sender, { type: 'initResp', rules: { autoconsent: [], compact }, config: CookieJarEngineConfig.build(enabled) });
   }
 
-  // A frame where the policy stands down gets false and nothing runs.
+  // A frame where the policy stands down gets false and nothing runs. So does a
+  // document that is gone or in the back/forward cache by the time the snippet would run.
   async function onEval(sender, msg) {
     const { decision } = await policyFor(sender);
-    if (decision.mode !== 'active') {
-      await reply(sender, { id: msg.id, type: 'evalResp', result: false });
-      return;
+    let result = false;
+    if (decision.mode === 'active') {
+      try {
+        const [res] = await chrome.scripting.executeScript({
+          target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
+          world: 'MAIN',
+          func: self.autoconsentEvalSnippets[msg.snippetId],
+        });
+        result = res ? res.result : false;
+      } catch (_) { /* the document is gone */ }
     }
-    const [res] = await chrome.scripting.executeScript({
-      target: { tabId: sender.tab.id, documentIds: [sender.documentId] },
-      world: 'MAIN',
-      func: self.autoconsentEvalSnippets[msg.snippetId],
-    });
-    await reply(sender, { id: msg.id, type: 'evalResp', result: res.result });
+    await reply(sender, { id: msg.id, type: 'evalResp', result });
   }
 
+  // popupFound: a banner is open in the sender's document. Decided now, or, while
+  // its page is prerendering, once the page is shown (onPageEvent).
+  async function onPopupFound(sender, msg) {
+    if (await CJTabs.recordPopup(sender, msg.cmp) === 'decide') await decide(sender.tab.id, sender.documentId);
+  }
+
+  // Before Cookie Jar lets the engine act on a page. Nothing yet; Task 14 takes the
+  // page's snapshot here.
+  async function beforeAction(_tabId, _documentId) {}
+
+  // Why Cookie Jar stands down for the document at url, or null when it is active:
+  // 'paused' when the person paused the site, else the first reason.
+  async function standDownWhy(tabId, url) {
+    const { mode, reasons } = await CJPolicy.forFrame(tabId, url);
+    if (mode === 'active') return null;
+    return reasons.some((r) => r.reason === 'paused-by-you') ? 'paused' : reasons[0].reason;
+  }
+
+  // Whether a document has seen the person type, as its content.js answers. One that
+  // cannot be reached (no content script, gone, a sign-in frame Cookie Jar is kept
+  // out of) counts as not typing at once; one that is silent, after 500 ms.
+  function inputSeen(tabId, documentId) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), INPUT_TIMEOUT_MS);
+      const settle = (seen) => { clearTimeout(timer); resolve(seen); };
+      chrome.tabs.sendMessage(tabId, { type: 'GET_INPUT_STATE' }, { documentId })
+        .then((answer) => settle(Boolean(answer && answer.inputSeen === true)), () => settle(false));
+    });
+  }
+
+  // Whether the person has typed in any of the tab's frames.
+  async function typingSeen(tabId) {
+    let frames = null;
+    try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
+    const seen = await Promise.all((frames || []).filter((f) => f.documentId).map((f) => inputSeen(tabId, f.documentId)));
+    return seen.includes(true);
+  }
+
+  async function decideNow(tabId, documentId) {
+    await beforeAction(tabId, documentId);
+    const record = await CJTabs.getTab(tabId);
+    const doc = record && record.docs[documentId];
+    if (!doc) return 'left-alone'; // its page has been replaced
+    let why = await standDownWhy(tabId, doc.url);
+    if (!why && await typingSeen(tabId)) why = 'typing';
+    // A pause, or auto-reject turned off, may have landed during the input check.
+    if (!why) why = await standDownWhy(tabId, doc.url);
+    if (why) {
+      await CJTabs.recordDecision(tabId, documentId, 'left-alone', why);
+      return 'left-alone';
+    }
+    await CJTabs.recordDecision(tabId, documentId, 'opting-out');
+    try {
+      await chrome.tabs.sendMessage(tabId, { type: 'optOut' }, { documentId });
+    } catch (_) {
+      await CJTabs.recordDecision(tabId, documentId, 'left-alone', 'gone');
+      return 'left-alone';
+    }
+    return 'opt-out';
+  }
+
+  // Cookie Jar's go-ahead for the engine in one document: optOut, sent to that
+  // document only, when the policy is active for it before and after a check that
+  // nobody is typing in the tab. Otherwise the banner is left alone and the record
+  // says why. A second call while one runs for the document shares its result.
+  function decide(tabId, documentId) {
+    if (!deciding.has(documentId)) {
+      deciding.set(documentId, decideNow(tabId, documentId).finally(() => deciding.delete(documentId)));
+    }
+    return deciding.get(documentId);
+  }
+
+  // Frame sites again for a page back from the back/forward cache, and no engine
+  // styles left on it where Cookie Jar now stands down. CJPauses comes with Task 9.
+  async function onRestore(tabId, _documentId) {
+    await CJTabs.refreshFrameSites(tabId);
+    if (typeof CJPauses === 'undefined') return;
+    if ((await CJPolicy.forTab(tabId)).mode !== 'active') await CJPauses.removeEngineStyles(tabId, 'all');
+  }
+
+  // content.js's PAGE_EVENT, from a page's top frame: the prerendered page is shown
+  // (its banner, if one is waiting, is decided now), or the page is back from the
+  // back/forward cache.
+  async function onPageEvent(sender, kind) {
+    if (!sender.tab || !sender.documentId) return;
+    if (kind !== 'prerender-activated' && kind !== 'pageshow-persisted') return;
+    if (!await CJTabs.isTopFrame(sender)) return;
+    const tabId = sender.tab.id;
+    if (kind === 'pageshow-persisted') {
+      await onRestore(tabId, sender.documentId);
+    } else if (await CJTabs.onActivated(tabId, sender.documentId, urlOf(sender))) {
+      await decide(tabId, sender.documentId);
+    }
+  }
+
+  // A sender without a documentId gets nothing: a reply to {documentId: undefined}
+  // would reach every frame in the tab.
   async function handle(msg, sender) {
-    if (!sender.tab) return;
+    if (!sender.tab || !sender.documentId) return;
     switch (msg.type) {
       case 'init':
         await onInit(sender);
@@ -84,7 +198,7 @@ const CJEngine = (() => {
         await CJTabs.recordEngine(sender, 'cmp-detected', { cmp: msg.cmp });
         return;
       case 'popupFound':
-        await CJTabs.recordEngine(sender, 'popup-found', { cmp: msg.cmp });
+        await onPopupFound(sender, msg);
         return;
       case 'autoconsentDone':
         await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
@@ -100,5 +214,5 @@ const CJEngine = (() => {
     }
   }
 
-  return { TYPES, handle };
+  return { TYPES, handle, onPopupFound, decide, beforeAction, onPageEvent, onRestore };
 })();

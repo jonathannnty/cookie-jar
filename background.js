@@ -187,10 +187,18 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJTabs.onTabRemoved(tabId);
 });
 
-// A new top-level page: the tab record follows it (CJTabs.onTopCommit).
+// A new top-level page: the tab record follows it (CJTabs.onTopCommit). A page
+// back from the back/forward cache is restored (CJEngine.onRestore).
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
-  await CJTabs.onTopCommit(details);
+  if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
+});
+
+// A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
+// record moves to the new tab id.
+chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
+  await CJState.ready;
+  await CJTabs.onTabReplaced(replacedTabId, tabId);
 });
 
 // ── Real-time cookie interception ──────────────────────────────────────────
@@ -237,8 +245,8 @@ chrome.cookies.onChanged.addListener(async ({ removed, cookie, cause }) => {
 
 // ── Messages ───────────────────────────────────────────────────────────────
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
-// they get no response here. All others go to CJMessages; the channel stays open
-// (return true) only for the types it answers.
+// they get no response here; so do content.js's page events. All others go to
+// CJMessages; the channel stays open (return true) only for the types it answers.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const type = msg && msg.type;
   if (CJEngine.TYPES.has(type)) {
@@ -247,9 +255,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => console.warn('Cookie Jar: engine message failed', type, e));
     return false;
   }
+  if (type === 'PAGE_EVENT') {
+    CJState.ready
+      .then(() => CJEngine.onPageEvent(sender, msg.kind))
+      .catch((e) => console.warn('Cookie Jar: page event failed', msg.kind, e));
+    return false;
+  }
   if (!CJMessages.TYPES.has(type)) return false;
   CJState.ready
     .then(() => CJMessages.handle(msg, sender))
     .then(sendResponse, (e) => console.warn('Cookie Jar: could not answer', type, e));
   return true;
+});
+
+// The engine's content script opens a port named 'instance-<id>' in each document
+// it runs in; with no listener here the page logs "Could not establish connection".
+// Accepting the port is all it needs: nothing is sent over it, and its disconnect
+// is not frame teardown.
+chrome.runtime.onConnect.addListener(async () => {
+  await CJState.ready;
 });

@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shop front</title>
+<!-- Asks Chrome, with speculation rules, to prerender /truyo.html?p=1 (a page with a
+     Truyo-shaped consent banner), and links to it. -->
+<script type="speculationrules">
+{"prerender": [{"source": "list", "urls": ["/truyo.html?p=1"]}]}
+</script>
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shop front</h1>
+  <p><a id="products" href="/truyo.html?p=1">See our products</a></p>
+</main>
+</body>
+</html>
