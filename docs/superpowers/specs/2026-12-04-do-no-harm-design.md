@@ -257,8 +257,8 @@ New reasons (D-14):
 - An interleaving unit test covers concurrent changes.
 
 **Applying changes live**
-- When a pause, snooze or hold starts, the background removes any engine-injected style elements (`style#autoconsent-*`)
-  from that site's frames in open tabs. Pending deletions for the site are dropped at their re-check.
+- When a pause, snooze or sign-in hold starts, the background removes any engine-injected style elements (`style#autoconsent-*`)
+  from that site's frames in open tabs. A live-session hold (fullscreen, a call, presenting) removes none: the page stays exactly as it is (stories A4, A5, A7). Pending deletions for the site are dropped at their re-check.
 - An engine that is still detecting gets no `optOut` and no `eval` answers from then on (section 5.4). This is what
   makes the change take effect in a page that loaded before it (E8).
 - Turning auto-reject off takes effect the same way in open tabs (G3).
@@ -450,7 +450,7 @@ rules, imports or age rule say (D-10):
 - The floor beats user-written name patterns, typed or imported, and per-site rules.
 - An exact cookie name can override the floor only after a confirmation that shows that name.
 - Adding or importing a pattern first previews which stored cookies it would delete.
-- Patterns that match everything (`*`, `.*`, fewer than 3 literal characters) are rejected at input and at import.
+- Patterns that match everything are rejected at input and at import: a pattern with a wildcard needs at least 3 literal characters (`*`, `.*` and `a*` are rejected), while an exact name of any length is accepted.
 - `DELETE_COOKIE` and `DELETE_CATEGORY` are removed. Nothing calls them (`background.js:552-565`), so there are no
   explicit deletes from the cookie list to keep.
 
@@ -632,7 +632,7 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
 - **First run.** Every current `OAUTH_PASSLIST` entry is kept and the machine additions are added (about 34 hosts, the
   missing suffixes and path rules). Nothing is removed in this project.
 - **Cookie protection, in three tiers.** These keep the bigger list from quietly exempting big sites:
-  - **Carried-over entries.** The 18 hosts and 10 suffixes in today's `OAUTH_PASSLIST` keep today's semantics
+  - **Carried-over entries.** The 18 hosts and 9 suffixes in today's `OAUTH_PASSLIST` keep today's semantics
     exactly: cookies on the host, or on any parent of it, are never deleted. Nothing protected today stops being
     protected (`.google.com`, `.microsoft.com`, `.live.com`, `.apple.com`, ...).
   - **Generated host and suffix entries.** These protect cookies on that exact host, or on a tenant under the suffix.
@@ -782,7 +782,7 @@ development sites" on, because developers reload constantly (section 5.2, story 
   - When the same kind trips again within 30 days of an automatic pause expiring, the new pause has no expiry. The site
     stays paused, or banner handling stays off, until the person turns it back on.
   - A second stand-down pause shows "This site broke while Cookie Jar was on", with "Keep paused" as the main button.
-  - The full page marks the site "breaks repeatedly", with the cookie names ready for a report.
+  - The full page marks the site "breaks repeatedly", with the cookie names ready for a report: at most 10 names, taken from the trip that made it repeat, kept only while the site is marked, never from a sign-in, and cleared by "Forget Cookie Jar's history".
 - **Incognito.** Automatic pauses, cool-downs and strikes from incognito live in session storage only (section 5.11).
 
 ### 5.9 Popup, Options and the full page (stories E5, F1, F4, G1 to G8, H8, H10, H11)
@@ -823,7 +823,7 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
 | local-site | "Local site: Cookie Jar stays out of the way" | Run on local sites (turns on the Options switch) |
 | tab-unknown | "Cookie Jar just updated: waiting for this tab" | Reload this tab |
 | needs-reload | "Reload this tab to finish updating Cookie Jar" | Reload this tab |
-| banners-off-by-you | "Active here (banners left to you on all sites)" | Something broken? |
+| banners-off-by-you | "Active here (banners left to you on all sites)" when it is the only reason; beside any other reason, "Banners left to you on all sites" | Something broken? |
 | site-banners-off-by-you | "Banners left to you on this site" | Turn back on |
 | cookies-off-by-you | "Trackers are not deleted on any site (your settings)" | Turn on |
 | not-web | "Cookie Jar doesn't run on this page" | Something broken? |
@@ -888,7 +888,7 @@ Third-party rows are removed: Session and Auth are always kept, and third-party 
 **Options**
 - The auto-reject copy loses "falls back to hiding it" (`options.html:223`).
 - 1.1.2 users who had auto-reject off see a one-time notice that banners now stay visible instead of being hidden (G3).
-- Simple mode gains a "Site preferences" row.
+- Simple mode gains a "Site preferences" row. Its card reads "Necessary cookies are always kept. One toggle for Optional cookies and one for Site preferences. Great for most users."
 - Advanced shows Necessary, Session and Authentication as "Always kept".
 - A switch, "Run on local development sites", off by default (D-15). Its help text names what counts as local:
   `localhost`, loopback, private and link-local addresses, single-label names and `.local` names (section 5.2). It also
@@ -905,7 +905,7 @@ Third-party rows are removed: Session and Auth are always kept, and third-party 
   its category" (`fullpage.html:261`), because the age rule never deletes functional or floor cookies (D5).
 - **Import (D-25, story H11).** Imports run through the same normalisers as manual input and convert v1 files,
   including the old `pausedDomains`. Pauses offer merge or replace. A preview lists the changes, and nothing is written
-  before the person confirms. Reset says what it keeps.
+  before the person confirms. Reset says what it keeps: "Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept."
 - **Export.** Export and import include user pauses in both places, the full page and Options.
 - **Back (D-17, story H8).** The full page gets the origin tab's id in its URL (`?from=<tabId>`). Back focuses that
   window and tab and closes the full page. If the tab is gone, it just closes. Back never navigates, so nothing from an
@@ -988,7 +988,7 @@ The owner chose all three routes (Q2, section 8): Open on GitHub, Send privately
 - **Removed:** `IS_AUTOCONSENT_ON`, `AUTOCONSENT_NOTHING_DETECTED`, `PAUSE_DOMAIN`, `RESUME_DOMAIN`,
   `GET_PAUSED_DOMAINS`, and the dead `DELETE_COOKIE` and `DELETE_CATEGORY` (no callers; section 5.5).
 - **Added:**
-  - `GET_SITE_STATUS { tabId }`, which returns site, mode, every reason with its until and actions, notes and counts;
+  - `GET_SITE_STATUS { tabId }`, which returns site, mode, every reason with its until and actions, and notes (the popup reads its counts from `GET_TAB_BLOCKED_COUNT` and `GET_COOKIES`);
   - `PAUSE_SITE { tabId }`;
   - `RESUME_SITE { site }`, which clears everything the person can clear on the site;
   - `SNOOZE { until }` (1 hour, 3 hours or until tomorrow);
@@ -1062,7 +1062,7 @@ separate commit at the end.
   tab's top site and frame sites count, H5) and that `GET_COOKIES` replies carry no values (H7).
 - **Lint-style tests:** `content.js` performs no DOM writes; no shipped file contains a generic `[class*=` / `[id*=`
   selector list; no extension page or stylesheet loads a remote font.
-- **`engine-rules-lint` (M4)** runs over the vendored `compact-rules.json` and fails if:
+- **`engine-rules-lint` (M4)** runs over the engine's rule sources (`node_modules/@duckduckgo/autoconsent/rules`), which decode to the shipped `compact-rules.json` (a deduplicated rule ships as `<first>_+N`), and fails if:
   - an `all: true` click targets elements outside the rule's container;
   - detection relies on utility classes alone;
   - a `disabledCmps` entry does not exist.
