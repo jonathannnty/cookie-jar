@@ -70,11 +70,16 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 
 // A new top-level page: the tab's navigation has ended (CJCookies), and the tab
 // record follows it (CJTabs.onTopCommit). A page back from the back/forward cache is
-// restored (CJEngine.onRestore).
+// restored (CJEngine.onRestore). A sub-frame's site joins the record's frame sites
+// (CJTabs.onFrameCommit). Both are called before anything is awaited, so their writes
+// queue on the writer in the order the commits came: a page's top commit and its
+// frames' commits can wait for the worker's start together.
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationCommitted(details);
+  const frameSite = CJTabs.onFrameCommit(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
+  await frameSite;
 });
 
 // A top-level navigation that failed has ended too, if it is the one in flight (CJCookies).

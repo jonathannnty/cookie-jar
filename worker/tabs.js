@@ -403,6 +403,30 @@ const CJTabs = (() => {
     return pending;
   }
 
+  // webNavigation.onCommitted in a sub-frame: the site of the page the frame now shows
+  // joins the record's frameSites, so the deletions of that site count on the tab's
+  // badge (CJCookies). Not a frame of a prerendering page (not showing yet), nor one
+  // without a web site (about:blank, data:, srcdoc and the like), nor one on the tab's
+  // top site, which counts already. A site the record holds already changes nothing,
+  // and nothing is written (CJState.update), so a page full of ad frames costs a write
+  // per new site, not per frame. The tab's next top-level page starts the list again
+  // (takeTop). Never throws.
+  async function onFrameCommit(details) {
+    if (details.parentFrameId === -1 || details.documentLifecycle === 'prerender') return;
+    if (!/^https?:\/\//i.test(details.url || '')) return;
+    const site = siteOf(details.url);
+    if (!site) return;
+    try {
+      await updateTab(details.tabId, (tab) => {
+        const sites = tab.frameSites || [];
+        if (site !== tab.topSite && !sites.includes(site)) tab.frameSites = [...sites, site];
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not record a frame\'s site', e);
+    }
+  }
+
   // frameSites: the sites of the tab's frames that are showing now, as getAllFrames
   // lists them (a prerendering page is not showing). Never throws.
   async function refreshFrameSites(tabId) {
@@ -496,7 +520,7 @@ const CJTabs = (() => {
   return {
     getTab, getTabs, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
-    onTopCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
+    onTopCommit, onFrameCommit, onActivated, refreshFrameSites, onTabReplaced, onTabRemoved,
     refreshBadge, addBlocked, clearBlocked, blockedCount,
   };
 })();

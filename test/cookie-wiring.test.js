@@ -522,6 +522,22 @@ test("a deletion counts on each tab of its store whose top site, or one of whose
   assert.deepEqual(shown, [2, 2, 0, 1, 1, 0, 0]);
 });
 
+test("a sub-frame's commit makes its site's deletions count on that tab, and on no other", async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://shop.com/' }, { id: 2, url: 'https://news.org/' }] });
+  const committed = { transitionType: 'link', transitionQualifiers: [] };
+  await h.emit('webNavigation.onCommitted', navigation(1, 'https://shop.com/', { documentId: 'SHOP', ...committed }));
+  await h.emit('webNavigation.onCommitted', navigation(2, 'https://news.org/', { documentId: 'NEWS', ...committed }));
+  await h.emit('webNavigation.onCommitted', navigation(1, 'https://ads.tracker.net/f', {
+    frameId: 3, parentFrameId: 0, documentId: 'AD', frameType: 'sub_frame', transitionType: 'auto_subframe', transitionQualifiers: [],
+  }));
+  await h.set(cookie('_fbp', '.tracker.net'));
+  await h.clock.advance(5000);
+  assert.deepEqual(h.removals().map((d) => d.url), ['http://tracker.net/']);
+  const CJTabs = h.bg.get('CJTabs');
+  assert.deepEqual([CJTabs.blockedCount(1), CJTabs.blockedCount(2)], [1, 0]);
+  assert.deepEqual([h.badges(1), h.badges(2)], [['1'], []]);
+});
+
 test('20 deletions for one tab in the same tick make one badge refresh, with the final count', async () => {
   const h = setup({ tabs: [{ id: 1, url: 'https://shop.com/' }, { id: 2, url: 'https://www.shop.com/' }] });
   for (let i = 0; i < 20; i++) await h.set(cookie(`_ga_${i}`, '.shop.com'));

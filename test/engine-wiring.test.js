@@ -159,7 +159,7 @@ test('a top-level commit makes its document the top one, drops other docs and cl
   assert.deepEqual([tab.unknown, tab.needsReload, tab.mark], [false, false, null]);
 });
 
-test('a top-level commit keeps its own doc; sub-frame and prerender commits change nothing', async () => {
+test('a top-level commit keeps its own doc; a sub-frame commit adds only its site, a prerender commit nothing', async () => {
   const h = setup();
   const next = frame(0, 'DOC-NEXT', 'https://www.news.example/story');
   h.chrome._.setFrames(1, [{ frameId: 0, parentFrameId: -1, documentId: 'DOC-NEXT', url: next.url }]);
@@ -173,7 +173,69 @@ test('a top-level commit keeps its own doc; sub-frame and prerender commits chan
 
   await h.chrome._.emit('webNavigation.onCommitted', commit({ frameId: 2, parentFrameId: 0, documentId: 'DOC-SUB', url: WIDGET.url }));
   await h.chrome._.emit('webNavigation.onCommitted', commit({ frameId: 9, documentId: 'DOC-PRE', url: 'https://other.example/', documentLifecycle: 'prerender' }));
-  assert.deepEqual(await h.CJTabs.getTab(1), tab);
+  assert.deepEqual(plain(await h.CJTabs.getTab(1)), { ...plain(tab), frameSites: ['widget.example'] });
+});
+
+// webNavigation.onCommitted's details for a sub-frame of tab 1's page.
+const subCommit = (url, over = {}) => commit({
+  frameId: 8, parentFrameId: 0, documentId: `SUB ${url}`, url, frameType: 'sub_frame', transitionType: 'auto_subframe', ...over,
+});
+const frameSitesOf = async (h) => plain((await h.CJTabs.getTab(1)).frameSites);
+const sessionWrites = (h) => h.chrome._.calls.filter((c) => c.api === 'storage.session.set').length;
+
+test("a sub-frame commit adds its site to the tab's frame sites, once", async () => {
+  const h = setup();
+  await h.chrome._.emit('webNavigation.onCommitted', commit()); // www.news.example
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f'));
+  assert.deepEqual(await frameSitesOf(h), ['tracker.net']);
+  await flush();
+  const writes = sessionWrites(h);
+  // More frames of that site: no duplicate, and no storage write.
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f', { frameId: 9, documentId: 'SUB-2' }));
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://cdn.tracker.net/g'));
+  await flush();
+  assert.deepEqual(await frameSitesOf(h), ['tracker.net']);
+  assert.equal(sessionWrites(h), writes);
+});
+
+test('a sub-frame on the top site, without a web site, or in a prerendering page adds nothing', async () => {
+  const h = setup();
+  await h.chrome._.emit('webNavigation.onCommitted', commit()); // www.news.example
+  await flush();
+  const writes = sessionWrites(h);
+  for (const url of ['https://static.news.example/x', 'about:blank', 'about:srcdoc', 'data:text/html,<p>ad</p>']) {
+    await h.chrome._.emit('webNavigation.onCommitted', subCommit(url));
+  }
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f', { documentLifecycle: 'prerender' }));
+  await flush();
+  assert.deepEqual(await frameSitesOf(h), []);
+  assert.equal(sessionWrites(h), writes, 'no storage write');
+});
+
+test("a top-level commit afterwards starts the tab's frame sites again", async () => {
+  const h = setup();
+  await h.chrome._.emit('webNavigation.onCommitted', commit());
+  await h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f'));
+  assert.deepEqual(await frameSitesOf(h), ['tracker.net']);
+  await h.chrome._.emit('webNavigation.onCommitted', commit({ documentId: 'DOC-LATER', url: 'https://www.news.example/next' }));
+  assert.deepEqual(await frameSitesOf(h), []);
+});
+
+test("commits that come together keep their order: a sub-frame's site lands on its own page", async () => {
+  const h = setup();
+  // Both wait for the worker together, as when a navigation wakes it.
+  await Promise.all([
+    h.chrome._.emit('webNavigation.onCommitted', commit()),
+    h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.tracker.net/f')),
+  ]);
+  await flush();
+  assert.deepEqual(await frameSitesOf(h), ['tracker.net'], 'a frame of the new page');
+  await Promise.all([
+    h.chrome._.emit('webNavigation.onCommitted', subCommit('https://ads.other.net/f')), // the page before's
+    h.chrome._.emit('webNavigation.onCommitted', commit({ documentId: 'DOC-LATER', url: 'https://www.news.example/next' })),
+  ]);
+  await flush();
+  assert.deepEqual(await frameSitesOf(h), [], "not the page before's frame");
 });
 
 test('a top-level commit keeps the previous incognito value when the tab cannot be read', async () => {

@@ -228,3 +228,20 @@ test('recording errors are logged with console.warn, never thrown', async () => 
   assert.equal(warnings.length, 3);
   assert.match(String(warnings[0].at(-1)), /QUOTA_BYTES/);
 });
+
+test("a sub-frame's site that cannot be recorded is logged with console.warn, never thrown", async () => {
+  const warnings = [];
+  const { CJTabs } = setup({
+    warnings,
+    wrap: withNamespace('storage', (chrome) => ({
+      session: {
+        get: (keys) => chrome.storage.session.get(keys),
+        set: () => Promise.reject(new Error('QUOTA_BYTES quota exceeded')),
+      },
+    })),
+  });
+  const details = { tabId: 7, frameId: 4, parentFrameId: 0, documentId: 'DOC-SUB', url: 'https://ads.tracker.net/f', documentLifecycle: 'active' };
+  assert.equal(await CJTabs.onFrameCommit(details), undefined);
+  assert.equal(warnings.length, 1);
+  assert.match(String(warnings[0].at(-1)), /QUOTA_BYTES/);
+});

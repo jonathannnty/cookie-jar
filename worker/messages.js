@@ -67,8 +67,9 @@ const CJMessages = (() => {
 
   // GET_SITE_STATUS: the popup's view of the tab. The site, URL and incognito are the
   // tab's as Chrome reports them; mode, reasons and actions the decision's, untouched.
-  // While the site is paused, the record's frame sites are read again first: they are
-  // otherwise rebuilt only when a page returns from the back/forward cache.
+  // While the site is paused, the record's frame sites are read again first, from the
+  // frames showing now (CJTabs.refreshFrameSites): the list sub-frame commits build
+  // (CJTabs.onFrameCommit) keeps the sites of frames that have gone since.
   async function siteStatus(tabId) {
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { /* gone */ }
