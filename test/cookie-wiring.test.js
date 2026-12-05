@@ -513,31 +513,96 @@ test('20 deletions for one tab in the same tick make one badge refresh, with the
 });
 
 test('a badge refresh asked for while one is pending joins it', async () => {
-  const h = setup();
+  const h = setup({ tabs: [{ id: 1, url: 'https://shop.com/' }, { id: 2, url: 'https://www.shop.com/' }] });
   await h.ready();
   const writer = h.bg.get('CJState').writer;
+  // Each refresh asked for (CJTabs.addBlocked queues a badge refresh on the writer).
+  const CJTabs = h.bg.get('CJTabs');
+  const addBlocked = CJTabs.addBlocked;
+  const asked = [];
+  CJTabs.addBlocked = (tabId, n) => { asked.push([tabId, n]); return addBlocked(tabId, n); };
   let busy = null;
   let release;
   // Chrome removes the cookie; the first removal also leaves the writer busy, so the
-  // badge refresh its deletion asks for waits.
+  // refresh the batch's first deletion asks for on a tab stays pending, and every later
+  // deletion on that tab joins it.
   h.chrome._.onCookieRemove((details) => {
     busy = busy || writer.run(() => new Promise((resolve) => { release = resolve; }));
     h.chrome._.setCookies(h.chrome._.cookies.filter((c) => c.name !== details.name));
     return details;
   });
   await h.set(cookie('_ga_1', '.shop.com'));
-  await h.clock.advance(1);
   await h.set(cookie('_ga_2', '.shop.com'));
-  const t = h.clock.now();
-  const batches = Promise.all([h.CJCookies.process(t + 4999), h.CJCookies.process(t + 5000)]); // two batches at once
-  await flush();
-  assert.equal(h.removals().length, 2);
-  assert.deepEqual(h.left(), []);
-  assert.deepEqual(h.badges(1), [], 'both wait behind the busy writer');
+  await h.set(cookie('_gcl_au', 'shop.com')); // host-only: shop.com's tab only
+  await h.clock.advance(5000); // one batch
+  assert.equal(h.removals().length, 3);
+  assert.deepEqual([h.badges(1), h.badges(2)], [[], []], 'pending behind the busy writer');
   release();
-  await batches;
   await flush();
-  assert.deepEqual(h.badges(1), ['2'], 'one refresh shows both');
+  assert.deepEqual(asked, [[1, 3], [2, 2]], 'one refresh asked for per tab');
+  assert.deepEqual([h.badges(1), h.badges(2)], [['3'], ['2']], 'one refresh per tab, with the final count');
+});
+
+test('siblings that come due 1 ms apart while the writer is busy are counted once each', async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://www.shop.com/' }] });
+  await h.set(cookie('_fbp', 'www.shop.com'));
+  await h.clock.advance(1);
+  await h.set(cookie('_fbp', '.shop.com', { value: '2' }));
+  let release;
+  h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; })); // e.g. a page load's writes
+  await h.clock.advance(5000); // each comes due, a timer each, while the writer is busy
+  release();
+  await h.clock.advance(0);
+  // www.shop.com's removal takes both; .shop.com's own item then finds nothing.
+  assert.deepEqual(h.chrome._.storage.local.blockedLog.map((e) => e.domain), ['www.shop.com', 'shop.com']);
+  assert.equal(h.bg.get('CJTabs').blockedCount(1), 2, 'both are sent to www.shop.com');
+  assert.deepEqual(h.removals().map((d) => d.url), ['http://www.shop.com/']);
+  assert.equal(h.calls('cookies.get').length, 2, 'the .shop.com item was read again too');
+  assert.deepEqual(h.left(), []);
+  await h.clock.advance(60000);
+  assert.equal(h.chrome._.storage.local.blockedLog.length, 2, 'no third entry');
+  assert.equal(h.bg.get('CJTabs').blockedCount(1), 2);
+});
+
+// The site removes the cookie on domain while the batch reads the holds: after the batch
+// has read its cookie again, before it reads what the removal would take.
+function removedDuringHoldRead(h, domain) {
+  const P = h.bg.get('CJPauses');
+  const heldState = P.heldState;
+  P.heldState = async (storeId) => {
+    const held = await heldState(storeId);
+    h.chrome._.setCookies(h.chrome._.cookies.filter((c) => c.domain !== domain));
+    return held;
+  };
+}
+
+test('a queued cookie gone between its re-check and its removal is not removed, nor is its sibling', async () => {
+  // .shop.com's _fbp is deletable but not queued (it was there before the worker ran, or
+  // came without an event). Of the two, cookies.get reads the one set first.
+  for (const siblingFirst of [true, false]) {
+    const label = siblingFirst ? 'the sibling is read first' : 'the queued cookie is read first';
+    const sibling = cookie('_fbp', '.shop.com', { value: '2' });
+    const h = setup({ tabs: [{ id: 1, url: 'https://www.shop.com/' }], cookies: siblingFirst ? [sibling] : [] });
+    await h.set(cookie('_fbp', 'www.shop.com'));
+    if (!siblingFirst) h.chrome._.cookies.push(plain(sibling));
+    removedDuringHoldRead(h, 'www.shop.com');
+    await h.clock.advance(5000);
+    assert.equal(h.calls('cookies.get').length, 1, `${label}: read again`);
+    assert.deepEqual(h.removals(), [], label);
+    assert.deepEqual(h.left(), ['_fbp@.shop.com:0'], label);
+    assert.equal(h.chrome._.storage.local.blockedLog, undefined, `${label}: nothing logged`);
+    assert.deepEqual(h.badges(1), [], `${label}: nothing counted`);
+  }
+});
+
+test('a queued cookie still there is removed when the older sibling read first is gone', async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://www.shop.com/' }], cookies: [cookie('_fbp', '.shop.com', { value: '2' })] });
+  await h.set(cookie('_fbp', 'www.shop.com'));
+  removedDuringHoldRead(h, '.shop.com'); // the sibling
+  await h.clock.advance(5000);
+  assert.deepEqual(h.removals(), [{ url: 'http://www.shop.com/', name: '_fbp', storeId: '0' }]);
+  assert.deepEqual(h.left(), []);
+  assert.deepEqual(h.chrome._.storage.local.blockedLog.map((e) => e.domain), ['www.shop.com'], 'only the queued one counts');
 });
 
 test('a cookie queued before the next one fails to queue still comes due', async (t) => {
@@ -584,7 +649,7 @@ test('a batch reads heldState once per store and compiles the patterns once', as
   assert.ok(compiled.every((list) => list === compiled[0]) && compiled[0].length === 2, 'one compiled list for the batch');
 });
 
-test('blockedLog keeps its shape and its 50000 cap, and batches at once lose no entry', async () => {
+test('blockedLog keeps its shape and its 50000 cap, and batches due together lose no entry', async () => {
   const old = Array.from({ length: 50000 }, (_, i) => ({ ts: i, domain: 'old.com', category: 'tracking' }));
   const h = setup({ local: { blockedLog: old } });
   await h.ready();
@@ -592,13 +657,18 @@ test('blockedLog keeps its shape and its 50000 cap, and batches at once lose no 
   await h.clock.advance(1);
   await h.set(cookie('_gcl_au', 'www.shop.com'));
   const t = h.clock.now();
-  await Promise.all([h.CJCookies.process(t + 4999), h.CJCookies.process(t + 5000)]);
+  let release;
+  h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; })); // the writer is busy
+  await h.clock.advance(5100); // both come due, at t + 4999 and t + 5000, a timer each
+  release();
+  await h.clock.advance(0);
   const log = h.chrome._.storage.local.blockedLog;
   assert.equal(log.length, 50000);
   assert.deepEqual(log[0], { ts: 2, domain: 'old.com', category: 'tracking' });
+  // One batch at a time: the second starts once the first is done, and takes the time it starts at.
   assert.deepEqual(log.slice(-2), [
     { ts: t + 4999, domain: 'shop.com', category: 'tracking' },
-    { ts: t + 5000, domain: 'www.shop.com', category: 'advertising' },
+    { ts: t + 5100, domain: 'www.shop.com', category: 'advertising' },
   ]);
 });
 

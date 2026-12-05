@@ -9,10 +9,12 @@
 // both checks run again, behind every change already queued on the writer. Its removal,
 // by its exact URL, store and partition, takes every cookie of that name the URL
 // carries, so it goes ahead only if each of those passes both checks too. Each cookie
-// counts only once Chrome no longer has it: on the badge of every tab of its store
-// whose top page it would be sent to, and in the local log for the regular store only.
-// The queue is in memory: a worker that stops drops it, and the next time the site
-// sets the cookie it is queued again.
+// counts only once Chrome no longer has it: in the local log for the regular store
+// only, and on the badge of every tab of its store whose top host the cookie's own
+// domain matches. Its partition plays no part, so a partitioned or other third-party
+// cookie counts only on a tab on its own domain, never on the page that embeds it, as
+// in 1.1.2. Batches run one at a time. The queue is in memory: a worker that stops
+// drops it, and the next time the site sets the cookie it is queued again.
 const CJCookies = (() => {
   const LOG_CAP = 50000;
 
@@ -21,6 +23,9 @@ const CJCookies = (() => {
   const refs = new Map();
   // The one timer, set for the next item due; null while nothing waits.
   let timer = null;
+  // The batch running, or the last one waiting to: a batch starts once the one before
+  // it is done (process never rejects).
+  let batches = Promise.resolve();
   // tabId -> the navigation in flight in its top frame: {url}, the URL it started with.
   const navigations = new Map();
   // storeId -> the hold read in flight for queueing, which cookies set meanwhile share.
@@ -124,7 +129,9 @@ const CJCookies = (() => {
     }
   }
 
-  // One timer, for the next item due; none while nothing waits.
+  // One timer, for the next item due; none while nothing waits. It is process's only
+  // caller: a batch it starts while another runs waits for that one, then takes what
+  // is due at the time it starts.
   function schedule() {
     if (timer !== null) clearTimeout(timer);
     timer = null;
@@ -133,7 +140,7 @@ const CJCookies = (() => {
     if (at === null) return;
     timer = setTimeout(() => {
       timer = null;
-      process(CJState.now());
+      batches = batches.then(() => process(CJState.now()));
     }, Math.max(0, at - now));
   }
 
@@ -186,8 +193,8 @@ const CJCookies = (() => {
     }).catch(() => {});
   }
 
-  // Whether a page on host is sent the cookie: host is its domain or, unless the cookie
-  // is host-only, a subdomain of it.
+  // Whether the cookie's own domain matches host: host is its domain or, unless the
+  // cookie is host-only, a subdomain of it. The cookie's partition plays no part.
   function domainMatches(host, cookie) {
     const domain = hostOfCookie(cookie);
     const hostOnly = typeof cookie.hostOnly === 'boolean' ? cookie.hostOnly : !String(cookie.domain || '').startsWith('.');
@@ -195,31 +202,29 @@ const CJCookies = (() => {
   }
 
   // Confirmed deletions ({cookie, category}): on the badge of each tab of the cookie's
-  // store (regular tabs for '0', incognito ones otherwise) whose top page it domain-
-  // matches, and, for the regular store only, in the log (time now).
+  // store (regular tabs for '0', incognito ones otherwise) whose top host its domain
+  // matches, one refresh per tab (showDeleted joins them), and, for the regular store
+  // only, in the log (time now).
   async function count(deleted, now) {
     if (!deleted.length) return;
     let tabs = [];
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* no badge to count on */ }
-    const perTab = new Map();
     for (const { cookie } of deleted) {
       const incognito = (cookie.storeId || '0') !== '0';
       for (const tab of tabs) {
         const host = CookieJarSite.hostOf(tab.url);
-        if (Boolean(tab.incognito) !== incognito || !host || !domainMatches(host, cookie)) continue;
-        perTab.set(tab.id, (perTab.get(tab.id) || 0) + 1);
+        if (Boolean(tab.incognito) === incognito && host && domainMatches(host, cookie)) showDeleted(tab.id, 1);
       }
     }
-    for (const [tabId, n] of perTab) showDeleted(tabId, n);
     await appendBlockedLog(deleted.filter(({ cookie }) => (cookie.storeId || '0') === '0')
       .map(({ cookie, category }) => ({ ts: now, domain: hostOfCookie(cookie), category })));
   }
 
-  // Deletes the items due at now: each one still there, that nothing holds and the rule
-  // still deletes, when every other cookie its removal takes passes the same checks.
-  // The holds are read once per store, behind every change already queued on the
-  // writer (a pause asked for before the batch counts); the patterns compiled once.
-  // Never rejects.
+  // One batch (the timer's, one at a time): deletes the items due at now, each one still
+  // there, that nothing holds and the rule still deletes, when every other cookie its
+  // removal takes passes the same checks. The holds are read once per store, behind
+  // every change already queued on the writer (a pause asked for before the batch
+  // counts); the patterns compiled once. Never rejects.
   async function process(now) {
     const batch = queue.takeDue(now).map(({ key }) => {
       const ref = refs.get(key);
@@ -249,6 +254,10 @@ const CJCookies = (() => {
           // The removal takes every cookie in reach: key -> category of each, once it may go.
           const categories = new Map([[keyOf(fresh), classification.category]]);
           const reach = await reachOf(details);
+          // The queued cookie gone by now (fresh may be an older sibling: get gives the
+          // first the URL carries): nothing is removed or counted; a sibling goes with
+          // an item of its own.
+          if (!reach.some((c) => keyOf(c) === keyOf(ref))) continue;
           let kept = false;
           for (const other of reach) {
             if (categories.has(keyOf(other))) continue;
@@ -310,7 +319,7 @@ const CJCookies = (() => {
   }
 
   return {
-    getCustomRules, storeIdFor, onChanged, applyPreferences, process,
+    getCustomRules, storeIdFor, onChanged, applyPreferences,
     onBeforeNavigate, onNavigationCommitted, onNavigationFailed,
     // tabs.onRemoved, and webNavigation.onTabReplaced for the tab replaced.
     onTabGone: endNavigation,
