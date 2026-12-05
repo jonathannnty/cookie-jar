@@ -221,26 +221,54 @@ const CJLifecycle = (() => {
     }
   }
 
+  // The last version whose stylesheet (markLegacySheets) an update can leave in open tabs.
+  const LEGACY_VERSION = [1, 1, 2];
+
+  // Whether an update came from 1.1.2 or an earlier version, compared as numbers part
+  // by part (1.10.0 is after 1.2.0). A version that cannot be read counts as one of
+  // them: a reload asked for in vain costs less than a page left hidden.
+  function fromLegacy(previousVersion) {
+    const text = String(previousVersion === undefined ? '' : previousVersion);
+    if (!/^\d+(\.\d+)*$/.test(text)) return true;
+    const parts = text.split('.').map(Number);
+    for (let i = 0; i < Math.max(parts.length, LEGACY_VERSION.length); i++) {
+      const [part, legacy] = [parts[i] || 0, LEGACY_VERSION[i] || 0];
+      if (part !== legacy) return part < legacy;
+    }
+    return true;
+  }
+
   // runtime.onInstalled. An install writes nothing, and the welcome page may open 5 s
-  // later. An update marks the popup's first-open view as seen, since the person has
-  // used Cookie Jar before; with auto-reject off, it also queues the popup's notice that
-  // banners now stay visible (once each: a notice already there is kept). After an
-  // update from 1.x, the tabs that hold 1.1.2's stylesheet need a reload; versions
-  // after it add none.
+  // later. After an update from 1.1.2 or before, the tabs that hold 1.1.2's stylesheet
+  // need a reload (versions after it add none): they are marked first. Then, in one
+  // write, an update marks the popup's first-open view as seen, since the person has
+  // used Cookie Jar before, and with auto-reject off it queues the popup's notice that
+  // banners now stay visible (once each: a notice already there is kept). Each step is
+  // done when the other fails: a failure is logged.
   async function onInstalled({ reason, previousVersion } = {}) {
     if (reason === 'install') {
       setTimeout(welcome, WELCOME_DELAY_MS);
       return;
     }
     if (reason !== 'update') return;
-    await CJState.update('local', 'notices', (notices) => (
-      notices && notices.firstOpen ? notices : { ...notices, firstOpen: 'shown' }));
     const prefs = await CJPolicy.getPrefs();
-    if (prefs.autoConsent.enabled === false) {
-      await CJState.update('local', 'notices', (notices) => (
-        notices && notices.bannersVisible ? notices : { ...notices, bannersVisible: 'pending' }));
+    if (fromLegacy(previousVersion)) {
+      try {
+        await markLegacySheets(prefs);
+      } catch (e) {
+        console.warn("Cookie Jar: could not mark the tabs that hold 1.1.2's stylesheet", e);
+      }
     }
-    if (String(previousVersion || '').startsWith('1.')) await markLegacySheets(prefs);
+    try {
+      await CJState.update('local', 'notices', (notices) => {
+        const next = { ...notices };
+        if (!next.firstOpen) next.firstOpen = 'shown';
+        if (prefs.autoConsent.enabled === false && !next.bannersVisible) next.bannersVisible = 'pending';
+        return next;
+      });
+    } catch (e) {
+      console.warn("Cookie Jar: could not store the update's notices", e);
+    }
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is

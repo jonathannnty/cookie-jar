@@ -52,10 +52,10 @@ const HIDE_BLOCK = '{display:none !important;visibility:hidden !important;opacit
 
 // tabs: [{id, url, incognito, discarded, frames}]; windows: [{id, incognito}]; sync,
 // local, session: what storage holds when the worker starts; prepare(chrome) runs just
-// before.
+// before; wrap(chrome) gives the chrome the worker sees (by default the stub itself).
 function setup({
   tabs = [{ id: 1, url: A_URL, frames: A_FRAMES }], windows = [{ id: 1, incognito: false }],
-  sync = {}, local = {}, session = {}, prepare = () => {},
+  sync = {}, local = {}, session = {}, prepare = () => {}, wrap = (c) => c,
 } = {}) {
   const clock = createClock();
   const chrome = createChrome({ clock });
@@ -70,7 +70,7 @@ function setup({
   const sent = [];
   chrome._.onTabMessage((tabId, msg, options) => { sent.push(plain({ tabId, msg, options })); });
   prepare(chrome);
-  const bg = loadBackground({ chrome, clock });
+  const bg = loadBackground({ chrome: wrap(chrome), clock });
   bg.get('CJState').now = clock.now;
   return {
     clock,
@@ -244,11 +244,67 @@ test('the next top-level commit clears needsReload and the mark', async () => {
   assert.equal(h.badges().at(-1), '999+');
 });
 
+// A wrap for setup: the worker's chrome, whose storage[area].set rejects a write of key
+// (a full area) while failing() says so, and makes every other.
+const failWritesOf = (area, key, failing = () => true) => (chrome) => new Proxy(chrome, {
+  get(target, prop) {
+    if (prop !== 'storage') return target[prop];
+    return new Proxy(target.storage, {
+      get(storage, name) {
+        if (name !== area) return storage[name];
+        return new Proxy(storage[name], {
+          get: (store, method) => (method !== 'set' ? store[method]
+            : (items) => (failing() && key in items ? Promise.reject(new Error('QUOTA_BYTES quota exceeded')) : store.set(items))),
+        });
+      },
+    });
+  },
+});
+const noticesWrites = (h) => h.chrome._.calls.filter((c) => c.api === 'storage.local.set' && 'notices' in c.args[0]).length;
+const warned = (warn, pattern) => warn.mock.calls.some((c) => pattern.test(String(c.arguments[0])));
+
+// An update's two steps, marking the tabs that hold 1.1.2's sheet and writing the
+// notices: each is done when the other fails, and the failure is logged.
+test("an update whose notices cannot be written still marks the tabs that hold 1.1.2's sheet", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({
+    tabs: [{ id: 1, url: A_URL, frames: [frameOf(TOP, -1)] }], sync: AUTO_REJECT_OFF, session: RUNNING,
+    wrap: failWritesOf('local', 'notices'),
+  });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(flagsOf(await h.record()), [false, true, '!']);
+  assert.deepEqual(h.badges(), ['!']);
+  assert.equal(h.chrome._.storage.local.notices, undefined);
+  assert.ok(warned(warn, /^Cookie Jar: could not store the update's notices/));
+});
+
+test("an update whose marks cannot be written still writes its notices", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  let failing = false;
+  const h = setup({
+    tabs: [{ id: 1, url: A_URL, frames: [frameOf(TOP, -1)] }], sync: AUTO_REJECT_OFF, session: RUNNING,
+    wrap: failWritesOf('session', 'tabs', () => failing),
+  });
+  await h.start();
+  failing = true; // the session area is full from now on
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(h.chrome._.storage.local.notices, { firstOpen: 'shown', bannersVisible: 'pending' });
+  assert.deepEqual(flagsOf(await h.record()), null, 'no mark was stored');
+  assert.ok(warned(warn, /^Cookie Jar: could not mark the tabs that hold 1\.1\.2's stylesheet/));
+});
+
 test('update with auto-reject off queues the banners-visible notice once', async () => {
   const h = setup({ tabs: [], sync: AUTO_REJECT_OFF, local: { notices: { firstOpen: 'shown' } } });
   await h.start();
   await h.emit('runtime.onInstalled', UPDATE);
   assert.deepEqual(h.chrome._.storage.local.notices, { firstOpen: 'shown', bannersVisible: 'pending' });
+  // A first update (no notices yet) writes both keys at once.
+  const first = setup({ tabs: [], sync: AUTO_REJECT_OFF });
+  await first.start();
+  await first.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(first.chrome._.storage.local.notices, { firstOpen: 'shown', bannersVisible: 'pending' });
+  assert.equal(noticesWrites(first), 1, 'one write');
   await h.chrome.storage.local.set({ notices: { firstOpen: 'shown', bannersVisible: 'shown' } }); // the popup showed it
   await h.emit('runtime.onInstalled', UPDATE);
   assert.deepEqual(h.chrome._.storage.local.notices, { firstOpen: 'shown', bannersVisible: 'shown' });
@@ -443,7 +499,8 @@ test('RELOAD_TAB reloads the tab and says whether it could', async () => {
 });
 
 // Worker-start flags never hold a page this extension instance's scripts already run
-// in (ruling R17), and only an update from 1.x marks tabs for 1.1.2's stylesheet (R18).
+// in (ruling R17), and only an update from 1.1.2 or before marks tabs for 1.1.2's
+// stylesheet (R18, compared as numbers since the final review's M1).
 
 test("an engine init queued behind the start comes from this instance's page: enabled, and the tab is known", async () => {
   const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(probeFinds(false)) });
@@ -550,12 +607,18 @@ test('a page that does not answer the probe in time is marked, as when the probe
   assert.equal(h.injections().length, 3, 'the probe, then content.js and the cleanup');
 });
 
-test('only an update from 1.x marks tabs for its stylesheet', async () => {
-  for (const [previousVersion, flags] of [['1.1.2', [false, true, '!']], ['2.0.0', null]]) {
+test('only an update from 1.1.2 or before marks tabs for its stylesheet', async () => {
+  const MARKED = [false, true, '!'];
+  // 1.1.2 -> 1.1.3 and 1.0.9 -> 1.2.0 mark; 1.2.0 -> 1.2.1 and 1.1.3 -> 1.2.0 do not (no
+  // version after 1.1.2 adds the sheet). A version that cannot be read counts as 1.1.2's.
+  for (const [previousVersion, flags] of [
+    ['1.1.2', MARKED], ['1.0.9', MARKED], ['1.1', MARKED], ['1.2.0', null], ['1.1.3', null], ['1.10.0', null], ['2.0.0', null],
+    [undefined, MARKED], ['', MARKED], ['1.x', MARKED],
+  ]) {
     const h = setup({ tabs: [{ id: 1, url: A_URL, frames: [frameOf(TOP, -1)] }], sync: AUTO_REJECT_OFF, session: RUNNING });
     await h.start();
     await h.emit('runtime.onInstalled', { reason: 'update', previousVersion });
-    assert.deepEqual(flagsOf(await h.record()), flags, previousVersion);
+    assert.deepEqual(flagsOf(await h.record()), flags, `previousVersion ${JSON.stringify(previousVersion)}`);
   }
 });
 
