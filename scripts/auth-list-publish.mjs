@@ -244,9 +244,9 @@ export function planPublish({ listChanged, crossed, proposals, removalsChanged, 
   }
   if (!listChanged) {
     // The list is master's again: a proposal that is still open has nothing left to merge.
-    const comment = "This week's list matches `master` again, so there is nothing to merge. The weekly job closed this pull request.";
-    for (const { number } of openPrs) steps.push({ do: 'close-pr', number, comment });
-    for (const number of openListIssues) steps.push({ do: 'close-issue', number, comment });
+    const comment = (what) => `This week's list matches \`master\` again, so there is nothing to merge. The weekly job closed this ${what}.`;
+    for (const { number } of openPrs) steps.push({ do: 'close-pr', number, comment: comment('pull request') });
+    for (const number of openListIssues) steps.push({ do: 'close-issue', number, comment: comment('issue') });
   }
   if (proposals.length > 0) {
     steps.push({

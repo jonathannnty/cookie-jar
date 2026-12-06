@@ -359,18 +359,19 @@ test('a run with nothing superseded plans no close', () => {
 
 test('a week whose list matches master closes the open bot pull request and the bot fallback issue, and pushes no list branch', async (t) => {
   const comment = "This week's list matches `master` again, so there is nothing to merge. The weekly job closed this pull request.";
+  const issueComment = "This week's list matches `master` again, so there is nothing to merge. The weekly job closed this issue.";
   const steps = planPublish({ ...NOTHING, openListIssues: [12], openPrs: [OLDER, { number: 21, branch: 'bot/auth-list-20261123' }] });
   assert.deepEqual(steps, [
     { do: 'close-pr', number: 30, comment },
     { do: 'close-pr', number: 21, comment },
-    { do: 'close-issue', number: 12, comment },
+    { do: 'close-issue', number: 12, comment: issueComment },
     { do: 'push-health' },
   ]);
   const run = await publish(t, steps, { dir: artifact(t) });
   assert.deepEqual(run.lines(/^gh /), [
     `gh pr close 30 --repo ${REPO} --comment ${comment} --delete-branch`,
     `gh pr close 21 --repo ${REPO} --comment ${comment} --delete-branch`,
-    `gh issue close 12 --repo ${REPO} --comment ${comment}`,
+    `gh issue close 12 --repo ${REPO} --comment ${issueComment}`,
   ]);
   assert.deepEqual(run.lines(/^git push/), [`git push origin ${COMMIT}:refs/heads/bot/auth-health`]);
   assert.deepEqual(run.result, { outcome: 'none' });
@@ -392,7 +393,7 @@ test('a week whose list matches master closes the open bot pull request and the 
   assert.equal(await main(['--artifact', artifact(t)], { env: { GITHUB_REPOSITORY: REPO }, exec: fake.exec, log() {}, root: checkout(t), today: TODAY }), 0);
   assert.deepEqual(fake.lines(/^gh (pr|issue) (create|edit|close)|^gh (workflow|label)|^git push --force/), [
     `gh pr close 30 --repo ${REPO} --comment ${comment} --delete-branch`,
-    `gh issue close 12 --repo ${REPO} --comment ${comment}`,
+    `gh issue close 12 --repo ${REPO} --comment ${issueComment}`,
   ]);
 });
 
