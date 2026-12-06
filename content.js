@@ -4,7 +4,8 @@
 // - PAGE_EVENT {kind}: 'prerender-activated' and 'pageshow-persisted'.
 // - With utils/login-signals.js, injected before this file, by field name only, never a value:
 //   LOGIN_SUBMIT {activated, authFields}: a person's submit, Enter or button press in a form
-//   or box with a credential field, or a submitted form with auth fields; at most once per 10 s.
+//   or box with a credential field, or a submitted form with auth fields; with the person's
+//   activation at most once a second, and without it at most once in 10 s.
 //   AUTH_FORM {fields, actionSite}: a form with auth fields, once per form, found by the
 //   forms scan when the document is parsed, or as it is sent (submit, formdata).
 //   POPUP_EVIDENCE {kind} (top frame, once per document per kind): 'auth-field' when a
@@ -136,7 +137,8 @@
   const topFrame = window.top === window;
   const reportedForms = new WeakSet(); // the forms AUTH_FORM has gone for
   const evidenceSent = new Set(); // the POPUP_EVIDENCE kinds sent from this document
-  let lastLoginAt = null; // performance.now() when LOGIN_SUBMIT last went
+  // performance.now() when LOGIN_SUBMIT last went, with the person's activation and without.
+  const lastLoginAt = { activated: null, unactivated: null };
 
   // Runs a reader; one that throws (a page it does not expect) gives undefined.
   function guarded(read) {
@@ -153,51 +155,69 @@
     send({ type: 'POPUP_EVIDENCE', kind });
   }
 
+  // AUTH_FORM for a form whose fields have these names, once. A form with no auth field
+  // costs nothing more: its action URL is not read.
   function reportForm(form, names) {
-    if (reportedForms.has(form)) return;
+    if (reportedForms.has(form) || !signals.authFormFieldsOf(names).length) return;
     const message = signals.authFormMessage(names, signals.actionUrlOf(form, document));
-    if (!message) return;
     reportedForms.add(form);
     send(message);
   }
 
-  // A sign-in attempt in container (a form, or an element with a credential field in it),
-  // whose fields have these names. LOGIN_SUBMIT goes only when it can count: with the
-  // person's activation and a credential field, or with auth fields. One that cannot (a
-  // script's requestSubmit() on a page with a password) does not use up the 10 s.
-  function attempt(container, names) {
-    const credential = signals.hasCredential(container);
-    if (credential) evidence('auth-field');
-    const message = signals.loginMessage(Boolean(navigator.userActivation && navigator.userActivation.isActive), names);
-    if (!(credential && message.activated) && !message.authFields.length) return;
+  const activated = () => Boolean(navigator.userActivation && navigator.userActivation.isActive);
+
+  // LOGIN_SUBMIT, unless the clock of its kind holds it back (signals.due): with the
+  // person's activation it goes at most once a second, without it at most once in 10 s.
+  function sendLogin(message) {
+    const kind = message.activated ? 'activated' : 'unactivated';
     const now = performance.now();
-    if (!signals.due(lastLoginAt, now)) return;
-    lastLoginAt = now;
+    if (!signals.due(lastLoginAt[kind], now, message.activated)) return;
+    lastLoginAt[kind] = now;
     send(message);
   }
 
-  // A person's Enter or button press, with the event's composedPath(): its form, or the box
-  // around it with a credential field.
-  function attemptAt(path) {
+  // A person's Enter or button press, with the event's composedPath(): LOGIN_SUBMIT when its
+  // form, or the box around it, holds a credential field, with their activation. Auth
+  // fields alone count only when a form is submitted: a checkout form has code and state.
+  function pressAt(path) {
     const container = signals.containerOf(path);
-    if (container) attempt(container, signals.namesIn(container));
+    if (!container || !signals.hasCredential(container)) return;
+    evidence('auth-field');
+    if (activated()) sendLogin(signals.loginMessage(true, signals.namesIn(container)));
+  }
+
+  // A submitted form, whose fields have these names: LOGIN_SUBMIT with a credential field
+  // and the person's activation, or with auth fields. One that cannot count (a script's
+  // requestSubmit() on a page with a password) sends nothing, and uses up no clock.
+  function submitted(form, names) {
+    const credential = signals.hasCredential(form);
+    if (credential) evidence('auth-field');
+    const message = signals.loginMessage(activated(), names);
+    if ((credential && message.activated) || message.authFields.length) sendLogin(message);
   }
 
   // One scan of document.forms: AUTH_FORM for each with auth fields, and in a top frame,
-  // a credential field is popup evidence.
+  // a credential field is popup evidence. The forms' walks share one allowance (2,000
+  // elements, 500 fields), and the scan stops when it is spent. A form that throws (a field
+  // named getAttribute stands in for the form's method) is passed over.
   function scanForms() {
+    const budget = signals.allowance();
     guarded(() => {
       for (const form of document.forms) {
-        reportForm(form, signals.namesIn(form));
-        if (topFrame && !evidenceSent.has('auth-field') && signals.hasCredential(form)) evidence('auth-field');
+        if (signals.spent(budget)) return;
+        guarded(() => {
+          reportForm(form, signals.namesIn(form, budget));
+          if (topFrame && !evidenceSent.has('auth-field') && signals.hasCredential(form, budget)) evidence('auth-field');
+        });
       }
     });
   }
 
   // Capture-phase listeners; each costs nothing but a check of the event where it cannot
   // be a sign-in. A key other than Enter (or Enter held down, or ending an IME
-  // composition) reads nothing of the page, and Enter in a text area or a contenteditable
-  // element (a code editor) adds a line, so it stops there too.
+  // composition) reads nothing of the page, and Enter in a text area or a code editor
+  // adds a line, so it stops there too. submit and formdata are not composed: a form
+  // inside a shadow root is seen only through a click or Enter in it.
   if (signals) {
     window.addEventListener('keydown', (event) => {
       if (!event.isTrusted) return;
@@ -205,14 +225,14 @@
       if (event.key !== 'Enter' || event.repeat || event.isComposing) return;
       guarded(() => {
         const path = event.composedPath();
-        if (!signals.enterAddsLine(path[0])) attemptAt(path);
+        if (!signals.enterAddsLine(path[0])) pressAt(path);
       });
     }, true);
     window.addEventListener('click', (event) => {
       if (!event.isTrusted) return;
       guarded(() => {
         const path = event.composedPath();
-        if (signals.pressesButton(path)) attemptAt(path);
+        if (signals.pressesButton(path)) pressAt(path);
       });
     }, true);
     window.addEventListener('submit', (event) => {
@@ -220,7 +240,7 @@
       guarded(() => {
         const names = signals.namesIn(event.target);
         reportForm(event.target, names);
-        attempt(event.target, names);
+        submitted(event.target, names);
       });
     }, true);
     // formdata also fires for form.submit(), which fires no submit event.

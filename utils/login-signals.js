@@ -21,8 +21,10 @@
   const CREDENTIAL_TOKENS = new Set(['one-time-code', 'webauthn']);
   // The elements a form posts.
   const FIELDS = new Set(['input', 'textarea', 'select']);
-  // LOGIN_SUBMIT goes at most once in this long from a frame.
-  const LOGIN_EVERY_MS = 10 * 1000;
+  // How often LOGIN_SUBMIT may go from a frame, each kind on a clock of its own: with the
+  // person's activation once a second, so that their latest press refreshes the worker's
+  // submit; without it (auth fields only, which a page can send on its own) once in 10 s.
+  const LOGIN_EVERY_MS = { activated: 1000, unactivated: 10 * 1000 };
   // A walk's bounds: the elements it visits, open shadow roots included, and the fields it reads.
   const MAX_ELEMENTS = 2000;
   const MAX_FIELDS = 500;
@@ -55,9 +57,13 @@
       && autocomplete.toLowerCase().split(/\s+/).some((token) => CREDENTIAL_TOKENS.has(token));
   }
 
-  // Whether LOGIN_SUBMIT may go at now (ms), the last one having gone at lastAt (null when
-  // none has). A clock that went back holds nothing back.
-  const due = (lastAt, now) => !Number.isFinite(lastAt) || now < lastAt || now - lastAt >= LOGIN_EVERY_MS;
+  // Whether LOGIN_SUBMIT, with the person's activation or without (activated), may go at now
+  // (ms), the last one of the same kind having gone at lastAt (null when none has). A clock
+  // that went back holds nothing back.
+  function due(lastAt, now, activated) {
+    const every = activated === true ? LOGIN_EVERY_MS.activated : LOGIN_EVERY_MS.unactivated;
+    return !Number.isFinite(lastAt) || now < lastAt || now - lastAt >= every;
+  }
 
   // LOGIN_SUBMIT: whether the frame had the person's activation, and the names of the auth
   // fields its form carries.
@@ -99,8 +105,9 @@
   // no value is read.
   const entryNames = (formData) => FORM_FIELDS.filter((name) => formData.has(name));
 
-  // A walk's allowance, spent as it goes.
+  // A walk's allowance, spent as it goes; walks may share one (the forms scan's do).
   const allowance = () => ({ elements: MAX_ELEMENTS, fields: MAX_FIELDS });
+  const spent = (budget) => budget.elements <= 0 || budget.fields <= 0;
 
   // Walks root's tree in tree order, root first, each element's open shadow tree before its
   // children, and calls onField(field) for each field. Returns true as soon as onField
@@ -137,15 +144,16 @@
     return isCredentialInput({ type: field.type, autocomplete: field.getAttribute('autocomplete'), filled: password && field.value !== '' });
   }
 
-  // The names of the fields in root's tree, in tree order, from its first 500 fields.
-  function namesIn(root) {
+  // The names of the fields in root's tree, in tree order, from its first 500 fields. budget:
+  // the allowance the walk spends, its own unless one is given.
+  function namesIn(root, budget = allowance()) {
     const names = [];
-    if (root) walk(root, allowance(), (field) => { if (field.name) names.push(String(field.name)); });
+    if (root) walk(root, budget, (field) => { if (field.name) names.push(String(field.name)); });
     return names;
   }
 
-  // Whether root's tree holds a credential field.
-  const hasCredential = (root) => Boolean(root) && walk(root, allowance(), isCredentialField);
+  // Whether root's tree holds a credential field. budget: as namesIn's.
+  const hasCredential = (root, budget = allowance()) => Boolean(root) && walk(root, budget, isCredentialField);
 
   // The container of a person's Enter or button press, given the event's composedPath():
   // the nearest form on the path; else the nearest node on it, from the target to 10 steps
@@ -164,7 +172,7 @@
     for (const node of path.slice(0, MAX_STEPS + 1)) {
       if (!node || !node.nodeType) break; // the window: the path has left the document
       if (walk(node, budget, isCredentialField, below)) return node;
-      if (budget.elements <= 0 || budget.fields <= 0) break;
+      if (spent(budget)) break;
       below = node;
     }
     return null;
@@ -180,14 +188,16 @@
       && (node.localName === 'button' || lower(node.getAttribute('type')) === 'submit' || lower(node.getAttribute('role')) === 'button'));
   }
 
-  // Whether Enter at el adds a line rather than sending a form: el is a text area, or is in
-  // a contenteditable element, as the code editors (Monaco, CodeMirror, Ace) take their
-  // input. The contenteditable attribute is read, up to 10 steps above el; a value of
-  // "false" makes an island that is not editable.
+  // Whether Enter at el adds a line rather than sending a form: el is a text area, or el or
+  // an element up to 10 steps above it takes text as the code editors do: through an
+  // EditContext (Monaco), as a multi-line text box (aria-multiline="true"), or as a
+  // contenteditable element (CodeMirror, Ace), where contenteditable="false" makes an
+  // island that is not editable. Attributes are read, not computed state.
   function enterAddsLine(el) {
     let node = el;
     for (let step = 0; node && node.nodeType === 1 && step <= MAX_STEPS; step++, node = node.parentElement) {
       if (step === 0 && node.localName === 'textarea') return true;
+      if (node.editContext || lower(node.getAttribute('aria-multiline')) === 'true') return true;
       const editable = node.getAttribute('contenteditable');
       if (editable !== null) return editable.toLowerCase() !== 'false';
     }
@@ -205,7 +215,7 @@
   }
 
   globalThis.CookieJarLoginSignals = {
-    authFieldsOf, authFormFieldsOf, isCredentialInput, due, loginMessage, authFormMessage,
-    actionUrlOf, entryNames, containerOf, namesIn, hasCredential, pressesButton, enterAddsLine, focusInChildFrame,
+    authFieldsOf, authFormFieldsOf, isCredentialInput, due, loginMessage, authFormMessage, actionUrlOf, entryNames,
+    allowance, spent, containerOf, namesIn, hasCredential, pressesButton, enterAddsLine, focusInChildFrame,
   };
 })();

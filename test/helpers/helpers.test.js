@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { loadScripts, loadBackground } from './load.js';
 import { createClock } from './clock.js';
 import { createChrome } from './chrome-stub.js';
+import { createDom } from './fake-dom.js';
 
 test('loadScripts returns top-level consts', () => {
   const { CookiePrefs } = loadScripts(['utils/prefs.js'], {}, ['CookiePrefs']);
@@ -219,4 +220,32 @@ test('loadBackground loads background.js and registers its message listener', as
   assert.equal(listeners.length, 1);
   assert.ok(chrome.runtime.onMessage.hasListener(listeners[0]));
   assert.equal(typeof get('CookiePrefs.DEFAULT_PREFS'), 'object');
+});
+
+test('fake DOM: an event leaves an open shadow root for the window only when it is composed, as submit and formdata are not', () => {
+  const dom = createDom();
+  const button = dom.el('button');
+  const shadowForm = dom.el('form', { children: [button] });
+  const host = dom.el('login-box', { shadow: [shadowForm] });
+  const lightForm = dom.el('form');
+  const view = dom.page(dom.el('html', { children: [dom.el('body', { children: [host, lightForm] })] }));
+  const seen = [];
+  for (const type of ['click', 'keydown', 'pointerdown', 'input', 'submit', 'formdata']) {
+    view.window.addEventListener(type, (event) => seen.push(`${type} at ${event.target.tag}`), true);
+  }
+
+  // UI events are composed: they reach the window, retargeted to the shadow host.
+  for (const type of ['click', 'keydown', 'pointerdown', 'input']) view.fire(type, button);
+  assert.deepEqual(seen.splice(0), ['click at login-box', 'keydown at login-box', 'pointerdown at login-box', 'input at login-box']);
+  // submit and formdata stay in the shadow tree they are fired in: its root ends their path.
+  for (const type of ['submit', 'formdata']) {
+    const event = view.fire(type, shadowForm);
+    assert.equal(event.composed, false);
+    const path = event.composedPath();
+    assert.ok(path.length === 2 && path[0] === shadowForm && path[1] === host.shadowRoot, `${type}: the form, then the shadow root`);
+  }
+  assert.deepEqual(seen, [], 'the window listener does not see them');
+  // In the document's own tree, they reach the window.
+  for (const type of ['submit', 'formdata']) view.fire(type, lightForm);
+  assert.deepEqual(seen, ['submit at form', 'formdata at form']);
 });

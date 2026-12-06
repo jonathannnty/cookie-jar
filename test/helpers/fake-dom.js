@@ -2,12 +2,16 @@
 // elements with attributes, a field's type, name and value, child elements and an open
 // shadow root, linked as the readers walk them (firstElementChild, nextElementSibling,
 // parentElement); a page whose document and window take listeners; and trusted events that
-// carry the composed path a real one takes. It records what the readers touch: each element
-// whose localName they read (one read for each element visited), each field whose value they
-// read, and each call of an event's composedPath().
+// carry the path a real one takes, and reach the window from a shadow root only when they
+// are composed. It records what the readers touch: each element whose localName they read
+// (one read for each element visited), each field whose value they read, and each call of
+// an event's composedPath().
 
 // The element types a form posts from.
 const FIELDS = new Set(['input', 'textarea', 'select']);
+// The event types that are composed, as UI events are: they cross shadow boundaries. Others
+// (submit, formdata) stay in the shadow tree they are fired in.
+const COMPOSED = new Set(['click', 'keydown', 'pointerdown', 'input']);
 
 // Properties defined so that a failed assertion does not print them: the links between
 // nodes make a graph that util.inspect would follow without end, and the getters record.
@@ -93,11 +97,12 @@ export function createDom() {
     };
     html.parentNode = document;
 
-    // The composed path of an event at node: up through open shadow roots to the window.
-    function pathOf(node) {
+    // The path of an event at node: up to the document and the window, through open shadow
+    // roots when the event is composed; one that is not ends at its shadow tree's root.
+    function pathOf(node, composed) {
       const path = [];
-      for (let at = node; at; at = at.nodeType === 11 ? at.host : at.parentNode) path.push(at);
-      return [...path, window];
+      for (let at = node; at; at = at.nodeType === 11 ? (composed ? at.host : null) : at.parentNode) path.push(at);
+      return path.at(-1) === document ? [...path, window] : path;
     }
 
     // node as a listener on the window sees it: its outermost shadow host, if it is in a shadow tree.
@@ -122,16 +127,18 @@ export function createDom() {
     return {
       window,
       document,
-      // A trusted event at target, through the window's listeners; props: more of its fields.
-      // Returns the event; its pathReads counts the listeners' calls of composedPath().
+      // A trusted event at target, through the window's listeners when its path reaches the
+      // window; props: more of its fields. Returns the event; its pathReads counts the
+      // listeners' calls of composedPath().
       fire(type, target, props = {}) {
-        const path = pathOf(target);
-        const event = { type, isTrusted: true, target: retarget(target), pathReads: 0, ...props };
+        const composed = COMPOSED.has(type);
+        const path = pathOf(target, composed);
+        const event = { type, isTrusted: true, composed, target: retarget(target), pathReads: 0, ...props };
         event.composedPath = () => {
           event.pathReads++;
           return [...path];
         };
-        run('window', type, event);
+        if (path.at(-1) === window) run('window', type, event);
         return event;
       },
       // An event at the document itself (DOMContentLoaded).

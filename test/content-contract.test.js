@@ -223,7 +223,7 @@ function countedSignals() {
   const ctx = vm.createContext({ URL });
   vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
   const real = ctx.CookieJarLoginSignals;
-  const calls = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0 };
+  const calls = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0, actionUrlOf: 0 };
   const signals = { ...real };
   for (const name of Object.keys(calls)) {
     signals[name] = (...args) => {
@@ -235,7 +235,7 @@ function countedSignals() {
   return { signals, calls, reset };
 }
 
-const NO_CALLS = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0 };
+const NO_CALLS = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0, actionUrlOf: 0 };
 const READY = { type: 'CONTENT_READY', legacyTraces: false };
 
 test('GET_INPUT_STATE answers focusInChildFrame', () => {
@@ -287,6 +287,32 @@ test('the forms scan runs at start when the document has already parsed, as afte
   assert.deepEqual(dom.valueReads, [], 'no value was read');
 });
 
+test('the forms scan shares one allowance across all the forms: 5,000 forms cost at most 2,000 element visits, and the scan stops there', () => {
+  const dom = createDom();
+  const samlForm = () => dom.el('form', { attrs: { action: 'https://sp.test/acs' }, children: [
+    dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' } }),
+  ] });
+  const searchForm = () => dom.el('form', { children: [dom.el('input', { attrs: { name: 'q' } })] });
+  const forms = [samlForm(), ...Array.from({ length: 4998 }, searchForm), samlForm()];
+  const { sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: forms })] }));
+  assert.ok(dom.visited.size > 0 && dom.visited.size <= 2000, `${dom.visited.size} elements visited`);
+  // The last form is past the allowance: its submit or formdata reports it.
+  assert.deepEqual(sent('AUTH_FORM'), [{ type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' }]);
+});
+
+test('the forms scan passes over a form that throws, and goes on to the next', () => {
+  const dom = createDom();
+  // A field named getAttribute stands in for the form's method, as a form's named fields do.
+  const clobbered = dom.el('form', { attrs: { action: 'https://a.test/acs' }, children: [
+    dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' } }),
+    dom.el('input', { attrs: { type: 'hidden', name: 'getAttribute' } }),
+  ] });
+  clobbered.getAttribute = clobbered.children[1];
+  const next = dom.el('form', { attrs: { action: 'https://b.test/acs' }, children: [dom.el('input', { attrs: { type: 'hidden', name: 'wresult' } })] });
+  const { sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [clobbered, next] })] }), { top: false });
+  assert.deepEqual(sent('AUTH_FORM'), [{ type: 'AUTH_FORM', fields: ['wresult'], actionSite: 'b.test' }]);
+});
+
 test('AUTH_FORM goes once per form: a form that has auth fields only when it is sent is reported then, by submit or by formdata', () => {
   const dom = createDom();
   // Forms whose auth fields a script names just before it posts them: the scan finds none.
@@ -313,6 +339,23 @@ test('AUTH_FORM goes once per form: a form that has auth fields only when it is 
     { type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' },
     { type: 'AUTH_FORM', fields: ['code', 'state'], actionSite: 'app.test' },
   ]);
+});
+
+test('formdata from a form with no auth field costs only its six has() calls: the action URL is not read', () => {
+  const dom = createDom();
+  const search = dom.el('form', { attrs: { action: '/search' }, children: [dom.el('input', { attrs: { name: 'q' } })] });
+  const { signals, calls, reset } = countedSignals();
+  const { view, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [search] })] }), { signals, top: false });
+  reset();
+  dom.reset();
+  // A page that builds new FormData(form) at each keystroke.
+  let asked = 0;
+  const formData = { has: () => { asked++; return false; } };
+  for (let i = 0; i < 100; i++) view.fire('formdata', search, { formData });
+  assert.equal(asked, 600);
+  assert.deepEqual(calls, NO_CALLS, 'no reader, and no action URL');
+  assert.equal(dom.visited.size, 0, 'no element was read');
+  assert.deepEqual(sent('AUTH_FORM'), []);
 });
 
 test('POPUP_EVIDENCE goes from any top frame, with or without window.opener, once per document per kind', () => {
@@ -363,44 +406,54 @@ test('POPUP_EVIDENCE goes from any top frame, with or without window.opener, onc
 });
 
 test('keystrokes cost nothing: no key but Enter reads the page, and Enter that adds a line in a text area or code editor calls no reader', () => {
-  const dom = createDom();
-  const password = dom.el('input', { attrs: { type: 'password', name: 'pw' }, value: 'secret-value' });
-  const textarea = dom.el('textarea', { attrs: { name: 'note' } });
-  const editorLine = dom.el('div');
-  const editor = dom.el('div', { attrs: { contenteditable: 'true' }, children: [editorLine] }); // as Monaco or CodeMirror
-  const form = dom.el('form', { children: [dom.el('input', { attrs: { name: 'user' } }), password, textarea, editor, dom.el('button')] });
-  const { signals, calls, reset } = countedSignals();
-  const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { signals, top: false });
-  activation.isActive = true;
-  reset();
-  dom.reset();
+  for (const top of [false, true]) {
+    const where = top ? 'a top frame' : 'a sub-frame';
+    const dom = createDom();
+    const password = dom.el('input', { attrs: { type: 'password', name: 'pw' }, value: 'secret-value' });
+    const textarea = dom.el('textarea', { attrs: { name: 'note' } });
+    const editorLine = dom.el('div');
+    const editor = dom.el('div', { attrs: { contenteditable: 'true' }, children: [editorLine] }); // as CodeMirror
+    const editContext = dom.el('div'); // as Monaco: a div that takes its text through an EditContext
+    editContext.editContext = {};
+    const multiline = dom.el('div', { attrs: { role: 'textbox', 'aria-multiline': 'true' } });
+    const form = dom.el('form', { children: [dom.el('input', { attrs: { name: 'user' } }), password, textarea, editor, editContext, multiline, dom.el('button')] });
+    const editors = [textarea, editor, editorLine, editContext, multiline];
+    const { signals, calls, reset } = countedSignals();
+    const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { signals, top });
+    activation.isActive = true;
+    reset();
+    dom.reset();
 
-  for (const target of [password, textarea, editor, editorLine]) {
-    for (const key of ['a', 'Shift', 'Tab', 'Backspace', ' ', 'Process']) {
-      const event = view.fire('keydown', target, { key });
-      assert.equal(event.pathReads, 0, `${key}: not even the event's path is read`);
+    for (const target of [password, ...editors]) {
+      for (const key of ['a', 'Shift', 'Tab', 'Backspace', ' ', 'Process']) {
+        const event = view.fire('keydown', target, { key });
+        assert.equal(event.pathReads, 0, `${where}, ${key}: not even the event's path is read`);
+      }
     }
-  }
-  assert.equal(dom.visited.size, 0, 'no element was read');
-  assert.deepEqual(calls, NO_CALLS);
+    assert.equal(dom.visited.size, 0, `${where}: no element was read`);
+    assert.deepEqual(calls, NO_CALLS, where);
 
-  // Enter that adds a line: in a text area, and in a contenteditable element.
-  for (const target of [textarea, editor, editorLine]) view.fire('keydown', target, { key: 'Enter' });
-  // Enter that confirms an IME composition, and Enter held down.
-  for (const props of [{ isComposing: true }, { repeat: true }]) {
-    const event = view.fire('keydown', password, { key: 'Enter', ...props });
-    assert.equal(event.pathReads, 0, JSON.stringify(props));
-  }
-  assert.deepEqual(calls, NO_CALLS, 'no reader was called');
-  assert.deepEqual(dom.valueReads, [], 'no value was read');
-  assert.deepEqual(sent('LOGIN_SUBMIT'), []);
+    // Enter that adds a line: in a text area, a contenteditable element, an EditContext
+    // editor, and a multi-line text box.
+    for (const target of editors) view.fire('keydown', target, { key: 'Enter' });
+    // Enter that confirms an IME composition, and Enter held down.
+    for (const props of [{ isComposing: true }, { repeat: true }]) {
+      const event = view.fire('keydown', password, { key: 'Enter', ...props });
+      assert.equal(event.pathReads, 0, `${where}, ${JSON.stringify(props)}`);
+    }
+    assert.deepEqual(calls, NO_CALLS, `${where}: no reader was called`);
+    assert.deepEqual(dom.valueReads, [], `${where}: no value was read`);
+    assert.deepEqual(sent('LOGIN_SUBMIT'), [], where);
+    const activations = top ? [{ type: 'POPUP_EVIDENCE', kind: 'activation' }] : [];
+    assert.deepEqual(sent('POPUP_EVIDENCE').filter((m) => m.kind === 'activation'), activations, `${where}: the first keydown`);
 
-  // Enter in the password field submits its form.
-  view.fire('keydown', password, { key: 'Enter' });
-  assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }]);
+    // Enter in the password field submits its form.
+    view.fire('keydown', password, { key: 'Enter' });
+    assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }], where);
+  }
 });
 
-test("B6: a person's click or Enter in a sign-in form inside an open shadow root sends LOGIN_SUBMIT, once per 10 s, names only", () => {
+test("B6: a person's click or Enter in a sign-in form inside an open shadow root sends LOGIN_SUBMIT, at most once a second, names only", () => {
   const dom = createDom();
   const user = dom.el('input', { attrs: { name: 'username' }, value: 'secret-value' });
   const password = dom.el('input', { attrs: { type: 'password', name: 'password' }, value: 'secret-value' });
@@ -415,19 +468,55 @@ test("B6: a person's click or Enter in a sign-in form inside an open shadow root
   activation.isActive = true;
   view.fire('click', icon);
   assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN], 'the click on the button, through its icon');
-  clock.now = 9999;
+  clock.now = 999;
   view.fire('keydown', password, { key: 'Enter' });
-  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN], 'within 10 s: nothing more');
-  clock.now = 10000;
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN], 'within 1 s: nothing more');
+  clock.now = 1000;
   view.fire('keydown', password, { key: 'Enter' });
-  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN, LOGIN], 'Enter in the password field, 10 s later');
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN, LOGIN], 'Enter in the password field, 1 s later');
 
   // Names and booleans only: no value went out, and only the password field's was read.
   assert.doesNotMatch(JSON.stringify(sent()), /secret-value/);
   assert.deepEqual([...new Set(dom.valueReads)], [password]);
 });
 
-test('LOGIN_SUBMIT from a submit: auth fields count without activation; a credential field alone needs the person', () => {
+test("the person's latest press goes: a show-password button at 0 s, then the real submit at 4 s, both send", () => {
+  const dom = createDom();
+  const password = dom.el('input', { attrs: { type: 'password', name: 'password' }, value: 'secret-value' });
+  const show = dom.el('button', { attrs: { type: 'button', 'aria-label': 'Show password' } });
+  const signIn = dom.el('button', { attrs: { type: 'submit' } });
+  const form = dom.el('form', { children: [dom.el('input', { attrs: { name: 'username' } }), password, show, signIn] });
+  const { view, activation, clock, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }));
+  const LOGIN = { type: 'LOGIN_SUBMIT', activated: true, authFields: [] };
+  activation.isActive = true;
+
+  view.fire('click', show);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN], 'at 0 s: a button in the form with the filled password');
+  // The click on Sign in, and the submit it fires (as Chrome does), are one press: one message.
+  clock.now = 4000;
+  view.fire('click', signIn);
+  clock.now = 4002;
+  view.fire('submit', form);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN, LOGIN], 'at 4 s: the real submit');
+});
+
+test('a sign-in that fails, and the attempt 7 s later, both send', () => {
+  const dom = createDom();
+  // A single-page app's sign-in box: no form, and a failed attempt shows an error in place.
+  const password = dom.el('input', { attrs: { type: 'password', name: 'password' }, value: 'secret-value' });
+  const signIn = dom.el('div', { attrs: { role: 'button' } });
+  const box = dom.el('div', { children: [dom.el('input', { attrs: { name: 'email' } }), password, signIn] });
+  const { view, activation, clock, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [box] })] }));
+  const LOGIN = { type: 'LOGIN_SUBMIT', activated: true, authFields: [] };
+  activation.isActive = true;
+
+  view.fire('click', signIn);
+  clock.now = 7000;
+  view.fire('click', signIn);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN, LOGIN]);
+});
+
+test("LOGIN_SUBMIT from a submit: auth fields count without activation, at most once in 10 s on a clock of their own; a credential field alone needs the person", () => {
   const dom = createDom();
   const credentialForm = dom.el('form', { children: [
     dom.el('input', { attrs: { name: 'email' } }),
@@ -438,23 +527,53 @@ test('LOGIN_SUBMIT from a submit: auth fields count without activation; a creden
   ] });
   const html = dom.el('html', { children: [dom.el('body', { children: [credentialForm, samlForm] })] });
   const { view, activation, clock, sent } = loginPage(dom, html, { top: false });
+  const SAML = { type: 'LOGIN_SUBMIT', activated: false, authFields: ['SAMLResponse'] };
+  const PERSON = { type: 'LOGIN_SUBMIT', activated: true, authFields: [] };
 
-  // A script's requestSubmit(): a trusted submit, with no activation. It could hold nothing,
-  // so it does not use up the 10 s.
+  // A script's requestSubmit(): a trusted submit, with no activation. It could hold nothing:
+  // it sends nothing, and uses up no clock.
   view.fire('submit', credentialForm);
   assert.deepEqual(sent('LOGIN_SUBMIT'), []);
+  // An auto-posted SAML response, with no activation.
+  clock.now = 1;
+  view.fire('submit', samlForm, { isTrusted: false });
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [], 'a dispatched submit event counts for nothing');
+  view.fire('submit', samlForm);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [SAML]);
+  // The person's submit, right after it: its clock is its own.
+  clock.now = 2;
   activation.isActive = true;
   view.fire('submit', credentialForm);
-  assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }], "the person's submit");
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [SAML, PERSON], "the person's submit");
 
-  // An auto-posted SAML response, 10 s later, with no activation.
+  // Without activation, once in 10 s.
   activation.isActive = false;
   clock.now = 10000;
-  view.fire('submit', samlForm, { isTrusted: false });
-  assert.equal(sent('LOGIN_SUBMIT').length, 1, 'a dispatched submit event counts for nothing');
   view.fire('submit', samlForm);
-  assert.deepEqual(sent('LOGIN_SUBMIT').at(-1), { type: 'LOGIN_SUBMIT', activated: false, authFields: ['SAMLResponse'] });
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [SAML, PERSON], 'within 10 s of the last one without activation');
+  clock.now = 10001;
+  view.fire('submit', samlForm);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [SAML, PERSON, SAML]);
   assert.doesNotMatch(JSON.stringify(sent()), /secret-value/);
+});
+
+test('a press in a checkout form with code and state fields sends nothing: its auth fields count only when the form is submitted', () => {
+  const dom = createDom();
+  const promo = dom.el('input', { attrs: { name: 'code' }, value: 'secret-value' });
+  const apply = dom.el('button', { attrs: { type: 'button' } });
+  const placeOrder = dom.el('button', { attrs: { type: 'submit' } });
+  const checkout = dom.el('form', { attrs: { action: '/checkout' }, children: [
+    promo, apply, dom.el('select', { attrs: { name: 'state' } }), placeOrder,
+  ] });
+  const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [checkout] })] }), { top: false });
+  activation.isActive = true;
+
+  view.fire('click', apply);
+  view.fire('keydown', promo, { key: 'Enter' });
+  view.fire('click', placeOrder);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [], 'no credential field: no press counts');
+  view.fire('submit', checkout);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: ['code', 'state'] }]);
 });
 
 test('a click outside a button reads only its path, and a button outside any sign-in box finds no container', () => {

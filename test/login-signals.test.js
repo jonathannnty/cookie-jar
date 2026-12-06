@@ -55,12 +55,22 @@ test('isCredentialInput: a filled password, one-time-code and webauthn count; an
   assert.equal(S.isCredentialInput({}), false);
 });
 
-test('due: once per 10 s per frame', () => {
-  assert.equal(S.due(null, 0), true, 'nothing sent yet');
-  assert.equal(S.due(1000, 1000), false);
-  assert.equal(S.due(1000, 10999), false);
-  assert.equal(S.due(1000, 11000), true, '10 s later');
-  assert.equal(S.due(50000, 1000), true, 'a clock that went back holds nothing back');
+test("due: with the person's activation once a second, without it once in 10 s, from the last one of the same kind", () => {
+  // With activation.
+  assert.equal(S.due(null, 0, true), true, 'nothing sent yet');
+  assert.equal(S.due(1000, 1000, true), false);
+  assert.equal(S.due(1000, 1999, true), false);
+  assert.equal(S.due(1000, 2000, true), true, '1 s later');
+  // Without.
+  assert.equal(S.due(null, 0, false), true, 'nothing sent yet');
+  assert.equal(S.due(1000, 2000, false), false);
+  assert.equal(S.due(1000, 10999, false), false);
+  assert.equal(S.due(1000, 11000, false), true, '10 s later');
+  // Anything but true is no activation.
+  for (const activated of ['yes', 1, null, undefined]) assert.equal(S.due(1000, 2000, activated), false, String(activated));
+  // A clock that went back holds nothing back.
+  assert.equal(S.due(50000, 1000, true), true);
+  assert.equal(S.due(50000, 1000, false), true);
 });
 
 test('B3: loginMessage and authFormMessage carry names and booleans only, never a value', () => {
@@ -236,7 +246,33 @@ test('the readers stop after visiting 2,000 elements, open shadow roots included
   assert.equal(S.namesIn(dom.el('form', { children: inputs(800) })).length, 500);
 });
 
-test('enterAddsLine: a text area, or an element in a contenteditable one; not a field or a button', () => {
+test('namesIn and hasCredential spend an allowance they are given, shared across walks, until it is spent', () => {
+  const dom = createDom();
+  const form = (n) => dom.el('form', { children: Array.from({ length: n }, (_, i) => dom.el('input', { attrs: { name: `f${i}` } })) });
+  const passwordForm = () => dom.el('form', { children: [dom.el('input', { attrs: { type: 'password' }, value: 'x' })] });
+
+  // 500 fields between them.
+  let budget = S.allowance();
+  assert.equal(S.spent(budget), false);
+  assert.equal(S.namesIn(form(300), budget).length, 300);
+  assert.equal(S.namesIn(form(300), budget).length, 200, 'the fields left');
+  assert.equal(S.spent(budget), true);
+  assert.equal(S.hasCredential(passwordForm(), budget), false, 'spent: nothing more is read');
+  // 2,000 elements between them.
+  budget = S.allowance();
+  const blanks = dom.el('div', { children: Array.from({ length: 1499 }, () => dom.el('div')) });
+  assert.equal(S.hasCredential(blanks, budget), false);
+  assert.equal(S.spent(budget), false);
+  dom.reset();
+  assert.equal(S.namesIn(dom.el('div', { children: Array.from({ length: 1000 }, () => dom.el('div')) }), budget).length, 0);
+  assert.equal(dom.visited.size, 500, 'the elements left');
+  assert.equal(S.spent(budget), true);
+  // Without one, each walk has its own.
+  assert.equal(S.namesIn(form(300)).length, 300);
+  assert.equal(S.hasCredential(passwordForm()), true);
+});
+
+test('enterAddsLine: a text area, an element with an EditContext, or one in a multi-line text box or a contenteditable one; not a field or a button', () => {
   const dom = createDom();
   const textarea = dom.el('textarea');
   const inside = dom.el('span');
@@ -245,8 +281,16 @@ test('enterAddsLine: a text area, or an element in a contenteditable one; not a 
   const plain = dom.el('div', { attrs: { contenteditable: 'plaintext-only' } });
   const island = dom.el('span');
   const off = dom.el('div', { attrs: { contenteditable: 'true' }, children: [dom.el('div', { attrs: { contenteditable: 'FALSE' }, children: [island] })] });
-  for (const node of [textarea, inside, editor, bare, plain]) assert.equal(S.enterAddsLine(node), true);
-  for (const node of [island, dom.el('input', { attrs: { type: 'password' } }), dom.el('button'), dom.el('div'), off.children[0]]) {
+  // Monaco's EditContext editor: a div that takes its text through an EditContext, with no contenteditable.
+  const editContext = dom.el('div');
+  editContext.editContext = {};
+  // A multi-line text box, and an element in one.
+  const multiline = dom.el('div', { attrs: { role: 'textbox', 'aria-multiline': 'TRUE' } });
+  const inMultiline = dom.el('span');
+  dom.el('div', { attrs: { role: 'textbox', 'aria-multiline': 'true' }, children: [inMultiline] });
+  const singleLine = dom.el('div', { attrs: { role: 'textbox', 'aria-multiline': 'false' } });
+  for (const node of [textarea, inside, editor, bare, plain, editContext, multiline, inMultiline]) assert.equal(S.enterAddsLine(node), true);
+  for (const node of [island, dom.el('input', { attrs: { type: 'password' } }), dom.el('button'), dom.el('div'), off.children[0], singleLine]) {
     assert.equal(S.enterAddsLine(node), false);
   }
   assert.equal(S.enterAddsLine(null), false);
