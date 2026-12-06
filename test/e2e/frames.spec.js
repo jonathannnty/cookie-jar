@@ -78,7 +78,7 @@ test('editor-iframe: about:blank and srcdoc editors get no engine', { timeout: 9
       ([id, documentId]) => chrome.tabs.sendMessage(id, { type: 'GET_INPUT_STATE' }, { documentId }),
       [tabId, editor.documentId],
     );
-    assert.deepEqual(answer, { inputSeen: false }, `${editor.url}: content.js answers`);
+    assert.deepEqual(answer, { inputSeen: false, focusInChildFrame: false }, `${editor.url}: content.js answers`);
   }
   for (const doc of Object.values(tab.docs).filter((d) => d.engine)) assert.match(doc.url, /^https?:/, 'every engine record is a web document');
 

@@ -17,7 +17,7 @@ const CJEngine = (() => {
   ]);
 
   // How long a frame has to answer GET_INPUT_STATE; one that has not answered by
-  // then counts as not typing.
+  // then counts as not typing, and as not reached.
   const INPUT_TIMEOUT_MS = 500;
 
   // The policy reasons a banner left alone for counts as 'holding' (standDownWhy).
@@ -119,24 +119,30 @@ const CJEngine = (() => {
     return reasons[0].reason;
   }
 
-  // Whether a document has seen the person type, as its content.js answers. One that
-  // cannot be reached (no content script, gone, a sign-in frame Cookie Jar is kept
-  // out of) counts as not typing at once; one that is silent, after 500 ms.
-  function inputSeen(tabId, documentId) {
+  // A document's input state, as its content.js answers GET_INPUT_STATE: {reached,
+  // inputSeen, focusInChildFrame}. A document that content.js does not answer for is not
+  // reached: at once when it cannot be reached (no content script, gone, a sign-in frame
+  // Cookie Jar is kept out of), and after 500 ms when it is silent.
+  function inputState(tabId, documentId) {
+    const unreached = { reached: false, inputSeen: false, focusInChildFrame: false };
     return new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(false), INPUT_TIMEOUT_MS);
-      const settle = (seen) => { clearTimeout(timer); resolve(seen); };
-      chrome.tabs.sendMessage(tabId, { type: 'GET_INPUT_STATE' }, { documentId })
-        .then((answer) => settle(Boolean(answer && answer.inputSeen === true)), () => settle(false));
+      const timer = setTimeout(() => resolve(unreached), INPUT_TIMEOUT_MS);
+      const settle = (state) => { clearTimeout(timer); resolve(state); };
+      chrome.tabs.sendMessage(tabId, { type: 'GET_INPUT_STATE' }, { documentId }).then((answer) => {
+        if (!answer || typeof answer.inputSeen !== 'boolean') return settle(unreached);
+        return settle({ reached: true, inputSeen: answer.inputSeen, focusInChildFrame: answer.focusInChildFrame === true });
+      }, () => settle(unreached));
     });
   }
 
-  // Whether the person has typed in any of the tab's frames.
+  // Whether the person is typing in the tab: a frame has seen them type, or one has focus
+  // in a child frame while one of the tab's frames is not reached, which may be the
+  // focused one (PC10: it errs toward leaving the banner alone).
   async function typingSeen(tabId) {
     let frames = null;
     try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
-    const seen = await Promise.all((frames || []).filter((f) => f.documentId).map((f) => inputSeen(tabId, f.documentId)));
-    return seen.includes(true);
+    const states = await Promise.all((frames || []).filter((f) => f.documentId).map((f) => inputState(tabId, f.documentId)));
+    return states.some((s) => s.inputSeen) || (states.some((s) => s.focusInChildFrame) && states.some((s) => !s.reached));
   }
 
   async function decideNow(tabId, documentId) {

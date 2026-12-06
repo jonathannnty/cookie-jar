@@ -4,9 +4,10 @@
 // The worker's start, and what an update or reload of the extension leaves in open
 // tabs. chrome.storage.session is lost on any reload of the extension, and Chrome does
 // not inject content scripts into tabs that were open before it: a start that finds no
-// session `meta` injects content.js (after utils/page-check.js, as the manifest does)
-// into every open web tab whose page does not run this instance's content.js already,
-// which stands down (unknown) until its content.js reports (CONTENT_READY). Where
+// session `meta` injects content.js (after utils/page-check.js and utils/login-signals.js,
+// as the manifest does, and into the frames the manifest reaches) into every open web tab
+// whose page does not run this instance's content.js already, which stands down
+// (unknown) until its content.js reports (CONTENT_READY). Where
 // 1.1.2's hiding remains, only a reload clears it: the tab stands down (needsReload),
 // and its badge shows '!'. These flags are about the page the tab shows when they are
 // set, never a later one. Discarded tabs are left as they are: nothing runs in them,
@@ -23,7 +24,9 @@ const CJLifecycle = (() => {
   // fullscreen, which exam and quiz apps use.
   const FULLSCREEN_STATES = new Set(['fullscreen', 'locked-fullscreen']);
   // The page scripts, in the manifest's order.
-  const CONTENT_FILES = ['utils/page-check.js', 'content.js'];
+  const CONTENT_FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'];
+  // The frames the manifest's match_about_blank reaches through their parent frame.
+  const ABOUT_FRAME = /^about:(blank|srcdoc)([?#]|$)/i;
 
   // A page Cookie Jar runs in: http(s), and not a sign-in provider's.
   const runsIn = (url) => /^https?:\/\//i.test(url || '') && !CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url));
@@ -42,15 +45,36 @@ const CJLifecycle = (() => {
     if (typeof legacyStyles === 'function') for (const style of legacyStyles()) style.remove();
   }
 
-  // The page scripts into all the tab's frames, then the cleanup. A frame or tab that
-  // cannot be scripted is no error; when Chrome refuses the whole tab (the Chrome Web
-  // Store, an https error page), no CONTENT_READY can come, so the tab is not left
-  // unknown about its page (CJTabs.dropUnknown).
+  // The documents of the tab's frames that the manifest's content scripts reach: frames
+  // whose URL Cookie Jar runs in (never a sign-in provider's, which exclude_matches keeps
+  // out), and about:blank and about:srcdoc frames whose first ancestor that is not one of
+  // them is such a frame (match_about_blank, PC30). null when the frames cannot be read.
+  async function documentsOf(tabId) {
+    let frames;
+    try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { return null; }
+    if (!frames) return null;
+    const byId = new Map(frames.map((frame) => [frame.frameId, frame]));
+    const reached = (frame) => {
+      let at = frame;
+      for (let steps = 0; at && ABOUT_FRAME.test(at.url || '') && steps < frames.length; steps++) at = byId.get(at.parentFrameId);
+      return Boolean(at) && runsIn(at.url);
+    };
+    return frames.filter((frame) => frame.documentId && reached(frame)).map((frame) => frame.documentId);
+  }
+
+  // The page scripts into the frames the manifest reaches (documentsOf), then the cleanup
+  // there. A frame that cannot be scripted is no error. When no frame can take them (the
+  // frames cannot be read, or none is one Cookie Jar runs in), or Chrome refuses the tab
+  // (the Chrome Web Store, an https error page), no CONTENT_READY can come, so the tab is
+  // not left unknown about its page (CJTabs.dropUnknown).
   async function inject(tabId, page) {
-    const target = { tabId, allFrames: true };
-    let injected = true;
-    try { await chrome.scripting.executeScript({ target, files: CONTENT_FILES }); } catch (_) { injected = false; }
-    try { await chrome.scripting.executeScript({ target, func: removeLeftStyles }); } catch (_) { /* not scriptable */ }
+    const documentIds = await documentsOf(tabId);
+    let injected = Boolean(documentIds && documentIds.length);
+    if (injected) {
+      const target = { tabId, documentIds };
+      try { await chrome.scripting.executeScript({ target, files: CONTENT_FILES }); } catch (_) { injected = false; }
+      try { await chrome.scripting.executeScript({ target, func: removeLeftStyles }); } catch (_) { /* not scriptable */ }
+    }
     if (!injected) await CJTabs.dropUnknown(tabId, page ? page.documentId : null);
   }
 

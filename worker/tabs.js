@@ -151,14 +151,22 @@ const CJTabs = (() => {
 
   // Flags the tabs' pages when the worker starts or the extension updates, all in one
   // writer task that writes the records once. entries: [{tabId, page, flags}] (flagTab).
-  // A closed tab gets no record. Resolves to the ids of the tabs flagged.
+  // A closed tab gets no record. A page whose content.js has reported (the record's doc
+  // for it has contentReady) is never flagged unknown, since it would not report again:
+  // its other flags still apply, and with none left its tab is left as it is.
+  // Resolves to the ids of the tabs flagged.
   function flagPages(entries) {
     return CJState.writer.run(async () => {
       const [closed, tabs] = await Promise.all([CJState.get('session', CLOSED_KEY, []), CJState.get('session', KEY, {})]);
       const flagged = [];
       for (const { tabId, page, flags } of entries) {
         if (closed.includes(tabId)) continue;
-        tabs[String(tabId)] = flagTab(tabs[String(tabId)] || newTab(), page, flags);
+        const record = tabs[String(tabId)];
+        const doc = record && page ? record.docs[page.documentId] : null;
+        const apply = doc && doc.contentReady
+          ? Object.fromEntries(Object.entries(flags).filter(([flag]) => flag !== 'unknown')) : flags;
+        if (!Object.keys(apply).length) continue;
+        tabs[String(tabId)] = flagTab(record || newTab(), page, apply);
         flagged.push(tabId);
       }
       if (flagged.length) await chrome.storage.session.set({ [KEY]: tabs });

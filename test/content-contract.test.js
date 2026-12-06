@@ -1,8 +1,9 @@
 // content.js's contract with the worker. The engine bundle's message listener sits in the
 // same isolated world and returns a Promise for every message, so content.js's answers to
 // GET_INPUT_STATE and GET_PAGE_STATE win only because they are given synchronously.
-// utils/page-check.js, then content.js, loaded twice into one context, as a re-injection
-// into the same frame would load them.
+// utils/page-check.js, utils/login-signals.js, then content.js, loaded twice into one
+// context, as a re-injection into the same frame would load them. The sign-in signals run
+// against the fake DOM of test/helpers/fake-dom.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -11,19 +12,24 @@ import path from 'node:path';
 import { ROOT } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
+import { createDom } from './helpers/fake-dom.js';
 
-const FILES = ['utils/page-check.js', 'content.js'].map((file) => path.join(ROOT, file));
+const FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'].map((file) => path.join(ROOT, file));
 
-// A parsed page with no 1.1.2 traces, and no body (an SVG or XML document has none):
-// content.js reports at once. globals: more of the page's globals; a CookieJarPageCheck
-// among them stays, as where the checks have loaded already.
+// A parsed page with no 1.1.2 traces, no form, and no body (an SVG or XML document has
+// none): content.js reports at once. Nobody has activated it, and its clock
+// (performance.now) stands at 0. globals: more of the page's globals; a CookieJarPageCheck
+// or CookieJarLoginSignals among them stays, as where the file has loaded already.
 function loadTwice(globals = {}) {
   const chrome = createChrome({ clock: createClock() });
   const noop = () => {};
   const ctx = vm.createContext({
     chrome,
-    document: { readyState: 'complete', querySelectorAll: () => [], addEventListener: noop },
+    document: { readyState: 'complete', forms: [], querySelectorAll: () => [], addEventListener: noop },
     window: { addEventListener: noop },
+    navigator: { userActivation: { isActive: false } },
+    performance: { now: () => 0 },
+    URL,
     ...globals,
   });
   for (const load of ['the first load', 'the second load']) {
@@ -54,7 +60,7 @@ test('GET_INPUT_STATE is answered before the listener returns', () => {
   const [listener] = loadTwice()._.listeners('runtime.onMessage');
   const answers = [];
   const returned = listener({ type: 'GET_INPUT_STATE' }, {}, (answer) => answers.push(structuredClone(answer)));
-  assert.deepEqual(answers, [{ inputSeen: false }], 'sendResponse was called during the call');
+  assert.deepEqual(answers, [{ inputSeen: false, focusInChildFrame: false }], 'sendResponse was called during the call');
   assert.equal(returned, undefined, 'no message channel is held open');
 });
 
@@ -172,4 +178,306 @@ test('content.js answers no other message', () => {
     assert.equal(listener(message, {}, () => { answered = true; }), undefined, JSON.stringify(message));
     assert.equal(answered, false, JSON.stringify(message));
   }
+});
+
+test('content.js answers no new message type: LOGIN_SUBMIT, AUTH_FORM and POPUP_EVIDENCE are only sent', () => {
+  const [listener] = loadTwice()._.listeners('runtime.onMessage');
+  for (const message of [
+    { type: 'LOGIN_SUBMIT', activated: true, authFields: [] },
+    { type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' },
+    { type: 'POPUP_EVIDENCE', kind: 'activation' },
+  ]) {
+    let answered = false;
+    assert.equal(listener(message, {}, () => { answered = true; }), undefined, message.type);
+    assert.equal(answered, false, message.type);
+  }
+});
+
+// ── The sign-in signals, in pages of the fake DOM ────────────────────────────
+
+// The three files loaded twice into a page of the fake DOM whose root element is html.
+// options: the page's (dom.page: readyState, url, top, opener); signals: a
+// CookieJarLoginSignals that stays in place of the file's. activation.isActive is the
+// person's activation; clock.now the page's clock (performance.now), in ms.
+function loginPage(dom, html, { signals = null, ...options } = {}) {
+  const view = dom.page(html, options);
+  const activation = { isActive: false };
+  const clock = { now: 0 };
+  const chrome = loadTwice({
+    window: view.window,
+    document: view.document,
+    navigator: { userActivation: activation },
+    performance: { now: () => clock.now },
+    ...(signals ? { CookieJarLoginSignals: signals } : {}),
+  });
+  // The messages content.js has sent so far, with this type (any, without one).
+  const sent = (type) => chrome._.calls.filter((c) => c.api === 'runtime.sendMessage')
+    .map((c) => structuredClone(c.args[0])).filter((message) => !type || message.type === type);
+  return { view, activation, clock, chrome, sent };
+}
+
+// CookieJarLoginSignals as utils/login-signals.js makes it, with its DOM readers counted:
+// calls[name] is how often content.js has called each.
+function countedSignals() {
+  const file = FILES[1];
+  const ctx = vm.createContext({ URL });
+  vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+  const real = ctx.CookieJarLoginSignals;
+  const calls = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0 };
+  const signals = { ...real };
+  for (const name of Object.keys(calls)) {
+    signals[name] = (...args) => {
+      calls[name]++;
+      return real[name](...args);
+    };
+  }
+  const reset = () => { for (const name of Object.keys(calls)) calls[name] = 0; };
+  return { signals, calls, reset };
+}
+
+const NO_CALLS = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0 };
+const READY = { type: 'CONTENT_READY', legacyTraces: false };
+
+test('GET_INPUT_STATE answers focusInChildFrame', () => {
+  const dom = createDom();
+  const iframe = dom.el('iframe');
+  const frame = dom.el('frame');
+  const inShadow = dom.el('iframe');
+  const host = dom.el('chat-widget', { shadow: [dom.el('div', { children: [inShadow] })] });
+  const field = dom.el('input', { attrs: { name: 'q' } });
+  const body = dom.el('body', { children: [iframe, frame, host, field] });
+  const { chrome, view } = loginPage(dom, dom.el('html', { children: [body] }));
+  const focusOn = (el) => {
+    view.document.activeElement = el;
+    return ask(chrome, { type: 'GET_INPUT_STATE' }).answers;
+  };
+  const inFrame = [{ inputSeen: false, focusInChildFrame: true }];
+  const notInFrame = [{ inputSeen: false, focusInChildFrame: false }];
+  assert.deepEqual(focusOn(iframe), inFrame);
+  assert.deepEqual(focusOn(frame), inFrame);
+  host.shadowRoot.activeElement = inShadow;
+  assert.deepEqual(focusOn(host), inFrame, 'an iframe in an open shadow root');
+  host.shadowRoot.activeElement = null;
+  assert.deepEqual(focusOn(host), notInFrame, 'the host itself holds focus');
+  for (const el of [field, body, null]) assert.deepEqual(focusOn(el), notInFrame, String(el && el.tag));
+});
+
+test('the forms scan runs at start when the document has already parsed, as after a re-injection', () => {
+  const dom = createDom();
+  // An identity provider's page that posts a SAML response to the service, and a search form.
+  const samlPage = () => dom.el('html', { children: [dom.el('body', { children: [
+    dom.el('form', { attrs: { method: 'post', action: 'https://sp.test/acs?x=secret-value' }, children: [
+      dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' }, value: 'secret-value' }),
+      dom.el('input', { attrs: { type: 'hidden', name: 'RelayState' }, value: 'secret-value' }),
+    ] }),
+    dom.el('form', { attrs: { action: '/search' }, children: [dom.el('input', { attrs: { name: 'q' } })] }),
+  ] })] });
+  const AUTH_FORM = { type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' };
+
+  for (const readyState of ['interactive', 'complete']) {
+    const { sent } = loginPage(dom, samlPage(), { readyState, url: 'https://idp.test/sso' });
+    assert.deepEqual(sent(), [READY, AUTH_FORM], `${readyState}: at start, once, after CONTENT_READY`);
+  }
+
+  // Still parsing: the scan waits for DOMContentLoaded.
+  const parsing = loginPage(dom, samlPage(), { readyState: 'loading' });
+  assert.deepEqual(parsing.sent(), []);
+  parsing.view.fireDocument('DOMContentLoaded');
+  assert.deepEqual(parsing.sent(), [READY, AUTH_FORM]);
+  assert.deepEqual(dom.valueReads, [], 'no value was read');
+});
+
+test('AUTH_FORM goes once per form: a form that has auth fields only when it is sent is reported then, by submit or by formdata', () => {
+  const dom = createDom();
+  // Forms whose auth fields a script names just before it posts them: the scan finds none.
+  const fields = (...names) => names.map((name) => dom.el('input', { attrs: { type: 'hidden', name } }));
+  const posted = dom.el('form', { attrs: { action: 'https://sp.test/acs' }, children: fields('RelayState') });
+  const later = fields('q', 'pending', 'pending');
+  const submitted = dom.el('form', { attrs: { action: 'https://app.test/callback' }, children: later });
+  const html = dom.el('html', { children: [dom.el('body', { children: [posted, submitted] })] });
+  const { view, sent } = loginPage(dom, html, { top: false });
+  assert.deepEqual(sent('AUTH_FORM'), [], 'the scan found no auth field');
+
+  // form.submit() fires no submit event, only formdata: its entry list is asked by name.
+  const entries = (...names) => ({ has: (name) => names.includes(name) });
+  view.fire('formdata', posted, { formData: entries('SAMLResponse', 'RelayState') });
+  view.fire('formdata', posted, { formData: entries('SAMLResponse', 'RelayState') });
+  view.fire('formdata', posted, { formData: entries('SAMLResponse'), isTrusted: false });
+  assert.deepEqual(sent('AUTH_FORM'), [{ type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' }], 'once');
+
+  // A submit event reads the form's fields.
+  [later[1].name, later[2].name] = ['code', 'state'];
+  view.fire('submit', submitted);
+  view.fire('formdata', submitted, { formData: entries('code', 'state') });
+  assert.deepEqual(sent('AUTH_FORM'), [
+    { type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' },
+    { type: 'AUTH_FORM', fields: ['code', 'state'], actionSite: 'app.test' },
+  ]);
+});
+
+test('POPUP_EVIDENCE goes from any top frame, with or without window.opener, once per document per kind', () => {
+  const dom = createDom();
+  // A popup's verification page: a one-time-code field in a form.
+  const popupPage = () => {
+    const code = dom.el('input', { attrs: { name: 'otp', autocomplete: 'one-time-code' } });
+    const html = dom.el('html', { children: [dom.el('body', { children: [dom.el('form', { children: [code, dom.el('button')] })] })] });
+    return { html, code };
+  };
+  const AUTH_FIELD = { type: 'POPUP_EVIDENCE', kind: 'auth-field' };
+  const ACTIVATION = { type: 'POPUP_EVIDENCE', kind: 'activation' };
+
+  for (const [opener, first] of [[null, 'pointerdown'], [{}, 'pointerdown'], [null, 'keydown'], [{}, 'keydown']]) {
+    const { html, code } = popupPage();
+    const { view, sent } = loginPage(dom, html, { opener });
+    const label = `opener ${JSON.stringify(opener)}, ${first} first`;
+    assert.deepEqual(sent('POPUP_EVIDENCE'), [AUTH_FIELD], `${label}: the forms scan found the one-time-code field`);
+    view.fire(first, code, { key: 'a', isTrusted: false });
+    assert.deepEqual(sent('POPUP_EVIDENCE'), [AUTH_FIELD], `${label}: a scripted event is no activation`);
+    view.fire(first, code, { key: 'a' });
+    view.fire('pointerdown', code);
+    view.fire('keydown', code, { key: 'b' });
+    view.fire('click', code);
+    assert.deepEqual(sent('POPUP_EVIDENCE'), [AUTH_FIELD, ACTIVATION], `${label}: once per kind`);
+  }
+
+  // A sub-frame sends none.
+  const { html, code } = popupPage();
+  const sub = loginPage(dom, html, { top: false });
+  sub.view.fire('pointerdown', code);
+  sub.view.fire('keydown', code, { key: 'Enter' });
+  assert.deepEqual(sub.sent('POPUP_EVIDENCE'), []);
+
+  // A page whose credential field appears later: the activation that finds it is the evidence.
+  const password = dom.el('input', { attrs: { type: 'password', name: 'pw' } });
+  const signIn = dom.el('div', { attrs: { role: 'button' } });
+  const box = dom.el('div', { children: [password, signIn] });
+  const late = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [box] })] }));
+  late.view.fire('click', signIn);
+  assert.deepEqual(late.sent('POPUP_EVIDENCE'), [], 'the password field is still empty: no credential');
+  late.view.fire('click', signIn, { isTrusted: false });
+  late.view.fire('click', signIn, { isTrusted: false });
+  Object.defineProperty(password, 'value', { get: () => 'secret-value' });
+  late.view.fire('click', signIn);
+  late.view.fire('click', signIn);
+  assert.deepEqual(late.sent('POPUP_EVIDENCE'), [AUTH_FIELD]);
+});
+
+test('keystrokes cost nothing: no key but Enter reads the page, and Enter that adds a line in a text area or code editor calls no reader', () => {
+  const dom = createDom();
+  const password = dom.el('input', { attrs: { type: 'password', name: 'pw' }, value: 'secret-value' });
+  const textarea = dom.el('textarea', { attrs: { name: 'note' } });
+  const editorLine = dom.el('div');
+  const editor = dom.el('div', { attrs: { contenteditable: 'true' }, children: [editorLine] }); // as Monaco or CodeMirror
+  const form = dom.el('form', { children: [dom.el('input', { attrs: { name: 'user' } }), password, textarea, editor, dom.el('button')] });
+  const { signals, calls, reset } = countedSignals();
+  const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { signals, top: false });
+  activation.isActive = true;
+  reset();
+  dom.reset();
+
+  for (const target of [password, textarea, editor, editorLine]) {
+    for (const key of ['a', 'Shift', 'Tab', 'Backspace', ' ', 'Process']) {
+      const event = view.fire('keydown', target, { key });
+      assert.equal(event.pathReads, 0, `${key}: not even the event's path is read`);
+    }
+  }
+  assert.equal(dom.visited.size, 0, 'no element was read');
+  assert.deepEqual(calls, NO_CALLS);
+
+  // Enter that adds a line: in a text area, and in a contenteditable element.
+  for (const target of [textarea, editor, editorLine]) view.fire('keydown', target, { key: 'Enter' });
+  // Enter that confirms an IME composition, and Enter held down.
+  for (const props of [{ isComposing: true }, { repeat: true }]) {
+    const event = view.fire('keydown', password, { key: 'Enter', ...props });
+    assert.equal(event.pathReads, 0, JSON.stringify(props));
+  }
+  assert.deepEqual(calls, NO_CALLS, 'no reader was called');
+  assert.deepEqual(dom.valueReads, [], 'no value was read');
+  assert.deepEqual(sent('LOGIN_SUBMIT'), []);
+
+  // Enter in the password field submits its form.
+  view.fire('keydown', password, { key: 'Enter' });
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }]);
+});
+
+test("B6: a person's click or Enter in a sign-in form inside an open shadow root sends LOGIN_SUBMIT, once per 10 s, names only", () => {
+  const dom = createDom();
+  const user = dom.el('input', { attrs: { name: 'username' }, value: 'secret-value' });
+  const password = dom.el('input', { attrs: { type: 'password', name: 'password' }, value: 'secret-value' });
+  const icon = dom.el('svg');
+  const button = dom.el('button', { attrs: { type: 'submit' }, children: [dom.el('span', { children: [icon] })] });
+  const login = dom.el('login-form', { shadow: [dom.el('form', { children: [user, password, button] })] });
+  const { view, activation, clock, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [login] })] }));
+  const LOGIN = { type: 'LOGIN_SUBMIT', activated: true, authFields: [] };
+
+  view.fire('click', icon, { isTrusted: false });
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [], 'a scripted click counts for nothing');
+  activation.isActive = true;
+  view.fire('click', icon);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN], 'the click on the button, through its icon');
+  clock.now = 9999;
+  view.fire('keydown', password, { key: 'Enter' });
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN], 'within 10 s: nothing more');
+  clock.now = 10000;
+  view.fire('keydown', password, { key: 'Enter' });
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [LOGIN, LOGIN], 'Enter in the password field, 10 s later');
+
+  // Names and booleans only: no value went out, and only the password field's was read.
+  assert.doesNotMatch(JSON.stringify(sent()), /secret-value/);
+  assert.deepEqual([...new Set(dom.valueReads)], [password]);
+});
+
+test('LOGIN_SUBMIT from a submit: auth fields count without activation; a credential field alone needs the person', () => {
+  const dom = createDom();
+  const credentialForm = dom.el('form', { children: [
+    dom.el('input', { attrs: { name: 'email' } }),
+    dom.el('input', { attrs: { type: 'password', name: 'pw' }, value: 'secret-value' }),
+  ] });
+  const samlForm = dom.el('form', { attrs: { action: 'https://sp.test/acs' }, children: [
+    dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' }, value: 'secret-value' }),
+  ] });
+  const html = dom.el('html', { children: [dom.el('body', { children: [credentialForm, samlForm] })] });
+  const { view, activation, clock, sent } = loginPage(dom, html, { top: false });
+
+  // A script's requestSubmit(): a trusted submit, with no activation. It could hold nothing,
+  // so it does not use up the 10 s.
+  view.fire('submit', credentialForm);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), []);
+  activation.isActive = true;
+  view.fire('submit', credentialForm);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }], "the person's submit");
+
+  // An auto-posted SAML response, 10 s later, with no activation.
+  activation.isActive = false;
+  clock.now = 10000;
+  view.fire('submit', samlForm, { isTrusted: false });
+  assert.equal(sent('LOGIN_SUBMIT').length, 1, 'a dispatched submit event counts for nothing');
+  view.fire('submit', samlForm);
+  assert.deepEqual(sent('LOGIN_SUBMIT').at(-1), { type: 'LOGIN_SUBMIT', activated: false, authFields: ['SAMLResponse'] });
+  assert.doesNotMatch(JSON.stringify(sent()), /secret-value/);
+});
+
+test('a click outside a button reads only its path, and a button outside any sign-in box finds no container', () => {
+  const dom = createDom();
+  const link = dom.el('a', { attrs: { href: '/next' } });
+  const text = dom.el('p');
+  const run = dom.el('button'); // a code-test page's Run button: no form, no credential field
+  const editor = dom.el('div', { attrs: { contenteditable: 'true' }, children: Array.from({ length: 50 }, () => dom.el('div')) });
+  const body = dom.el('body', { children: [dom.el('div', { children: [link, text] }), editor, dom.el('div', { children: [run] })] });
+  const { signals, calls, reset } = countedSignals();
+  const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [body] }), { signals, top: false });
+  activation.isActive = true;
+  reset();
+  dom.reset();
+
+  view.fire('click', link);
+  view.fire('click', text);
+  view.fire('click', editor.children[7]);
+  assert.deepEqual(calls, { ...NO_CALLS, pressesButton: 3 }, 'no container is looked for');
+  assert.ok(dom.visited.size <= 3 * 11, `${dom.visited.size} elements read: each click's path, at most 11 of them`);
+
+  view.fire('click', run);
+  assert.equal(calls.containerOf, 1);
+  assert.equal(calls.namesIn + calls.hasCredential, 0, 'no container: nothing more is read');
+  assert.deepEqual(sent('LOGIN_SUBMIT'), []);
 });

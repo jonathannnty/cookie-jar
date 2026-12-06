@@ -2,7 +2,15 @@
 // it never writes to the page (test/lint-content.test.js holds it to that).
 // - CONTENT_READY {legacyTraces}: once per frame, when the document is parsed.
 // - PAGE_EVENT {kind}: 'prerender-activated' and 'pageshow-persisted'.
-// - GET_INPUT_STATE -> {inputSeen}: has the person typed into a text field here?
+// - With utils/login-signals.js, injected before this file, by field name only, never a value:
+//   LOGIN_SUBMIT {activated, authFields}: a person's submit, Enter or button press in a form
+//   or box with a credential field, or a submitted form with auth fields; at most once per 10 s.
+//   AUTH_FORM {fields, actionSite}: a form with auth fields, once per form, found by the
+//   forms scan when the document is parsed, or as it is sent (submit, formdata).
+//   POPUP_EVIDENCE {kind} (top frame, once per document per kind): 'auth-field' when a
+//   credential field is found, 'activation' at the first trusted pointerdown or keydown.
+// - GET_INPUT_STATE -> {inputSeen, focusInChildFrame}: has the person typed into a text
+//   field here, and is focus in a child frame?
 // - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
 //   'snapshot' -> {ok}: keeps every layer at the 5 sample points (under the topmost
 //   element too), as a banner is found;
@@ -123,10 +131,116 @@
     if (isTextField(event.composedPath()[0] || event.target)) inputSeen = true;
   }, true);
 
+  // ── Sign-in signals (CookieJarLoginSignals) ────────────────────────────────
+  const signals = globalThis.CookieJarLoginSignals;
+  const topFrame = window.top === window;
+  const reportedForms = new WeakSet(); // the forms AUTH_FORM has gone for
+  const evidenceSent = new Set(); // the POPUP_EVIDENCE kinds sent from this document
+  let lastLoginAt = null; // performance.now() when LOGIN_SUBMIT last went
+
+  // Runs a reader; one that throws (a page it does not expect) gives undefined.
+  function guarded(read) {
+    try {
+      return read();
+    } catch (_) {
+      return undefined;
+    }
+  }
+
+  function evidence(kind) {
+    if (!topFrame || evidenceSent.has(kind)) return;
+    evidenceSent.add(kind);
+    send({ type: 'POPUP_EVIDENCE', kind });
+  }
+
+  function reportForm(form, names) {
+    if (reportedForms.has(form)) return;
+    const message = signals.authFormMessage(names, signals.actionUrlOf(form, document));
+    if (!message) return;
+    reportedForms.add(form);
+    send(message);
+  }
+
+  // A sign-in attempt in container (a form, or an element with a credential field in it),
+  // whose fields have these names. LOGIN_SUBMIT goes only when it can count: with the
+  // person's activation and a credential field, or with auth fields. One that cannot (a
+  // script's requestSubmit() on a page with a password) does not use up the 10 s.
+  function attempt(container, names) {
+    const credential = signals.hasCredential(container);
+    if (credential) evidence('auth-field');
+    const message = signals.loginMessage(Boolean(navigator.userActivation && navigator.userActivation.isActive), names);
+    if (!(credential && message.activated) && !message.authFields.length) return;
+    const now = performance.now();
+    if (!signals.due(lastLoginAt, now)) return;
+    lastLoginAt = now;
+    send(message);
+  }
+
+  // A person's Enter or button press, with the event's composedPath(): its form, or the box
+  // around it with a credential field.
+  function attemptAt(path) {
+    const container = signals.containerOf(path);
+    if (container) attempt(container, signals.namesIn(container));
+  }
+
+  // One scan of document.forms: AUTH_FORM for each with auth fields, and in a top frame,
+  // a credential field is popup evidence.
+  function scanForms() {
+    guarded(() => {
+      for (const form of document.forms) {
+        reportForm(form, signals.namesIn(form));
+        if (topFrame && !evidenceSent.has('auth-field') && signals.hasCredential(form)) evidence('auth-field');
+      }
+    });
+  }
+
+  // Capture-phase listeners; each costs nothing but a check of the event where it cannot
+  // be a sign-in. A key other than Enter (or Enter held down, or ending an IME
+  // composition) reads nothing of the page, and Enter in a text area or a contenteditable
+  // element (a code editor) adds a line, so it stops there too.
+  if (signals) {
+    window.addEventListener('keydown', (event) => {
+      if (!event.isTrusted) return;
+      evidence('activation');
+      if (event.key !== 'Enter' || event.repeat || event.isComposing) return;
+      guarded(() => {
+        const path = event.composedPath();
+        if (!signals.enterAddsLine(path[0])) attemptAt(path);
+      });
+    }, true);
+    window.addEventListener('click', (event) => {
+      if (!event.isTrusted) return;
+      guarded(() => {
+        const path = event.composedPath();
+        if (signals.pressesButton(path)) attemptAt(path);
+      });
+    }, true);
+    window.addEventListener('submit', (event) => {
+      if (!event.isTrusted) return;
+      guarded(() => {
+        const names = signals.namesIn(event.target);
+        reportForm(event.target, names);
+        attempt(event.target, names);
+      });
+    }, true);
+    // formdata also fires for form.submit(), which fires no submit event.
+    window.addEventListener('formdata', (event) => {
+      if (!event.isTrusted || reportedForms.has(event.target)) return;
+      guarded(() => reportForm(event.target, signals.entryNames(event.formData)));
+    }, true);
+    if (topFrame) {
+      window.addEventListener('pointerdown', (event) => {
+        if (event.isTrusted) evidence('activation');
+      }, true);
+    }
+  }
+
   // Answers at once and never holds a message channel open.
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message) return;
-    if (message.type === 'GET_INPUT_STATE') sendResponse({ inputSeen });
+    if (message.type === 'GET_INPUT_STATE') {
+      sendResponse({ inputSeen, focusInChildFrame: Boolean(signals && guarded(() => signals.focusInChildFrame(document))) });
+    }
     if (message.type === 'GET_PAGE_STATE' && (message.op === 'snapshot' || message.op === 'sample')) sendResponse(pageState(message.op));
   });
 
@@ -138,12 +252,16 @@
     if (event.persisted) send({ type: 'PAGE_EVENT', kind: 'pageshow-persisted' });
   });
 
+  // The report, then the forms scan: at DOMContentLoaded, or at once when the document has
+  // been parsed already (a re-injection).
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       baselineScrollable = isScrollable();
       send({ type: 'CONTENT_READY', legacyTraces: hasLegacyTraces() });
+      if (signals) scanForms();
     }, { once: true });
   } else {
     send({ type: 'CONTENT_READY', legacyTraces: hasLegacyTraces() });
+    if (signals) scanForms();
   }
 })();

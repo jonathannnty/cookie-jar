@@ -150,7 +150,7 @@ test('no record and executeScript fails: no-access', async () => {
 });
 
 test('no record and executeScript works: tab-unknown and content.js injected', async () => {
-  const h = setup({ tabs: [{ id: 1, url: 'https://x.com/' }] });
+  const h = setup({ tabs: [{ id: 1, url: 'https://x.com/', frames: [frame(0, -1, 'X', 'https://x.com/')] }] });
   h.chrome._.onExecuteScript(() => [{ frameId: 0, documentId: 'X', result: 1 }]);
   const status = await h.status(1);
   assert.deepEqual(names(status), ['tab-unknown']);
@@ -158,7 +158,7 @@ test('no record and executeScript works: tab-unknown and content.js injected', a
   assert.equal(status.mode, 'stand-down');
   const scripts = h.scripts();
   assert.deepEqual(plain(scripts[0].target), { tabId: 1 }, 'the probe');
-  assert.ok(Array.isArray(scripts[1].files) && scripts[1].files.includes('content.js'), 'then content.js (CJLifecycle.reinjectTab)');
+  assert.ok(scripts.slice(1).some((s) => Array.isArray(s.files) && s.files.includes('content.js')), 'then content.js (CJLifecycle.reinjectTab)');
   assert.equal((await h.record(1)).unknown, true);
 });
 

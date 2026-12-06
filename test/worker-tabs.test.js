@@ -369,3 +369,41 @@ test("a sub-frame's site that cannot be recorded is logged with console.warn, ne
   assert.equal(warnings.length, 1);
   assert.match(String(warnings[0].at(-1)), /QUOTA_BYTES/);
 });
+
+test('flagPages leaves a page whose content.js has reported as it is, and does not count it as flagged', async () => {
+  const { chrome, CJTabs } = setup();
+  const page = (documentId, url) => ({ documentId, url, incognito: false });
+  const SHOWN = page('DOC-TOP', TOP.url);
+  // Tab 7's page has reported (its top frame's CONTENT_READY). Tab 8 has no record. In
+  // tab 9 only a sub-frame has reported, which says nothing about its page.
+  await CJTabs.recordContentReady(TOP, { top: true, url: TOP.url, legacyTraces: false });
+  await CJTabs.recordContentReady({ ...SUB, tab: { id: 9, incognito: false } }, { top: false, url: SUB.url, legacyTraces: false });
+  const reported = await CJTabs.getTab(7);
+  assert.equal(reported.docs['DOC-TOP'].contentReady, true);
+
+  let writes = sessionWrites(chrome);
+  const flagged = await CJTabs.flagPages([
+    { tabId: 7, page: SHOWN, flags: { unknown: true } },
+    { tabId: 8, page: page('DOC-8', 'https://b.test/'), flags: { unknown: true } },
+    { tabId: 9, page: page('DOC-9', 'https://c.test/'), flags: { unknown: true } },
+  ]);
+  assert.deepEqual([...flagged], [8, 9]);
+  assert.deepEqual(await CJTabs.getTab(7), reported, 'left as it is');
+  assert.deepEqual([(await CJTabs.getTab(8)).unknown, (await CJTabs.getTab(9)).unknown], [true, true]);
+  assert.equal(sessionWrites(chrome) - writes, 1, 'one write');
+
+  // Nothing to flag: nothing is written.
+  writes = sessionWrites(chrome);
+  assert.deepEqual([...await CJTabs.flagPages([{ tabId: 7, page: SHOWN, flags: { unknown: true } }])], []);
+  assert.equal(sessionWrites(chrome) - writes, 0);
+
+  // Only unknown is left out: its other flags apply, as 1.1.2's stylesheet holds the page
+  // whether its content.js has reported or not.
+  assert.deepEqual([...await CJTabs.flagPages([{ tabId: 7, page: SHOWN, flags: { unknown: true, needsReload: true, mark: '!' } }])], [7]);
+  const marked = await CJTabs.getTab(7);
+  assert.deepEqual([marked.unknown, marked.needsReload, marked.mark], [false, true, '!']);
+
+  // A page that could not be read has no doc to have reported: it is flagged.
+  assert.deepEqual([...await CJTabs.flagPages([{ tabId: 10, page: null, flags: { unknown: true } }])], [10]);
+  assert.equal((await CJTabs.getTab(10)).unknown, true);
+});

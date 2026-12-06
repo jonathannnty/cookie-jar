@@ -1,6 +1,6 @@
-// content.js, and utils/page-check.js before it, run in every page, so they may only
-// read the page: they never write to the DOM (the page rule), and each is one IIFE, so
-// a second injection into the same frame declares nothing at top level.
+// content.js, and utils/page-check.js and utils/login-signals.js before it, run in every
+// page, so they may only read the page: they never write to the DOM (the page rule), and
+// each is one IIFE, so a second injection into the same frame declares nothing at top level.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -8,7 +8,7 @@ import path from 'node:path';
 import { ROOT } from './helpers/load.js';
 
 // Scripts that run in pages.
-const PAGE_SCRIPTS = ['utils/page-check.js', 'content.js'];
+const PAGE_SCRIPTS = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'];
 
 // DOM writes. Matched against the whole file, comments included.
 const DOM_WRITES = [

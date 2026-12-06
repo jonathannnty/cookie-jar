@@ -116,7 +116,7 @@
         "*://*.okta-gov.com/*",
         "*://*.okta.mil/*"
       ],
-      "js": ["utils/page-check.js", "content.js"],
+      "js": ["utils/page-check.js", "utils/login-signals.js", "content.js"],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true

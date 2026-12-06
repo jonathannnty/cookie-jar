@@ -133,6 +133,42 @@ test('a frame that cannot be reached counts as not typing at once', async () => 
   assert.deepEqual(h.sent('optOut'), [OPT_OUT_TO('A')], 'sent without waiting for the 500 ms timeout');
 });
 
+test('focus in a frame Cookie Jar cannot reach counts as typing; a reachable frame with no input does not', async () => {
+  // C: an embedded sign-in frame, where Cookie Jar's scripts never run.
+  const C = sender(5, 'C', 'https://accounts.google.com/gsi/iframe');
+  const frames = [frameOf(A, -1), frameOf(B, 0), frameOf(C, 0)];
+  const UNREACHABLE = new Error('Could not establish connection. Receiving end does not exist.');
+  // Each frame's answer: A, the top frame, has focus on one of its child frames.
+  const decided = async (answerOf, wait = 0) => {
+    const h = setup({ frames });
+    h.answers.GET_INPUT_STATE = answerOf;
+    await h.start();
+    await h.message(POPUP, A);
+    await h.clock.advance(wait);
+    const doc = await h.doc('A');
+    return [doc.engine.state, doc.leftAlone, h.sent('optOut').length];
+  };
+  const focusInA = (documentId) => ({ inputSeen: false, focusInChildFrame: documentId === 'A' });
+
+  assert.deepEqual(await decided((documentId) => {
+    if (documentId === 'C') throw UNREACHABLE;
+    return focusInA(documentId);
+  }), ['left-alone', 'typing', 0], 'the focused frame may be the one that cannot be reached');
+  // A frame that never answers cannot be reached either: after 500 ms, the same.
+  assert.deepEqual(await decided((documentId) => (documentId === 'C' ? new Promise(() => {}) : focusInA(documentId)), 500),
+    ['left-alone', 'typing', 0]);
+  // An answer that is not content.js's (no inputSeen) is no reach either.
+  assert.deepEqual(await decided((documentId) => (documentId === 'C' ? {} : focusInA(documentId))), ['left-alone', 'typing', 0]);
+
+  // Every frame reached: the focused one has seen no input, so nobody is typing.
+  assert.deepEqual(await decided(focusInA), ['opting-out', null, 1]);
+  // A frame that cannot be reached, with focus in no child frame: nobody is typing.
+  assert.deepEqual(await decided((documentId) => {
+    if (documentId === 'C') throw UNREACHABLE;
+    return { inputSeen: false, focusInChildFrame: false };
+  }), ['opting-out', null, 1]);
+});
+
 test('a pause landing during the input check wins', async () => {
   const h = setup();
   h.answers.GET_INPUT_STATE = async () => {
@@ -459,6 +495,30 @@ test('a sender without a documentId gets no reply and leaves no record', async (
     assert.deepEqual(await h.message(msg, noDocument), [], msg.type);
   }
   assert.equal(h.chrome._.storage.session.tabs, undefined);
+});
+
+// content.js's sign-in signals reach the worker before anything routes them: each is
+// taken quietly, with no reply, no warning and no change.
+test('LOGIN_SUBMIT, AUTH_FORM and POPUP_EVIDENCE are taken quietly: no reply, no warning, no change', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const error = t.mock.method(console, 'error', () => {});
+  const h = setup();
+  await h.start();
+  const before = await h.record();
+  const [listener] = h.chrome._.listeners('runtime.onMessage');
+  for (const msg of [
+    { type: 'LOGIN_SUBMIT', activated: true, authFields: ['SAMLResponse'] },
+    { type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' },
+    { type: 'POPUP_EVIDENCE', kind: 'auth-field' },
+    { type: 'POPUP_EVIDENCE', kind: 'activation' },
+  ]) {
+    let answered = false;
+    assert.equal(listener(msg, A, () => { answered = true; }), false, `${msg.type}: no message channel is held open`);
+    await flush();
+    assert.equal(answered, false, `${msg.type}: no reply`);
+  }
+  assert.deepEqual([warn.mock.callCount(), error.mock.callCount()], [0, 0]);
+  assert.deepEqual(await h.record(), before);
 });
 
 test('an eval whose document is gone answers false and warns nothing', async (t) => {

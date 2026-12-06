@@ -28,12 +28,19 @@ const frameOf = (s, parentFrameId, documentLifecycle = 'active') => ({
   frameId: s.frameId, parentFrameId, documentId: s.documentId, url: s.url, documentLifecycle,
 });
 const A_FRAMES = [frameOf(TOP, -1), frameOf(SUB, 0)];
+// A frame as webNavigation.getAllFrames lists it.
+const frame = (frameId, parentFrameId, documentId, url) => ({ frameId, parentFrameId, documentId, url, documentLifecycle: 'active' });
+// The page scripts, in the manifest's order.
+const CONTENT_FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'];
 const READY = (legacyTraces) => ({ type: 'CONTENT_READY', legacyTraces });
 // The engine's init, as the vendored engine sends it from a document.
 const INIT = (url) => ({ type: 'init', url });
-// executeScript's answers: the probe (a func at one document) finds this instance's
-// content.js there, or not; the injections (all frames) answer nothing.
-const probeFinds = (present) => (injection) => (injection.target.documentIds
+// Whether an executeScript call is the probe: a func at one document, run at once. The
+// injections (the page scripts, then the cleanup) name documents too.
+const isProbe = (injection) => injection.injectImmediately === true;
+// executeScript's answers: the probe finds this instance's content.js there, or not; the
+// injections answer nothing.
+const probeFinds = (present) => (injection) => (isProbe(injection)
   ? [{ frameId: 0, documentId: injection.target.documentIds[0], result: present }] : undefined);
 // webNavigation.onCommitted's details for a top-level document of tab 1.
 const commitOf = (documentId, url) => ({
@@ -77,6 +84,7 @@ function setup({
     chrome,
     CJTabs: bg.get('CJTabs'),
     CJPolicy: bg.get('CJPolicy'),
+    CJLifecycle: bg.get('CJLifecycle'),
     // The startup work every listener waits for (CJLifecycle.start).
     ready: bg.get('CJState').ready,
     // The messages sent to tab documents so far with this type (the engine's replies).
@@ -131,8 +139,9 @@ test('a worker start without session state marks open web tabs unknown and re-in
   assert.deepEqual([plain(probe.target), probe.world], [{ tabId: 1, documentIds: ['TOP'] }, undefined]);
   const probeIn = (globals) => vm.runInNewContext(`(${probe.func})()`, globals);
   assert.deepEqual([probeIn({}), probeIn({ __cookieJarContentV2: true })], [false, true]);
-  assert.deepEqual(injections.map((i) => plain(i.target)), [{ tabId: 1, allFrames: true }, { tabId: 1, allFrames: true }]);
-  assert.deepEqual(plain(injections[0].files), ['utils/page-check.js', 'content.js'], 'the page checks, then content.js, first');
+  const target = { tabId: 1, documentIds: ['TOP', 'SUB'] };
+  assert.deepEqual(injections.map((i) => plain(i.target)), [target, target], "the tab's frames the manifest reaches");
+  assert.deepEqual(plain(injections[0].files), CONTENT_FILES, 'the page checks, the sign-in signals, then content.js, first');
   assert.equal(typeof injections[1].func, 'function', 'then the cleanup');
   const record = await h.record(1);
   assert.deepEqual(flagsOf(record), [true, false, null]);
@@ -176,7 +185,7 @@ test('a failed injection leaves alone a tab whose record shows another page by t
   let fail;
   const h = setup({
     prepare: (chrome) => chrome._.onExecuteScript((injection) => {
-      if (injection.target.documentIds) return [{ frameId: 0, documentId: injection.target.documentIds[0], result: false }];
+      if (isProbe(injection)) return [{ frameId: 0, documentId: injection.target.documentIds[0], result: false }];
       if (injection.files) return new Promise((_resolve, reject) => { fail = reject; });
       return undefined;
     }),
@@ -414,7 +423,7 @@ test('an update marks the tabs that hold 1.1.2 stylesheet: a paused hostname', a
   const h = setup({
     tabs: [
       { id: 1, url: PAUSED_URL, frames: [frameOf(P_TOP, -1)] },
-      { id: 2, url: 'https://paused.test/' }, // 1.1.2 matched hostnames exactly
+      { id: 2, url: 'https://paused.test/', frames: [frame(0, -1, 'B-TOP', 'https://paused.test/')] }, // 1.1.2 matched hostnames exactly
       { id: 3, url: 'https://accounts.google.com/' },
       { id: 4, url: 'chrome://extensions/' },
     ],
@@ -433,7 +442,11 @@ test('an update marks the tabs that hold 1.1.2 stylesheet: a paused hostname', a
 });
 
 test('an update with auto-reject off marks every open web tab; an install marks none', async () => {
-  const tabs = [{ id: 1, url: A_URL }, { id: 2, url: 'http://b.test/' }, { id: 3, url: 'https://login.microsoftonline.com/' }];
+  const tabs = [
+    { id: 1, url: A_URL, frames: A_FRAMES },
+    { id: 2, url: 'http://b.test/', frames: [frame(0, -1, 'B-TOP', 'http://b.test/')] },
+    { id: 3, url: 'https://login.microsoftonline.com/' },
+  ];
   const h = setup({ tabs, sync: AUTO_REJECT_OFF });
   await h.start();
   await h.emit('runtime.onInstalled', UPDATE);
@@ -598,7 +611,7 @@ test('an init that takes the top over from a page with the ! mark takes the mark
 
 test('a page that does not answer the probe in time is marked, as when the probe fails', async () => {
   // A busy page: the probe waits for its main thread.
-  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript((injection) => (injection.target.documentIds ? new Promise(() => {}) : undefined)) });
+  const h = setup({ prepare: (chrome) => chrome._.onExecuteScript((injection) => (isProbe(injection) ? new Promise(() => {}) : undefined)) });
   await flush();
   assert.equal(await h.record(), null, 'the start waits for the answer');
   await h.clock.advance(500);
@@ -631,7 +644,7 @@ test('a start probes every tab at once and flags them in one write: done after o
     return { id: i + 1, url, frames: [{ frameId: 0, parentFrameId: -1, documentId: `D${i + 1}`, url, documentLifecycle: 'active' }] };
   });
   // Busy pages: no probe is answered, so each takes the whole 500 ms.
-  const h = setup({ tabs, prepare: (chrome) => chrome._.onExecuteScript((injection) => (injection.target.documentIds ? new Promise(() => {}) : undefined)) });
+  const h = setup({ tabs, prepare: (chrome) => chrome._.onExecuteScript((injection) => (isProbe(injection) ? new Promise(() => {}) : undefined)) });
   let started = false;
   h.ready.then(() => { started = true; });
   await flush();
@@ -648,7 +661,11 @@ test('a start probes every tab at once and flags them in one write: done after o
 });
 
 test('discarded tabs are left as they are, at a start and at an update; the update marks the others in one write', async () => {
-  const tabs = [{ id: 1, url: A_URL, frames: A_FRAMES, discarded: true }, { id: 2, url: 'https://b.test/' }, { id: 3, url: 'https://c.test/' }];
+  const tabs = [
+    { id: 1, url: A_URL, frames: A_FRAMES, discarded: true },
+    { id: 2, url: 'https://b.test/', frames: [frame(0, -1, 'B-TOP', 'https://b.test/')] },
+    { id: 3, url: 'https://c.test/', frames: [frame(0, -1, 'C-TOP', 'https://c.test/')] },
+  ];
   const h = setup({ tabs, sync: AUTO_REJECT_OFF });
   await h.start();
   assert.equal(h.injections().some((i) => i.target.tabId === 1), false, 'nothing runs in a discarded tab');
@@ -671,4 +688,87 @@ test("a decision for a doc without the engine's entry changes nothing, and nothi
   assert.equal(await h.CJTabs.recordDecision(1, 'TOP', 'left-alone', 'typing'), false);
   assert.deepEqual(await h.record(), before);
   assert.equal(warn.mock.callCount(), 0);
+});
+
+// Re-injection reaches the frames the manifest reaches, never a sign-in provider's, and
+// never flags unknown a page whose content.js has reported (Phase 1's review).
+
+test("re-injection skips sign-in provider frames: content.js reaches the tab's other frames, and about:blank frames only under a frame it runs in", async () => {
+  const frames = [
+    frame(0, -1, 'TOP', A_URL),
+    frame(1, 0, 'AD', 'https://ads.test/frame'),
+    frame(2, 0, 'GOOGLE', 'https://accounts.google.com/gsi/iframe'), // a sign-in provider's frame
+    frame(3, 0, 'OKTA', 'https://acme.okta.com/login/frame'), // one under a provider's suffix
+    frame(4, 0, 'EDITOR', 'about:blank'), // under the page
+    frame(5, 1, 'AD-DOC', 'about:srcdoc'), // under the ad's frame
+    frame(6, 4, 'NESTED', 'about:blank'), // under about:blank, under the page
+    frame(7, 2, 'G-BLANK', 'about:blank'), // under the sign-in frame
+    frame(8, 7, 'G-NESTED', 'about:srcdoc'), // under about:blank, under the sign-in frame
+    frame(9, 0, 'EXTENSION', 'chrome-extension://abcdefghijklmnop/panel.html'), // no web page
+    frame(10, 0, 'DATA', 'data:text/html,<p>hi</p>'), // match_about_blank does not reach data: frames
+    { frameId: 11, parentFrameId: 0, url: 'https://ads.test/old' }, // no document to name
+  ];
+  const h = setup({ tabs: [{ id: 1, url: A_URL, frames }] });
+  await h.start();
+  const [probe, ...injections] = h.injections();
+  assert.deepEqual(plain(probe.target), { tabId: 1, documentIds: ['TOP'] });
+  const target = { tabId: 1, documentIds: ['TOP', 'AD', 'EDITOR', 'AD-DOC', 'NESTED'] };
+  assert.deepEqual(injections.map((i) => plain(i.target)), [target, target], 'the page scripts, then the cleanup, in the same frames');
+  assert.deepEqual(plain(injections[0].files), CONTENT_FILES);
+  assert.deepEqual(flagsOf(await h.record()), [true, false, null], 'unknown until its content.js reports');
+});
+
+// A wrap for setup: the worker's chrome, whose webNavigation.getAllFrames rejects after
+// its first n answers (the tab has gone, say).
+const framesUnreadableAfter = (n) => (chrome) => {
+  let reads = 0;
+  const webNavigation = new Proxy(chrome.webNavigation, {
+    get: (nav, name) => (name !== 'getAllFrames' ? nav[name]
+      : (details) => (reads++ < n ? nav.getAllFrames(details) : Promise.reject(new Error('No tab with id: 1.')))),
+  });
+  return new Proxy(chrome, { get: (target, prop) => (prop === 'webNavigation' ? webNavigation : target[prop]) });
+};
+
+test('a tab whose frames cannot be read gets no injection and is not left unknown', async () => {
+  // No frames to read at all: no probe, no page scripts, no cleanup.
+  const none = setup({ tabs: [{ id: 1, url: A_URL }] });
+  await none.start();
+  assert.deepEqual(none.injections(), []);
+  assert.deepEqual(flagsOf(await none.record()), [false, false, null]);
+
+  // Frames read for the probe, but no longer for the injection.
+  const gone = setup({ wrap: framesUnreadableAfter(1) });
+  await gone.start();
+  assert.deepEqual(gone.injections().map((i) => plain(i.target)), [{ tabId: 1, documentIds: ['TOP'] }], 'the probe only');
+  const record = await gone.record();
+  assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', false, false, null]);
+
+  // Frames of which none is one Cookie Jar runs in: the tab has moved to a sign-in provider's page.
+  const moved = setup({ tabs: [{ id: 1, url: A_URL, frames: [frame(0, -1, 'IDP', 'https://login.microsoftonline.com/common')] }] });
+  await moved.start();
+  assert.deepEqual(moved.injections().map((i) => plain(i.target)), [{ tabId: 1, documentIds: ['IDP'] }], 'the probe only');
+  assert.deepEqual(flagsOf(await moved.record()), [false, false, null]);
+});
+
+test('a re-injection leaves alone a page whose content.js has reported: it is not flagged unknown, and nothing is injected', async () => {
+  const h = setup();
+  await h.start();
+  await h.message(READY(false), TOP);
+  const before = h.injections().length;
+  // The probe does not find this instance's content.js (the page is busy, say), though it has reported.
+  await h.CJLifecycle.reinjectTab(1);
+  await flush();
+  assert.deepEqual(flagsOf(await h.record()), [false, false, null], 'not unknown: its content.js would not report again');
+  assert.equal(h.injections().length - before, 1, 'the probe only: nothing injected');
+});
+
+test("a page whose content.js has reported still gets 1.1.2's sheet mark at an update", async () => {
+  // At an update, the start re-injects first: the page reports before onInstalled marks it.
+  const h = setup({ sync: AUTO_REJECT_OFF });
+  await h.start();
+  await h.message(READY(false), TOP);
+  assert.deepEqual(flagsOf(await h.record()), [false, false, null]);
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(flagsOf(await h.record()), [false, true, '!'], 'a reload is asked for: the sheet holds the page');
+  assert.deepEqual(h.badges(), ['!'], 'its tab counts as marked');
 });
