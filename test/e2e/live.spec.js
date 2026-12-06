@@ -86,6 +86,12 @@ async function until(what, check, timeout = 10 * SEC) {
 }
 
 const isLive = async (sw, tabId) => (await reasonsOf(sw, tabId)).includes('live-session');
+// The first active report of the tab a worker stores at `since` or later (its own clock), as
+// soon as it is stored: a reloaded extension's session storage starts empty. Waits up to 10 s.
+const storedAfter = (sw, tabId, since) => until('the new worker stores a live report of the tab', async () => {
+  const record = await recordOf(sw, tabId);
+  return record && Object.values(record.frames).find((report) => report.active && report.at >= since);
+}, 10 * SEC);
 // The record of the tab once its top document's banner has been left alone for a hold.
 const leftForHold = (sw, tabId) => waitForState(sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.leftAlone === 'holding', { timeout: 15 * SEC });
 // The record of the tab once the engine in its top document has started looking for a
@@ -171,14 +177,16 @@ test('live-session (call, A5): a call holds its tab still and keeps its site\'s 
 });
 
 // The call's video in a shadow root, in an about:blank or srcdoc frame the page fills, or in
-// a cross-site frame granted camera, which the page's [Join] brings in and whose own [Join]
-// starts the call: the frame whose report holds the tab, as webNavigation lists it, and how
-// the call ends.
+// a cross-site frame granted camera, whose own [Join] starts the call: one the page's [Join]
+// brings in, or one in the page from the start, whose [Join] is the only click (alone): the
+// frame whose report holds the tab, as webNavigation lists it, and how the call ends.
+const MEET = (f) => new URL(f.url).hostname === 'meet.test';
 const VARIANTS = [
   { name: 'in a shadow root', query: '?shadow=1', reporter: (f) => f.parentFrameId === -1 },
   { name: 'in an about:blank frame', query: '?blank=1', reporter: (f) => f.url === 'about:blank' },
   { name: 'in a srcdoc frame', query: '?srcdoc=1', reporter: (f) => f.url === 'about:srcdoc' },
-  { name: 'in a frame granted camera', query: '?frame=1', reporter: (f) => new URL(f.url).hostname === 'meet.test', framed: true },
+  { name: 'in a frame granted camera', query: '?frame=1', reporter: MEET, framed: true },
+  { name: "in a frame granted camera, joined by the frame's own [Join] alone", query: '?frame=load', reporter: MEET, framed: true, alone: true },
 ];
 
 for (const variant of VARIANTS) {
@@ -186,12 +194,14 @@ for (const variant of VARIANTS) {
     const ctx = await browser(t);
     const { page, tabId } = await openPage(t, ctx, 'call.test', `/live/call.html${variant.query}`);
     const top = (await framesOf(ctx.sw, tabId)).find((f) => f.parentFrameId === -1).documentId;
-    await page.click('#join');
+    if (!variant.alone) await page.click('#join');
     if (variant.framed) {
       // The page's [Join] brought the frame in: the page reports it (frame-allow) once it
       // scans again, 1 s after the click, and the report goes 500 ms later. Then the frame's
-      // own [Join] starts the call.
-      await until('the page reports the frame it granted camera', async () => (await recordOf(ctx.sw, tabId))?.frames[top]?.kinds.includes('frame-allow'), 1.5 * SEC + 5 * SEC);
+      // own [Join] starts the call. A frame in the page from the start needs only its own.
+      if (!variant.alone) {
+        await until('the page reports the frame it granted camera', async () => (await recordOf(ctx.sw, tabId))?.frames[top]?.kinds.includes('frame-allow'), 1.5 * SEC + 5 * SEC);
+      }
       await page.frameLocator('iframe').locator('#join').click();
     }
     await until('the call tab is live-session', () => isLive(ctx.sw, tabId), 5 * SEC);
@@ -200,11 +210,28 @@ for (const variant of VARIANTS) {
     assert.deepEqual([report.active, report.kinds], [true, ['media']], `the report of ${reporter.url} holds the tab`);
     assert.equal((await recordOf(ctx.sw, tabId)).site, 'call.test');
     assert.deepEqual(await liveSites(ctx.sw), ['call.test'], 'the top site is held, not a framed one');
+    if (variant.alone) assert.equal((await recordOf(ctx.sw, tabId)).frames[top], undefined, 'the page, which saw no click, reports nothing');
 
     const removedAt = variant.framed ? await ctx.sw.evaluate(() => CJState.now()) : null;
     await page.evaluate(() => hangUp());
-    const heldUntil = await until('the call has ended', async () => (await holdsOf(ctx.sw, tabId)).live?.until, 15 * SEC);
-    if (variant.framed) {
+    const heldUntil = await until('the call has ended', async () => (await holdsOf(ctx.sw, tabId)).live?.until, (variant.alone ? 12 : 10) * SEC + 5 * SEC);
+    if (variant.alone) {
+      // The frame went, and its content.js with it; nothing else in the tab reports. Its
+      // report unheard for 12 s, at most 12 s after the frame went, has the tab's frames
+      // checked (task-12 round 1, D): the report ends at the check, and the hold 60 s after,
+      // not 60 s after the report's lapse.
+      const record = await until("the frame's report has ended", async () => {
+        const r = await recordOf(ctx.sw, tabId);
+        return r && Number.isFinite(r.endedAt) && r;
+      }, 5 * SEC);
+      const { endedAt } = record;
+      assert.ok(endedAt - removedAt < 13 * SEC, `the frame's report ended ${endedAt - removedAt} ms after the frame went: within 12 s`);
+      assert.deepEqual([heldUntil, record.frames], [endedAt + 60 * SEC, {}]);
+      await clockTo(ctx.sw, endedAt + 59 * SEC);
+      assert.equal(await isLive(ctx.sw, tabId), true, "held 59 s after the frame's report ended");
+      assert.deepEqual(await liveSites(ctx.sw), ['call.test']);
+      await clockTo(ctx.sw, endedAt + 61 * SEC);
+    } else if (variant.framed) {
       // The frame went, and its content.js with it. The page's next heartbeat, at most 10 s
       // on, finds no frame granted camera; the frames Chrome lists then end the frame's report
       // too (task-12-concern-rulings B). The hold ends 60 s after the page's report, not 60 s
@@ -317,9 +344,13 @@ test('live-reinjected (H2, A4): after the extension reloads, its content.js inje
   await page.click('#join');
   await until('the call tab is live-session', () => isLive(ctx.sw, tabId), 5 * SEC);
 
-  const reloadedAt = Date.now();
+  // H2's 3 s, on the worker's clock (round 1, I1): from just before the reload to the new
+  // worker's stored report of the call. No clock is shifted here: both are Date.now().
+  const reloadingAt = await ctx.sw.evaluate(() => Date.now());
   const sw = await reloadExtension(ctx.context, ctx.sw);
-  await until('the call tab is live-session again', () => isLive(sw, tabId), Math.max(1, 3 * SEC - (Date.now() - reloadedAt)));
+  const report = await storedAfter(sw, tabId, reloadingAt);
+  assert.ok(report.at - reloadingAt <= 3 * SEC, `the call was reported ${report.at - reloadingAt} ms after the reload`);
+  assert.equal(await isLive(sw, tabId), true, 'the call tab is live-session again');
   assert.equal(await page.evaluate(() => !document.querySelector('video').paused), true, 'the call plays on');
 });
 
@@ -333,11 +364,14 @@ test('update-mid-session (H2): an update from 1.1.2 during a call: within 3 s th
   const { page: root, tabId: rootTab } = await openPage(t, ctx, 'legacy.test', ROOT_PAGE);
   await root.locator('#root').waitFor({ state: 'hidden', timeout: 20 * SEC });
 
-  // The update: the extension's files become the working tree's, then it reloads.
+  // The update: the extension's files become the working tree's, then it reloads. H2's 3 s
+  // are measured on the worker's clock, as in live-reinjected.
   copyWorkingTree(ctx.extensionDir);
-  const reloadedAt = Date.now();
+  const reloadingAt = await ctx.sw.evaluate(() => Date.now());
   const sw = await reloadExtension(ctx.context, ctx.sw);
-  await until('the call tab is live-session', () => isLive(sw, callTab), Math.max(1, 3 * SEC - (Date.now() - reloadedAt)));
+  const report = await storedAfter(sw, callTab, reloadingAt);
+  assert.ok(report.at - reloadingAt <= 3 * SEC, `the call was reported ${report.at - reloadingAt} ms after the update`);
+  assert.equal(await isLive(sw, callTab), true, 'the call tab is live-session');
 
   // The tracker the page sets now is still there 10 s on, while the call plays.
   await call.evaluate(() => setTracker());

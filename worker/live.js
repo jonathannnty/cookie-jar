@@ -12,17 +12,26 @@
 //   (CJPolicy). A live hold's end, by time or by "Not in a call?", has the site's cookies
 //   judged again (B13): at the first read or change that sees it, or by the timer set for
 //   it, whichever comes first. A closed tab's record goes, and its hold with it.
-// - The reports of documents that have gone end (task-12-concern-rulings A and B). A new
-//   top document in the tab ends the old page's: on another site its hold ends at once,
-//   and the new page is not held; on the same site the hold ends at the commit, then 60 s
-//   more. A frame taken out of the page ends its report when the tab is next heard from:
-//   each report that changes a frame's, and a heartbeat at most every 10 s, has the tab's
-//   other active reports checked against the frames Chrome lists. With no report from the
-//   tab at all, the 30 s lapse ends them.
+// - The reports of documents that have gone end (task-12-concern-rulings A and B; round 1
+//   D and E). A new top document in the tab ends the old page's: on another site its hold
+//   ends at once, and the new page is not held; on the same site the hold ends at the
+//   commit, then 60 s more. A frame taken out of the page ends its report when the tab is
+//   next heard from: each report that changes a frame's, and a heartbeat at most every
+//   10 s, has the tab's other active reports checked against the frames Chrome lists. An
+//   active report unheard for 12 s (a missed heartbeat) has them checked too, by the timer
+//   or a read, at most every 10 s, so a frame that was the tab's only reporter ends 12 s
+//   after its last message at most; one still listed lapses 30 s after it, as before. A
+//   report that would start a record, or add a frame the record does not know, counts
+//   only from a document Chrome lists in the tab.
 // - A window in fullscreen or locked fullscreen, or a display capture a frame reports,
 //   makes every tab presenting until 60 s after it ends. Presenting holds no cookie. "Turn
 //   back on now" ignores the signal (signature: the fullscreen windows and the capturing
-//   tabs) until it changes.
+//   tabs) until it changes. While a window holds it, the windows are asked for again on a
+//   read of presenting, at most every 10 s, and on each report that changes a frame's
+//   (round 1 C): a window found out of fullscreen ended then, with no event needed.
+// - Chrome is given 2 s to list the frames or the windows; a list that does not come, or a
+//   call that fails, changes nothing: reports lapse as before, and presenting stays as it
+//   was. So no wait the writer makes on Chrome is longer.
 // Neither hold removes an engine style: they only stand the engine down (spec 5.3).
 // The state is session `live`: {tabs: {[tabId]: {incognito, site, endedAt, frames:
 // {[documentId]: {active, kinds, display, at}}}}, presenting: {signature, endedAt,
@@ -35,8 +44,13 @@ const CJLive = (() => {
   const LAPSE_MS = 30 * 1000;
   const HOLD_MS = 60 * 1000;
   const REFRESH_MS = 20 * 1000;
-  // How often a tab's heartbeats have its frames checked, at most.
+  // How often a tab's frames, or the windows, are checked again, at most.
   const CHECK_MS = 10 * 1000;
+  // How long an active report goes unheard before its tab's frames are checked: one missed
+  // heartbeat, and 2 s more.
+  const SILENT_MS = 12 * 1000;
+  // How long Chrome is given to list a tab's frames or the windows.
+  const ANSWER_MS = 2 * 1000;
   const MAX_FRAMES = 16;
   const FULLSCREEN_STATES = new Set(['fullscreen', 'locked-fullscreen']);
   // LIVE_STATE's kinds, in content.js's order (CookieJarLive); any other is dropped.
@@ -61,8 +75,16 @@ const CJLive = (() => {
   const heard = new Map();
   // When each tab's frames were last checked against Chrome's list, by tab id: in memory only.
   const checked = new Map();
-  // The ids of the windows in fullscreen or locked fullscreen, ascending.
+  // The ids of the windows in fullscreen or locked fullscreen, ascending, as Chrome last
+  // listed them, and when that list was asked for: a window it no longer has left
+  // fullscreen then.
   let fullscreen = [];
+  let fullscreenAt = null;
+  // When the windows were last asked for; how many lists have been asked for, and the number
+  // of the last one taken (one asked for before it is out of date).
+  let windowsAsked = null;
+  let windowsBegun = 0;
+  let windowsTaken = 0;
   // The timer set for the earliest end a live hold may have, and that time.
   let timer = null;
   let timerAt = null;
@@ -137,15 +159,16 @@ const CJLive = (() => {
     return [...fullscreen.map((id) => `w${id}`), ...capturing.map(([tabId]) => `t${tabId}`)].sort().join(',');
   }
 
-  // When the sources of signature `from` that `to` no longer has ended: a tab's capture when
-  // its last report of it lapsed, if it has (a report saying it ended changed the signal at
-  // once); a window, a closed tab or a capture just ended, now.
+  // When the sources of signature `from` that `to` no longer has ended: a window when the
+  // list of windows without it was asked for; a tab's capture when its last report of it
+  // lapsed, if it has (a report saying it ended changed the signal at once); a closed tab or
+  // a capture just ended, now.
   function sourcesEnd(from, to, now) {
     const still = new Set(to ? to.split(',') : []);
     let end = null;
     for (const source of from ? from.split(',') : []) {
       if (still.has(source)) continue;
-      let at = now;
+      let at = source[0] === 'w' && Number.isFinite(fullscreenAt) ? Math.min(now, fullscreenAt) : now;
       const tabId = source.slice(1);
       const record = source[0] === 't' ? latest.tabs[tabId] : null;
       if (record) {
@@ -177,9 +200,10 @@ const CJLive = (() => {
     return Number.isFinite(endedAt) && now < endedAt + HOLD_MS ? { until: endedAt + HOLD_MS } : null;
   }
 
-  // A look at now, by every read and change: presenting follows its signal, and the tabs
-  // whose live hold has ended leave the mirror; they are returned, to be released. The
-  // timer is set again for the earliest end that may come.
+  // A look at now, by every read and change, and the timer: presenting follows its signal,
+  // and the tabs whose live hold has ended leave the mirror; they are returned, to be
+  // released. A tab with a report gone silent has its frames checked (checkDue). The timer
+  // is set again for the earliest end or check that may come.
   function look(now) {
     const before = latest;
     observe(now);
@@ -193,17 +217,23 @@ const CJLive = (() => {
       latest = { ...latest, tabs };
     }
     if (latest !== before) unsaved = true;
+    for (const [tabId, record] of Object.entries(latest.tabs)) {
+      const due = checkDue(tabId, record);
+      if (due !== null && due <= now) checkSilent(tabId, now);
+    }
     schedule(now);
     return ended.map(([tabId, record]) => ({ tabId: Number(tabId), site: record.site, incognito: record.incognito }));
   }
 
-  // The timer is set for the earliest end among the live holds, as their reports stand; a
-  // report that comes meanwhile moves the end later, and the look at the timer sets it again.
+  // The timer is set for the earliest end among the live holds, as their reports stand, or
+  // the earliest frames check a silent report needs; a report that comes meanwhile moves
+  // them later, and the look at the timer sets it again.
   function schedule(now) {
     let at = null;
     for (const [tabId, record] of Object.entries(latest.tabs)) {
-      const end = holdEnd(tabId, record);
-      if (end !== null && (at === null || end < at)) at = end;
+      for (const time of [holdEnd(tabId, record), checkDue(tabId, record)]) {
+        if (time !== null && (at === null || time < at)) at = time;
+      }
     }
     if (at !== null && timer !== null && timerAt <= at) return;
     if (timer !== null) clearTimeout(timer);
@@ -274,17 +304,62 @@ const CJLive = (() => {
     }));
   }
 
-  const windowsNow = async () => {
-    try {
-      return await chrome.windows.getAll();
-    } catch (_) {
-      return null;
-    }
-  };
+  // Chrome's answer to ask(), or null when the call fails or has not answered in 2 s (task-12
+  // round 1): no wait on Chrome holds the writer longer, and what does not come changes
+  // nothing.
+  function answer(ask) {
+    return new Promise((resolve) => {
+      let waiting = null;
+      const done = (value) => {
+        clearTimeout(waiting);
+        resolve(value);
+      };
+      waiting = setTimeout(() => resolve(null), ANSWER_MS);
+      try {
+        Promise.resolve(ask()).then(done, () => done(null));
+      } catch (_) {
+        done(null);
+      }
+    });
+  }
+
+  const windowsNow = () => answer(() => chrome.windows.getAll());
 
   const fullscreenIds = (windows) => (windows || [])
     .filter((win) => isObject(win) && Number.isInteger(win.id) && FULLSCREEN_STATES.has(win.state))
     .map((win) => win.id).sort((a, b) => a - b);
+
+  // The windows a signature has in fullscreen (its w<id> parts), ascending.
+  const windowIdsOf = (signature) => signature.split(',').filter((part) => /^w\d+$/.test(part))
+    .map((part) => Number(part.slice(1))).sort((a, b) => a - b);
+
+  // The windows, asked for now: those in fullscreen become the ones Chrome lists, unless a
+  // list asked for later has been taken already, or none comes. Resolves to whether they
+  // changed. Once the mirror is loaded.
+  async function readWindows() {
+    const number = ++windowsBegun;
+    const at = CJState.now();
+    windowsAsked = at;
+    const windows = await windowsNow();
+    if (!windows || number < windowsTaken) return false;
+    windowsTaken = number;
+    const ids = fullscreenIds(windows);
+    if (ids.join() === fullscreen.join()) return false;
+    fullscreen = ids;
+    fullscreenAt = at;
+    return true;
+  }
+
+  // The windows check (task-12 round 1, C): while a window in fullscreen holds presenting,
+  // the windows are asked for again, at most every 10 s, or at once (force: a report that
+  // changes a frame's). A window found out of fullscreen ended at the check, and presenting
+  // follows by a change, behind the writer, which never waits for the list.
+  function checkWindows(force) {
+    const { signature, ignoredSignature } = latest.presenting;
+    if (!fullscreen.length || !signature || signature === ignoredSignature) return;
+    if (!force && Number.isFinite(windowsAsked) && CJState.now() - windowsAsked < CHECK_MS) return;
+    readWindows().then((changed) => (changed ? change(() => []) : null)).catch(warn);
+  }
 
   const kindsOf = (kinds) => (Array.isArray(kinds) ? KINDS.filter((kind) => kinds.includes(kind)) : []);
 
@@ -320,16 +395,21 @@ const CJLive = (() => {
 
   // Reads session `live` and the windows into memory: once per worker. With no incognito
   // window open, the incognito records are what a purge whose write failed left behind:
-  // they go, and that is written, behind whatever the writer is doing.
+  // they go, and that is written, behind whatever the writer is doing. When Chrome does not
+  // list the windows, those the stored signal has in fullscreen stay so (presenting stays as
+  // it was) until a windows check lists them.
   function ensureLoaded() {
     if (!loading) {
       loading = (async () => {
+        const at = CJState.now();
         const [stored, windows] = await Promise.all([CJState.get('session', 'live', undefined), windowsNow()]);
         const state = readState(stored);
         if (windows && !windows.some((win) => win.incognito)) {
           state.tabs = Object.fromEntries(Object.entries(state.tabs).filter(([, record]) => !record.incognito));
         }
-        fullscreen = fullscreenIds(windows);
+        fullscreen = windows ? fullscreenIds(windows) : windowIdsOf(state.presenting.signature);
+        fullscreenAt = at;
+        if (windows) windowsAsked = at;
         written = stored === undefined ? undefined : JSON.stringify(stored);
         latest = state;
         unsaved = stored !== undefined && JSON.stringify(state) !== written;
@@ -418,29 +498,63 @@ const CJLive = (() => {
   }
 
   // The documents Chrome lists in the tab now (webNavigation.getAllFrames), as a set of
-  // documentIds; null when it cannot say: the tab has gone, or the call fails.
+  // documentIds; null when it cannot say: the tab has gone, the call fails, or no list comes
+  // in 2 s.
   async function documentsOf(tabId) {
-    try {
-      const frames = await chrome.webNavigation.getAllFrames({ tabId: Number(tabId) });
-      if (!Array.isArray(frames)) return null;
-      return new Set(frames.filter(isObject).map((f) => f.documentId).filter((id) => typeof id === 'string'));
-    } catch (_) {
-      return null;
-    }
+    const frames = await answer(() => chrome.webNavigation.getAllFrames({ tabId: Number(tabId) }));
+    if (!Array.isArray(frames)) return null;
+    return new Set(frames.filter(isObject).map((f) => f.documentId).filter((id) => typeof id === 'string'));
   }
 
-  // The frames check (task-12-concern-rulings B), for a report from documentId when one is
-  // due: the tab has another frame's report active, and this report changes its frame's
-  // (changes), or the tab's frames were last checked 10 s ago or more. Begins at once, and
-  // resolves to {documents, at}: documentsOf's answer, and the check's time. null when none
-  // is due.
-  function checkFrames(tabId, documentId, changes, now) {
-    const record = latest.tabs[tabId];
-    if (!record || !Object.entries(record.frames).some(([id, report]) => id !== documentId && report.active)) return null;
-    const last = checked.get(tabId);
-    if (!changes && Number.isFinite(last) && now - last < CHECK_MS) return null;
+  // A check of the tab's frames, begun now: resolves to {documents, at}, documentsOf's
+  // answer and the check's time.
+  function listFrames(tabId, now) {
     checked.set(tabId, now);
     return documentsOf(tabId).then((documents) => ({ documents, at: now }));
+  }
+
+  // The frames check for a report from documentId, when one is due: the report must be from
+  // a document the tab still has (verify: it would start a record, or add a frame the record
+  // does not know; round 1 E), or the tab has another frame's report active and this report
+  // changes its frame's (changes), or the tab's frames were last checked 10 s ago or more
+  // (task-12-concern-rulings B). Begins at once (listFrames). null when none is due.
+  function checkFrames(tabId, documentId, verify, changes, now) {
+    if (!verify) {
+      const record = latest.tabs[tabId];
+      if (!record || !Object.entries(record.frames).some(([id, report]) => id !== documentId && report.active)) return null;
+      const last = checked.get(tabId);
+      if (!changes && Number.isFinite(last) && now - last < CHECK_MS) return null;
+    }
+    return listFrames(tabId, now);
+  }
+
+  // When the tab's frames are next to be checked for a report gone silent (task-12 round 1,
+  // D): an active report unheard for 12 s, before it lapses, at most 10 s after the last
+  // check. null when no report needs one.
+  function checkDue(tabId, record) {
+    const last = checked.get(tabId);
+    const after = Number.isFinite(last) ? last + CHECK_MS : -Infinity;
+    let due = null;
+    for (const [documentId, report] of Object.entries(record.frames)) {
+      if (!report.active) continue;
+      const seen = lastSeen(tabId, documentId, report);
+      const at = Math.max(seen + SILENT_MS, after);
+      if (at < seen + LAPSE_MS && (due === null || at < due)) due = at;
+    }
+    return due;
+  }
+
+  // A report gone silent: the tab's frames are checked now, and the reports of the documents
+  // Chrome no longer lists end at the check (endGone), by a change behind the writer, which
+  // never waits for the list.
+  function checkSilent(tabId, now) {
+    listFrames(tabId, now).then((listing) => {
+      if (!goneFrom(tabId, latest.tabs[tabId], listing, null).length) return null;
+      return change((at) => {
+        endGone(tabId, listing, null, at);
+        return [];
+      });
+    }).catch(warn);
   }
 
   // The documentIds of the record's active reports, but except's, that a frames check found
@@ -475,15 +589,24 @@ const CJLive = (() => {
 
   // LIVE_STATE's change: the frame's report becomes `report`, heard at its time; `before` is
   // when the frame was heard from before it, and listing a frames check's result, or null. A
-  // tab's record starts with its first active report. When the tab shows another site's page,
-  // or Chrome moved it to the other store, the old page's hold ends at once and a record
-  // starts for the new one. The tab's reports from frames the check found gone end. A frame
-  // that ends ends the hold at that time, or its report's lapse if that came first; past 16
-  // frames, the one heard from longest ago goes.
+  // tab's record starts with its first active report. An active report that would start a
+  // record, or add a frame the record does not know, from a document the check found gone (a
+  // late report from a page the tab has left) counts for nothing (round 1 E); when Chrome
+  // could not say, it counts. When the tab shows another site's page, or Chrome moved it to
+  // the other store, the old page's hold ends at once and a record starts for the new one.
+  // The tab's reports from frames the check found gone end. A frame that ends ends the hold
+  // at that time, or its report's lapse if that came first; past 16 frames, the one heard
+  // from longest ago goes.
   function applyReport(tabId, documentId, site, incognito, report, before, now, listing) {
     let released = [];
     let record = latest.tabs[tabId];
-    if (record && (record.site !== site || record.incognito !== incognito)) {
+    const same = Boolean(record) && record.site === site && record.incognito === incognito;
+    if (report.active && !(same && record.frames[documentId]) && listing && listing.documents && !listing.documents.has(documentId)) {
+      forget(tabId, documentId);
+      if (same) endGone(tabId, listing, documentId, now);
+      return released;
+    }
+    if (record && !same) {
       released = dropTab(tabId, now);
       if (report.active) hear(tabId, documentId, report.at);
       record = null;
@@ -517,7 +640,10 @@ const CJLive = (() => {
   // (prerendering, in the back/forward cache), or a sender with no tab or document, counts
   // for nothing. A report that changes nothing, from a frame whose report was written less
   // than 20 s ago, costs the writer nothing: it is heard, and the look a read makes is made;
-  // a frames check it makes costs the writer something only when it finds a frame gone.
+  // a frames check it makes costs the writer something only when it finds a frame gone. An
+  // active report from a frame the record does not know, or one handled while other changes
+  // are queued (the record may change before it is applied), has its document checked. A
+  // report that changes a frame's has the windows checked while one holds presenting.
   // Never rejects.
   async function onLiveState(sender, msg) {
     try {
@@ -542,7 +668,8 @@ const CJLive = (() => {
       // Whether the report changes its frame's; else it is a heartbeat, or says again that a
       // frame the record does not have is not live.
       const changes = known ? !sameReport(known, report) : report.active;
-      const listing = same ? checkFrames(tabId, documentId, changes, now) : null;
+      const verify = report.active && (!known || queued > 0);
+      const listing = verify || same ? checkFrames(tabId, documentId, verify, changes, now) : null;
       if (queued === 0 && (known ? !changes && now - known.at < REFRESH_MS : !report.active && (!record || record.site === site))) {
         afterRead(look(now));
         const found = listing && await listing;
@@ -555,6 +682,7 @@ const CJLive = (() => {
         return;
       }
       await change((at, found) => applyReport(tabId, documentId, site, incognito, report, before, at, found), listing);
+      if (changes) checkWindows(true);
     } catch (e) {
       warn(e);
     }
@@ -597,12 +725,7 @@ const CJLive = (() => {
   async function onWindowsChanged() {
     try {
       await ensureLoaded();
-      const windows = await windowsNow();
-      if (!windows) return;
-      const ids = fullscreenIds(windows);
-      if (ids.join() === fullscreen.join()) return;
-      fullscreen = ids;
-      await change(() => []);
+      if (await readWindows()) await change(() => []);
     } catch (e) {
       warn(e);
     }
@@ -650,12 +773,15 @@ const CJLive = (() => {
 
   // The live holds for a tab: {live: {until} | null, presenting: {until} | null}. until is
   // null while the signal is on. Live is the tab's own; presenting is every tab's. "Not in a
-  // call?" is the policy's to apply (holdSuppress). Read-only, but for the holds a look ends.
+  // call?" is the policy's to apply (holdSuppress). Read-only, but for the holds a look ends,
+  // and the checks it begins: a window that holds presenting is looked for again at most
+  // every 10 s (checkWindows), and what that finds follows behind the writer.
   async function forTab(tabId) {
     try {
       await ensureLoaded();
       const now = CJState.now();
       afterRead(look(now));
+      checkWindows(false);
       const record = latest.tabs[String(tabId)];
       return { live: record ? liveOf(String(tabId), record, now) : null, presenting: presentingOf(now) };
     } catch (e) {

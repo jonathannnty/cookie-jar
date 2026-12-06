@@ -12,10 +12,12 @@
        ?frame=1   inside a cross-site frame granted camera and microphone (call-frame.html on
                   meet.test): the page's [Join] brings the frame in, so the page has the
                   person's activation and reports the frame (frame-allow), and the frame's
-                  own [Join] starts the call.
+                  own [Join] starts the call;
+       ?frame=load the same frame, in the page from the start: only the frame's own [Join]
+                  is clicked, so the page sees no click of the person's and reports nothing.
      4 s after the call starts, a Truyo-shaped consent banner, which the engine's "truyo"
      rule knows, comes in. hangUp() ends the call: its tracks stop and its video goes, or
-     with ?frame=1, the frame goes. setTracker() sets a tracker-named cookie on the site. -->
+     with ?frame, the frame goes. setTracker() sets a tracker-named cookie on the site. -->
 <style>
   body { margin: 0; font: 16px/1.5 sans-serif; }
   main { padding: 24px; }
@@ -88,15 +90,20 @@
     addEventListener('message', (event) => { if (event.data === 'joined') started(); });
   }
 
-  // With ?frame=1, [Join] brings in the call SDK's frame, granted camera and microphone: the
-  // call is the frame's, and its own [Join] starts it.
+  // The call SDK's frame, granted camera and microphone: the call is the frame's, and its own
+  // [Join] starts it. With ?frame=1 the page's [Join] brings it in; with ?frame=load it comes
+  // in with the page.
+  function bringFrame() {
+    frame = document.createElement('iframe');
+    frame.allow = 'camera; microphone';
+    frame.src = `http://meet.test:${location.port}/live/call-frame.html`;
+    stage.append(frame);
+  }
+  if (params.get('frame') === 'load') bringFrame();
+
   async function join() {
     if (params.has('frame')) {
-      if (frame) return;
-      frame = document.createElement('iframe');
-      frame.allow = 'camera; microphone';
-      frame.src = `http://meet.test:${location.port}/live/call-frame.html`;
-      stage.append(frame);
+      if (!frame) bringFrame();
       return;
     }
     stream = await navigator.mediaDevices.getUserMedia({ video: true });
