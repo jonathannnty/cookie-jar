@@ -162,7 +162,7 @@ test('no record and executeScript works: tab-unknown and content.js injected', a
   const X = { tabId: 1, documentIds: ['X'] };
   assert.deepEqual(scripts.slice(1).map((s) => [plain(s.target), s.files ? plain(s.files) : typeof s.func]), [
     [X, 'function'],
-    [X, ['utils/page-check.js', 'utils/login-signals.js', 'content.js']],
+    [X, ['utils/page-check.js', 'utils/login-signals.js', 'utils/live-detect.js', 'content.js']],
     [X, 'function'],
   ]);
   assert.equal((await h.record(1)).unknown, true);

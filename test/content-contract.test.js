@@ -1,9 +1,10 @@
 // content.js's contract with the worker. The engine bundle's message listener sits in the
 // same isolated world and returns a Promise for every message, so content.js's answers to
 // GET_INPUT_STATE and GET_PAGE_STATE win only because they are given synchronously.
-// utils/page-check.js, utils/login-signals.js, then content.js, loaded twice into one
-// context, as a re-injection into the same frame would load them. The sign-in signals run
-// against the fake DOM of test/helpers/fake-dom.js.
+// utils/page-check.js, utils/login-signals.js, utils/live-detect.js, then content.js,
+// loaded twice into one context, as a re-injection into the same frame would load them.
+// The sign-in signals run against the fake DOM of test/helpers/fake-dom.js; timers are a
+// fake clock's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -14,15 +15,17 @@ import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 import { createDom, Element } from './helpers/fake-dom.js';
 
-const FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'].map((file) => path.join(ROOT, file));
+const FILES = ['utils/page-check.js', 'utils/login-signals.js', 'utils/live-detect.js', 'content.js'].map((file) => path.join(ROOT, file));
 
 // A parsed page with no 1.1.2 traces, no form, and no body (an SVG or XML document has
-// none): content.js reports at once. Nobody has activated it, and its clock
-// (performance.now) stands at 0. Its Element is the fake DOM's. globals: more of the page's
-// globals; a CookieJarPageCheck or CookieJarLoginSignals among them stays, as where the
-// file has loaded already.
+// none): content.js reports at once. Nobody has activated it, its clock (performance.now)
+// stands at 0, and its timers are a fake clock's that nobody advances. Its Element is the
+// fake DOM's. globals: more of the page's globals; a CookieJarPageCheck,
+// CookieJarLoginSignals or CookieJarLive among them stays, as where the file has loaded
+// already.
 function loadTwice(globals = {}) {
-  const chrome = createChrome({ clock: createClock() });
+  const timers = createClock();
+  const chrome = createChrome({ clock: timers });
   const noop = () => {};
   const ctx = vm.createContext({
     chrome,
@@ -30,6 +33,8 @@ function loadTwice(globals = {}) {
     window: { addEventListener: noop },
     navigator: { userActivation: { isActive: false } },
     performance: { now: () => 0 },
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     URL,
     Element,
     ...globals,
@@ -195,27 +200,54 @@ test('content.js answers no new message type: LOGIN_SUBMIT, AUTH_FORM and POPUP_
   }
 });
 
+test('LIVE_STATE is only sent; content.js answers no new message', () => {
+  const [listener] = loadTwice()._.listeners('runtime.onMessage');
+  for (const message of [
+    { type: 'LIVE_STATE', active: true, kinds: ['media'], display: false },
+    { type: 'LIVE_STATE', active: false, kinds: [], display: false },
+    { type: 'LIVE_STATE' },
+  ]) {
+    let answered = false;
+    assert.equal(listener(message, {}, () => { answered = true; }), undefined, JSON.stringify(message));
+    assert.equal(answered, false, JSON.stringify(message));
+  }
+});
+
 // ── The sign-in signals, in pages of the fake DOM ────────────────────────────
 
-// The three files loaded twice into a page of the fake DOM whose root element is html.
-// options: the page's (dom.page: readyState, url, top, opener); signals: a
-// CookieJarLoginSignals that stays in place of the file's. activation.isActive is the
-// person's activation; clock.now the page's clock (performance.now), in ms.
-function loginPage(dom, html, { signals = null, ...options } = {}) {
+// The page scripts loaded twice into a page of the fake DOM whose root element is html.
+// options: the page's (dom.page: readyState, url, top, opener); signals and live: a
+// CookieJarLoginSignals and a CookieJarLive that stay in place of the files'.
+// activation.isActive is the person's activation; clock.now the page's clock
+// (performance.now), in ms; timers the fake clock its timers run on (timers.advance).
+function loginPage(dom, html, { signals = null, live = null, ...options } = {}) {
   const view = dom.page(html, options);
   const activation = { isActive: false };
   const clock = { now: 0 };
+  const timers = createClock();
   const chrome = loadTwice({
     window: view.window,
     document: view.document,
     navigator: { userActivation: activation },
     performance: { now: () => clock.now },
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
     ...(signals ? { CookieJarLoginSignals: signals } : {}),
+    ...(live ? { CookieJarLive: live } : {}),
   });
   // The messages content.js has sent so far, with this type (any, without one).
   const sent = (type) => chrome._.calls.filter((c) => c.api === 'runtime.sendMessage')
     .map((c) => structuredClone(c.args[0])).filter((message) => !type || message.type === type);
-  return { view, activation, clock, chrome, sent };
+  return { view, activation, clock, timers, chrome, sent };
+}
+
+// CookieJarLive as utils/live-detect.js makes it, loaded on its own: its scanCount() is how
+// many scans content.js has run with it.
+function liveDetect() {
+  const file = FILES[2];
+  const ctx = vm.createContext({});
+  vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
+  return ctx.CookieJarLive;
 }
 
 // CookieJarLoginSignals as utils/login-signals.js makes it, with its DOM readers counted:
@@ -413,7 +445,7 @@ test('POPUP_EVIDENCE goes from any top frame, with or without window.opener, onc
   assert.deepEqual(late.sent('POPUP_EVIDENCE'), [AUTH_FIELD]);
 });
 
-test('keystrokes cost nothing: no key but Enter reads the page, and Enter that adds a line in a text area or code editor calls no reader', () => {
+test('keystrokes cost nothing: no key but Enter and Space reads the page, and Enter or Space typed in a text field or code editor calls no reader and starts no scan', async () => {
   for (const top of [false, true]) {
     const where = top ? 'a top frame' : 'a sub-frame';
     const dom = createDom();
@@ -427,13 +459,15 @@ test('keystrokes cost nothing: no key but Enter reads the page, and Enter that a
     const form = dom.el('form', { children: [dom.el('input', { attrs: { name: 'user' } }), password, textarea, editor, editContext, multiline, dom.el('button')] });
     const editors = [textarea, editor, editorLine, editContext, multiline];
     const { signals, calls, reset } = countedSignals();
-    const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { signals, top });
+    const live = liveDetect();
+    const { view, activation, timers, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { signals, live, top });
     activation.isActive = true;
     reset();
     dom.reset();
+    const scans = live.scanCount();
 
     for (const target of [password, ...editors]) {
-      for (const key of ['a', 'Shift', 'Tab', 'Backspace', ' ', 'Process']) {
+      for (const key of ['a', 'Shift', 'Tab', 'Backspace', 'Process']) {
         const event = view.fire('keydown', target, { key });
         assert.equal(event.pathReads, 0, `${where}, ${key}: not even the event's path is read`);
       }
@@ -441,14 +475,21 @@ test('keystrokes cost nothing: no key but Enter reads the page, and Enter that a
     assert.equal(dom.visited.size, 0, `${where}: no element was read`);
     assert.deepEqual(calls, NO_CALLS, where);
 
-    // Enter that adds a line: in a text area, a contenteditable element, an EditContext
-    // editor, and a multi-line text box.
-    for (const target of editors) view.fire('keydown', target, { key: 'Enter' });
-    // Enter that confirms an IME composition, and Enter held down.
-    for (const props of [{ isComposing: true }, { repeat: true }]) {
-      const event = view.fire('keydown', password, { key: 'Enter', ...props });
-      assert.equal(event.pathReads, 0, `${where}, ${JSON.stringify(props)}`);
+    // Enter or Space typed in a text area, a contenteditable element, an EditContext editor
+    // and a multi-line text box, and Space in the password field.
+    for (const target of editors) {
+      for (const key of ['Enter', ' ']) view.fire('keydown', target, { key });
     }
+    view.fire('keydown', password, { key: ' ' });
+    // Enter or Space that confirms an IME composition, or held down.
+    for (const key of ['Enter', ' ']) {
+      for (const props of [{ isComposing: true }, { repeat: true }]) {
+        const event = view.fire('keydown', password, { key, ...props });
+        assert.equal(event.pathReads, 0, `${where}, ${JSON.stringify(key)} ${JSON.stringify(props)}`);
+      }
+    }
+    await timers.advance(20000);
+    assert.equal(live.scanCount(), scans, `${where}: no scan, then or in the 20 s after`);
     assert.deepEqual(calls, NO_CALLS, `${where}: no reader was called`);
     assert.deepEqual(dom.valueReads, [], `${where}: no value was read`);
     assert.deepEqual(sent('LOGIN_SUBMIT'), [], where);

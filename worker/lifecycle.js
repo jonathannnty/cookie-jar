@@ -4,10 +4,10 @@
 // The worker's start, and what an update or reload of the extension leaves in open
 // tabs. chrome.storage.session is lost on any reload of the extension, and Chrome does
 // not inject content scripts into tabs that were open before it: a start that finds no
-// session `meta` injects content.js (after utils/page-check.js and utils/login-signals.js,
-// as the manifest does, and into the frames the manifest reaches) into every open web tab
-// whose page does not run this instance's content.js already, which stands down
-// (unknown) until its content.js reports (CONTENT_READY). Where
+// session `meta` injects content.js (after utils/page-check.js, utils/login-signals.js and
+// utils/live-detect.js, as the manifest does, and into the frames the manifest reaches)
+// into every open web tab whose page does not run this instance's content.js already,
+// which stands down (unknown) until its content.js reports (CONTENT_READY). Where
 // 1.1.2's hiding remains, only a reload clears it: the tab stands down (needsReload),
 // and its badge shows '!'. These flags are about the page the tab shows when they are
 // set, never a later one. Discarded tabs are left as they are: nothing runs in them,
@@ -24,7 +24,7 @@ const CJLifecycle = (() => {
   // fullscreen, which exam and quiz apps use.
   const FULLSCREEN_STATES = new Set(['fullscreen', 'locked-fullscreen']);
   // The page scripts, in the manifest's order.
-  const CONTENT_FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'];
+  const CONTENT_FILES = ['utils/page-check.js', 'utils/login-signals.js', 'utils/live-detect.js', 'content.js'];
   // The frames the manifest's match_about_blank reaches through their parent frame.
   const ABOUT_FRAME = /^about:(blank|srcdoc)([?#]|$)/i;
 

@@ -31,7 +31,7 @@ const A_FRAMES = [frameOf(TOP, -1), frameOf(SUB, 0)];
 // A frame as webNavigation.getAllFrames lists it.
 const frame = (frameId, parentFrameId, documentId, url) => ({ frameId, parentFrameId, documentId, url, documentLifecycle: 'active' });
 // The page scripts, in the manifest's order.
-const CONTENT_FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'];
+const CONTENT_FILES = ['utils/page-check.js', 'utils/login-signals.js', 'utils/live-detect.js', 'content.js'];
 const READY = (legacyTraces) => ({ type: 'CONTENT_READY', legacyTraces });
 // The engine's init, as the vendored engine sends it from a document.
 const INIT = (url) => ({ type: 'init', url });

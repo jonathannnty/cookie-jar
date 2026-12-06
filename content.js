@@ -10,6 +10,10 @@
 //   forms scan when the document is parsed, or as it is sent (submit, formdata).
 //   POPUP_EVIDENCE {kind} (top frame, once per document per kind): 'auth-field' when a
 //   credential field is found, 'activation' at the first trusted pointerdown or keydown.
+// - With utils/live-detect.js, injected before this file:
+//   LIVE_STATE {active, kinds, display}: the frame's live session (fullscreen, pointer lock,
+//   a Document Picture-in-Picture window, a call's media, a frame granted a call's
+//   features), 500 ms after it changes and every 10 s while it is active.
 // - GET_INPUT_STATE -> {inputSeen, focusInChildFrame}: has the person typed into a text
 //   field here, and is focus in a child frame?
 // - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
@@ -50,6 +54,15 @@
       chrome.runtime.sendMessage(message).catch(() => {});
     } catch (_) {
       // Orphaned: there is no one to tell.
+    }
+  }
+
+  // Runs a reader; one that throws (a page it does not expect) gives undefined.
+  function guarded(read) {
+    try {
+      return read();
+    } catch (_) {
+      return undefined;
     }
   }
 
@@ -132,6 +145,129 @@
     if (isTextField(event.composedPath()[0] || event.target)) inputSeen = true;
   }, true);
 
+  // ── Live-session signals (CookieJarLive) ───────────────────────────────────
+  // The frame is scanned at start, at each live signal's event, and 1, 5 and 15 s after a
+  // person's click, or their Enter or Space outside a field or an editor (PC11): a call
+  // starts a moment after its "Join" button, and typing starts no scan. No observer runs.
+  const live = globalThis.CookieJarLive;
+  // LIVE_STATE goes this long after the state last changed, then every 10 s while it is
+  // active: a heartbeat whose end the worker notices.
+  const LIVE_DEBOUNCE_MS = 500;
+  const LIVE_HEARTBEAT_MS = 10 * 1000;
+  const RESCAN_AFTER_MS = [1000, 5000, 15000];
+  const MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'emptied'];
+  const NOT_LIVE = { active: false, kinds: [], display: false };
+  let liveFound = NOT_LIVE; // what the last scan found
+  let liveSent = NOT_LIVE; // what LIVE_STATE last said
+  let reportTimer = null;
+  let heartbeatTimer = null;
+  let rescanTimers = [];
+  // The Document Picture-in-Picture window open from this frame, until its pagehide.
+  let pipWindow = null;
+
+  const sameLive = (a, b) => a.active === b.active && a.display === b.display && a.kinds.join() === b.kinds.join();
+
+  // A playing element's live tracks, as CookieJarLive.state reads them: each one's kind, the
+  // element's rendered size, and whether the track can be heard.
+  function tracksOf(el) {
+    const stream = el.srcObject;
+    if (!stream || typeof stream.getTracks !== 'function' || el.paused) return [];
+    const tracks = [];
+    let box = null;
+    for (const track of stream.getTracks()) {
+      const kind = live.trackKind(track);
+      if (!kind) continue;
+      box = box || el.getBoundingClientRect();
+      tracks.push({ kind, width: box.width, height: box.height, audible: track.kind === 'audio' && !el.muted && el.volume > 0 });
+    }
+    return tracks;
+  }
+
+  // The frame's live state now. A media element or a frame that throws (one it does not
+  // expect) counts for nothing.
+  function liveNow() {
+    const media = live.mediaIn(document).flatMap((el) => guarded(() => tracksOf(el)) || []);
+    const frameAllow = live.framesWithAllow(document).some((frame) => guarded(() => live.allowGrants(frame.getAttribute('allow'))) === true);
+    return live.state({
+      fullscreen: Boolean(document.fullscreenElement),
+      pointerLock: Boolean(document.pointerLockElement),
+      pip: pipWindow !== null,
+      media,
+      frameAllow,
+      hasBeenActive: Boolean(navigator.userActivation && navigator.userActivation.hasBeenActive),
+    });
+  }
+
+  // A scan: a state other than the last scan's restarts LIVE_STATE's wait.
+  function liveScan() {
+    const found = guarded(liveNow);
+    if (!found || sameLive(found, liveFound)) return;
+    liveFound = found;
+    clearTimeout(reportTimer);
+    reportTimer = setTimeout(reportLive, LIVE_DEBOUNCE_MS);
+  }
+
+  // LIVE_STATE, unless the state is back to what it last said.
+  function reportLive() {
+    reportTimer = null;
+    if (!sameLive(liveFound, liveSent)) sendLive(liveFound);
+  }
+
+  // LIVE_STATE with this state, and again in 10 s while it is active.
+  function sendLive(found) {
+    liveSent = found;
+    clearTimeout(heartbeatTimer);
+    heartbeatTimer = found.active ? setTimeout(() => sendLive(liveSent), LIVE_HEARTBEAT_MS) : null;
+    send({ type: 'LIVE_STATE', active: found.active, kinds: found.kinds, display: found.display });
+  }
+
+  // The rescans after a person's activation, in place of any still to come (PC11).
+  function rescanSoon() {
+    if (!live) return;
+    for (const timer of rescanTimers) clearTimeout(timer);
+    rescanTimers = RESCAN_AFTER_MS.map((ms) => setTimeout(liveScan, ms));
+  }
+
+  // An input or a select: Enter or Space there types, checks or picks. Text areas and code
+  // editors are CookieJarLoginSignals.enterAddsLine's.
+  function isFormField(el) {
+    return Boolean(el) && (el.localName === 'input' || el.localName === 'select');
+  }
+
+  // Follows a Document Picture-in-Picture window until its pagehide.
+  function followPip(win) {
+    if (!win || win === pipWindow) return;
+    pipWindow = win;
+    win.addEventListener('pagehide', (event) => {
+      if (!event.isTrusted || pipWindow !== win) return;
+      pipWindow = null;
+      liveScan();
+    });
+  }
+
+  // Each signal's event rescans; media events are caught on their way down to the element.
+  // A person's Enter or Space starts the rescans from the sign-in signals' keydown listener.
+  if (live) {
+    const onSignal = (event) => {
+      if (event.isTrusted) liveScan();
+    };
+    document.addEventListener('fullscreenchange', onSignal, true);
+    document.addEventListener('pointerlockchange', onSignal, true);
+    for (const type of MEDIA_EVENTS) window.addEventListener(type, onSignal, true);
+    window.addEventListener('pointerdown', (event) => {
+      if (event.isTrusted) rescanSoon();
+    }, true);
+    const pip = globalThis.documentPictureInPicture;
+    if (pip) {
+      guarded(() => followPip(pip.window));
+      pip.addEventListener('enter', (event) => {
+        if (!event.isTrusted) return;
+        followPip(event.window);
+        liveScan();
+      });
+    }
+  }
+
   // ── Sign-in signals (CookieJarLoginSignals) ────────────────────────────────
   const signals = globalThis.CookieJarLoginSignals;
   const topFrame = window.top === window;
@@ -139,15 +275,6 @@
   const evidenceSent = new Set(); // the POPUP_EVIDENCE kinds sent from this document
   // performance.now() when LOGIN_SUBMIT last went, with the person's activation and without.
   const lastLoginAt = { activated: null, unactivated: null };
-
-  // Runs a reader; one that throws (a page it does not expect) gives undefined.
-  function guarded(read) {
-    try {
-      return read();
-    } catch (_) {
-      return undefined;
-    }
-  }
 
   function evidence(kind) {
     if (!topFrame || evidenceSent.has(kind)) return;
@@ -214,18 +341,23 @@
   }
 
   // Capture-phase listeners; each costs nothing but a check of the event where it cannot
-  // be a sign-in. A key other than Enter (or Enter held down, or ending an IME
-  // composition) reads nothing of the page, and Enter in a text area or a code editor
-  // adds a line, so it stops there too. submit and formdata are not composed: a form
-  // inside a shadow root is seen only through a click or Enter in it.
+  // be a sign-in. A key other than Enter or Space (or one held down, or ending an IME
+  // composition) reads nothing of the page. Enter or Space in a text area or a code editor
+  // types there, so it stops at that check too (enterAddsLine). Enter or Space anywhere
+  // but an input or a select starts the live rescans, as a click does, and Enter may be a
+  // sign-in. submit and formdata are not composed: a form inside a shadow root is seen
+  // only through a click or Enter in it.
   if (signals) {
     window.addEventListener('keydown', (event) => {
       if (!event.isTrusted) return;
       evidence('activation');
-      if (event.key !== 'Enter' || event.repeat || event.isComposing) return;
+      const enter = event.key === 'Enter';
+      if ((!enter && event.key !== ' ') || event.repeat || event.isComposing) return;
       guarded(() => {
         const path = event.composedPath();
-        if (!signals.enterAddsLine(path[0])) pressAt(path);
+        if (signals.enterAddsLine(path[0])) return;
+        if (!isFormField(path[0])) rescanSoon();
+        if (enter) pressAt(path);
       });
     }, true);
     window.addEventListener('click', (event) => {
@@ -274,16 +406,19 @@
     if (event.persisted) send({ type: 'PAGE_EVENT', kind: 'pageshow-persisted' });
   });
 
-  // The report, then the forms scan: at DOMContentLoaded, or at once when the document has
-  // been parsed already (a re-injection).
+  // The report, then the forms scan and the live scan: at DOMContentLoaded, or at once when
+  // the document has been parsed already (a re-injection, perhaps into a call or a page
+  // in fullscreen).
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
       baselineScrollable = isScrollable();
       send({ type: 'CONTENT_READY', legacyTraces: hasLegacyTraces() });
       if (signals) scanForms();
+      if (live) liveScan();
     }, { once: true });
   } else {
     send({ type: 'CONTENT_READY', legacyTraces: hasLegacyTraces() });
     if (signals) scanForms();
+    if (live) liveScan();
   }
 })();
