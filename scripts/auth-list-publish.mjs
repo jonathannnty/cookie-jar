@@ -11,8 +11,10 @@
 //   auth-health.json, summary.md, crossed.json
 //
 // It checks the artifact first, and exits 1 on any problem before it runs a command. Then:
-//   - a changed list goes to bot/auth-list-YYYYMMDD (UTC), with an issue that names the branch;
-//   - standing removal proposals go to bot/auth-removals, with their own issue;
+//   - a changed list goes to bot/auth-list-YYYYMMDD (UTC), and a pull request is opened from it,
+//     with CI started on the branch. If the repository does not let the job open one, an issue
+//     names the branch instead;
+//   - standing removal proposals go to bot/auth-removals, with an issue and never a pull request;
 //   - auth-health.json goes to bot/auth-health, which holds nothing else.
 // --dry-run prints the steps and runs no command at all.
 //
@@ -39,8 +41,10 @@ const REMOVALS_BRANCH = 'bot/auth-removals';
 const HEALTH_BRANCH = 'bot/auth-health';
 const HEALTH_FILE = 'auth-health.json';
 const BOT_IDENTITY = ['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com'];
-// GitHub refuses an issue body past 65,536 characters.
+// GitHub refuses an issue or pull request body past 65,536 characters.
 const MAX_BODY = 60000;
+// What gh pr create says when the repository does not let Actions open pull requests.
+const REFUSAL = /not permitted to create or approve pull requests|Resource not accessible by integration/i;
 
 const isString = (value) => typeof value === 'string';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -193,23 +197,41 @@ const listBranch = (today) => `bot/auth-list-${today.replaceAll('-', '')}`;
 const compareLink = (repo, branch) => `https://github.com/${repo}/compare/master...${branch}?expand=1`;
 
 // Pure: what to do, in order. `openListIssue` and `openRemovalIssue` are the numbers of the
-// open issues, or null. `removalsChanged` says whether bot/auth-removals would get other files
-// than it holds.
+// open issues, or null. `openPr` is the bot's open list pull request as { number, branch }, or
+// null. `removalsChanged` says whether bot/auth-removals would get other files than it holds.
+//
+// A comment's `{pr}` stands for the link of the pull request that `create-pr` opens.
 //
 // The health file goes last. It records that a proposal was announced (`proposedAt`), and the
 // next run reads it: if a run fails halfway, the run after it sees the same crossing again.
-export function planPublish({ listChanged, crossed, proposals, removalsChanged, today, openListIssue, openRemovalIssue }) {
+export function planPublish({ listChanged, crossed, proposals, removalsChanged, today, openListIssue, openRemovalIssue, openPr }) {
   const labels = [];
   const steps = [];
   if (listChanged) {
     const branch = listBranch(today);
+    const subject = `chore: refresh the sign-in provider list (${today})`;
     labels.push(LIST_LABEL);
-    steps.push(
-      { do: 'push-branch', branch, from: 'list', subject: `chore: refresh the sign-in provider list (${today})` },
-      {
-        do: 'issue', kind: 'list', number: openListIssue, title: `Sign-in provider list: a refresh is ready for review (${today})`, bodyFile: 'list-issue.md',
-      },
-    );
+    steps.push({ do: 'push-branch', branch, from: 'list', subject });
+    // A pull request that is open on today's branch was updated by the push.
+    const opens = openPr?.branch !== branch;
+    if (opens) {
+      steps.push({
+        do: 'create-pr',
+        branch,
+        title: subject,
+        bodyFile: 'list-pr.md',
+        label: LIST_LABEL,
+        // What is done instead when the repository does not let the job open a pull request.
+        fallback: {
+          do: 'issue', kind: 'list', number: openListIssue, title: `Sign-in provider list: a refresh is ready for review (${today})`, bodyFile: 'list-issue.md',
+        },
+      });
+    }
+    // Neither a push nor a pull request made with the job's token starts a workflow.
+    steps.push({ do: 'dispatch-ci', branch });
+    if (opens && openPr) steps.push({ do: 'close-pr', number: openPr.number, comment: "Superseded by {pr}, which holds this week's list." });
+    // An issue left by a week in which no pull request could be opened.
+    if (opens && openListIssue !== null) steps.push({ do: 'close-issue', number: openListIssue, comment: 'The weekly job opened {pr} for this list.' });
   }
   if (proposals.length > 0) {
     steps.push({
@@ -236,8 +258,10 @@ const clip = (text) => (
 export function renderBodies({ repo, today, summary, proposals, crossed }) {
   const branch = listBranch(today);
   const bodies = {
+    'list-pr.md': clip(summary),
     'list-issue.md': clip(
-      `The weekly job refreshed the sign-in provider list and its tests passed. Branch \`${branch}\` is ready for review: ${compareLink(repo, branch)}\n\n${summary}`,
+      "The weekly job could not open a pull request: the repository setting 'Allow GitHub Actions to create and approve pull requests' is off.\n\n"
+      + `The weekly job refreshed the sign-in provider list and its tests passed. Branch \`${branch}\` is ready for review: ${compareLink(repo, branch)}\n\n${summary}`,
     ),
   };
   if (proposals.length > 0) {
@@ -263,7 +287,10 @@ export function renderBodies({ repo, today, summary, proposals, crossed }) {
 // `run` resolves to a command's output, and rejects when it fails. `lookup` asks for something
 // that may not be there: it resolves to null on exit code 1, and rejects on any other failure.
 function runner(exec) {
-  const failed = (cmd, args, { code, stderr }) => new Error(`${cmd} ${args.join(' ')} failed (exit ${code}): ${String(stderr ?? '').trim()}`);
+  const failed = (cmd, args, { code, stderr }) => Object.assign(
+    new Error(`${cmd} ${args.join(' ')} failed (exit ${code}): ${String(stderr ?? '').trim()}`),
+    { stderr: String(stderr ?? '') },
+  );
   return {
     async run(cmd, args, options) {
       const result = await exec(cmd, args, options);
@@ -281,11 +308,14 @@ function runner(exec) {
 // Runs the steps through `exec(cmd, args, { input })`, which resolves to { code, stdout, stderr }.
 // Any failure rejects. `artifact` is the checked artifact, `work` a directory that holds each
 // step's `bodyFile` and takes the commit messages, and `root` the checkout the branches are
-// built in. Resolves to { outcome: 'none' | 'issue' }.
+// built in. Resolves to { outcome: 'none' | 'issue' | 'pr' }: what waits for the owner, a
+// pull request before an issue. It opens and closes, and never merges.
 export async function runPublish(steps, { exec, repo, artifact, work, root }) {
   const { run, lookup } = runner(exec);
   let base = null;
   let outcome = 'none';
+  let pr = null; // the link of the pull request opened in this run
+  let refused = false; // the repository did not let the job open it
 
   // One commit of the variant's three files on the commit that was checked out, force-pushed.
   async function pushBranch({ branch, from, subject }) {
@@ -320,14 +350,50 @@ export async function runPublish(steps, { exec, repo, artifact, work, root }) {
     const text = ['--title', title, '--body-file', path.join(work, bodyFile)];
     if (number === null) await run('gh', ['issue', 'create', '--repo', repo, ...text, '--label', kind === 'list' ? LIST_LABEL : REMOVAL_LABEL]);
     else await run('gh', ['issue', 'edit', String(number), '--repo', repo, ...text]);
-    outcome = 'issue';
+    if (outcome === 'none') outcome = 'issue';
   }
+
+  // Opens the list's pull request. With the repository setting "Allow GitHub Actions to create
+  // and approve pull requests" off, GitHub refuses: the issue is opened or updated instead.
+  async function createPr({ branch, title, bodyFile, label, fallback }) {
+    let printed;
+    try {
+      printed = await run('gh', [
+        'pr', 'create', '--repo', repo, '--base', 'master', '--head', branch, '--title', title, '--body-file', path.join(work, bodyFile), '--label', label,
+      ]);
+    } catch (error) {
+      if (!REFUSAL.test(error.stderr ?? '')) throw error;
+      refused = true;
+      await issue(fallback);
+      return;
+    }
+    // gh prints the new pull request's link last.
+    const link = printed.trim().split('\n').pop().trim();
+    const pulls = `https://github.com/${repo}/pull/`;
+    if (!link.startsWith(pulls) || !/^\d+$/.test(link.slice(pulls.length))) throw new Error('gh pr create did not name the pull request it opened.');
+    pr = link;
+    outcome = 'pr';
+  }
+
+  async function dispatchCi({ branch }) {
+    await run('gh', ['workflow', 'run', 'ci.yml', '--repo', repo, '--ref', branch]);
+    outcome = 'pr';
+  }
+
+  // Closes an older pull request or issue with a comment that links the new pull request.
+  const close = (what, { number, comment }) => run('gh', [what, 'close', String(number), '--repo', repo, '--comment', comment.replaceAll('{pr}', pr)]);
 
   for (const step of steps) {
     if (step.do === 'label') await run('gh', ['label', 'create', step.name, '--repo', repo, '--force']);
     else if (step.do === 'push-branch') await pushBranch(step);
     else if (step.do === 'push-health') await pushHealth();
     else if (step.do === 'issue') await issue(step);
+    else if (step.do === 'create-pr') await createPr(step);
+    // Without the pull request there is nothing to run CI for, and nothing to point to.
+    else if (['dispatch-ci', 'close-pr', 'close-issue'].includes(step.do) && refused) continue;
+    else if (step.do === 'dispatch-ci') await dispatchCi(step);
+    else if (step.do === 'close-pr') await close('pr', step);
+    else if (step.do === 'close-issue') await close('issue', step);
     else throw new Error(`Unknown step: ${JSON.stringify(step)}`);
   }
   return { outcome };
@@ -360,7 +426,7 @@ function parseArgs(argv) {
 }
 
 // What is open and pushed already. A dry run asks nothing: it plans as if nothing were.
-async function readState({ run, lookup }, { repo, artifact, hasProposals }) {
+async function readState({ run, lookup }, { repo, artifact, hasProposals, today }) {
   const openIssue = async (label) => {
     const found = JSON.parse(await run('gh', ['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--json', 'number']));
     return found.length > 0 ? Math.min(...found.map((issue) => issue.number)) : null;
@@ -373,9 +439,19 @@ async function readState({ run, lookup }, { repo, artifact, hasProposals }) {
     }
     return false;
   };
+  // The bot's open list pull request: today's, or else the newest. The label alone does not
+  // make a pull request the bot's: its branch does.
+  const openPr = async () => {
+    const found = JSON.parse(await run('gh', ['pr', 'list', '--repo', repo, '--label', LIST_LABEL, '--state', 'open', '--json', 'number,headRefName']))
+      .filter((pr) => String(pr.headRefName).startsWith('bot/auth-list-'))
+      .map((pr) => ({ number: pr.number, branch: pr.headRefName }))
+      .sort((a, b) => b.number - a.number);
+    return found.find((pr) => pr.branch === listBranch(today)) ?? found[0] ?? null;
+  };
   return {
     openListIssue: await openIssue(LIST_LABEL),
     openRemovalIssue: await openIssue(REMOVAL_LABEL),
+    openPr: await openPr(),
     removalsChanged: hasProposals ? await removalsChanged() : false,
   };
 }
@@ -400,14 +476,14 @@ export async function main(argv, {
   const listChanged = LIST_FILES.some((name) => readText(path.join(artifact, 'list', name)) !== readText(path.join(root, name)));
 
   const commands = runner(exec);
-  let state = { openListIssue: null, openRemovalIssue: null, removalsChanged: proposals.length > 0 };
+  let state = { openListIssue: null, openRemovalIssue: null, openPr: null, removalsChanged: proposals.length > 0 };
   if (!dryRun) {
     // Each branch is one commit on the checked-out commit, so that commit has to be master's.
     if (await commands.lookup('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/master']) === null) {
       log('The checkout is not on master: the bot builds its branches on master. Nothing was run.');
       return 1;
     }
-    state = await readState(commands, { repo, artifact, hasProposals: proposals.length > 0 });
+    state = await readState(commands, { repo, artifact, hasProposals: proposals.length > 0, today });
   }
   const steps = planPublish({ listChanged, crossed, proposals, today, ...state });
   const bodies = renderBodies({ repo, today, summary: readText(path.join(artifact, 'summary.md')), proposals, crossed });
@@ -416,7 +492,7 @@ export async function main(argv, {
   for (const step of steps) log(JSON.stringify(step));
   if (dryRun) {
     for (const [name, text] of Object.entries(bodies)) {
-      if (steps.some((step) => step.bodyFile === name)) log(`\n--- ${name} ---\n${text}`);
+      if (steps.some((step) => step.bodyFile === name || step.fallback?.bodyFile === name)) log(`\n--- ${name} ---\n${text}`);
     }
     return 0;
   }
@@ -425,7 +501,7 @@ export async function main(argv, {
   try {
     for (const [name, text] of Object.entries(bodies)) fs.writeFileSync(path.join(work, name), text);
     const { outcome } = await runPublish(steps, { exec, repo, artifact, work, root });
-    log(`Done: ${outcome === 'none' ? 'nothing to review this week' : `an ${outcome} waits for the owner`}.`);
+    log({ none: 'Done: nothing to review this week.', issue: 'Done: an issue waits for the owner.', pr: 'Done: a pull request waits for the owner.' }[outcome]);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

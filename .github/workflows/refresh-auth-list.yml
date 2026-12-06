@@ -1,8 +1,8 @@
 name: Refresh the sign-in provider list
 
 # Every week this reads the sources that data/auth-providers.json names and regenerates the
-# sign-in provider list. A change is proposed on a bot branch for the owner to review. Nothing
-# is merged here: the owner merges every change.
+# sign-in provider list. A change is proposed on a bot branch, in a pull request for the owner
+# to review. Nothing is merged here: the owner merges every change.
 
 on:
   schedule:
@@ -76,6 +76,9 @@ jobs:
     permissions:
       contents: write
       issues: write
+      pull-requests: write
+      # To start ci.yml on the bot's branch: a pull request opened with this token starts none.
+      actions: write
     steps:
       - uses: actions/checkout@v7
         with:

@@ -15,11 +15,11 @@ function job(name) {
   assert.ok(found, `job ${name}`);
   return found[1];
 }
-// The mapping under a key at a given indent, as trimmed lines.
+// The mapping under a key at a given indent, as trimmed lines without the comments.
 function mapping(text, key, indent) {
   const found = new RegExp(`^ {${indent}}${key}:\\n((?: {${indent + 2}}.*\\n)+)`, 'm').exec(text);
   assert.ok(found, key);
-  return found[1].split('\n').filter(Boolean).map((line) => line.trim());
+  return found[1].split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#'));
 }
 // What each `run:` step runs, with a block's lines joined by newlines.
 function runs(text) {
@@ -51,11 +51,16 @@ test('weekly schedule and workflow_dispatch; both jobs run only in jonathannnty/
   assert.doesNotMatch(text, /^\s*(push|pull_request|pull_request_target|workflow_call|workflow_run|issue_comment):/m);
 });
 
-test('the top level grants nothing; generate has contents: read only; publish has exactly contents: write and issues: write', () => {
+test('the top level grants nothing; generate has contents: read only', () => {
   assert.match(workflow(), /^permissions: \{\}$/m);
   assert.deepEqual(mapping(job('generate'), 'permissions', 4), ['contents: read']);
-  assert.deepEqual(mapping(job('publish'), 'permissions', 4), ['contents: write', 'issues: write']);
-  assert.equal(workflow().match(/permissions:/g).length, 3);
+  assert.equal(workflow().match(/^\s*permissions:/gm).length, 3);
+});
+
+test('publish has exactly contents, issues, pull-requests and actions: write', () => {
+  assert.deepEqual(mapping(job('publish'), 'permissions', 4), ['contents: write', 'issues: write', 'pull-requests: write', 'actions: write']);
+  // No job asks for everything, or for a permission by another route.
+  assert.doesNotMatch(workflow(), /write-all|read-all|id-token|secrets\./);
 });
 
 test('every job has timeout-minutes, and every checkout is actions/checkout@v7 with persist-credentials: false', () => {

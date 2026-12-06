@@ -40,8 +40,17 @@ const CROSSED_HEALTH = {
   sources: {},
 };
 const PROPOSALS = [{ host: GONE, nx: 8, lastOk: '2026-10-05' }];
+const PR_URL = `https://github.com/${REPO}/pull/42`;
+const ISSUE_TITLE = 'Sign-in provider list: a refresh is ready for review (2026-12-07)';
+// What a refused pull request falls back to, and the step that carries it.
+const FALLBACK = { do: 'issue', kind: 'list', number: null, title: ISSUE_TITLE, bodyFile: 'list-issue.md' };
+const createPr = (fallback = FALLBACK) => ({
+  do: 'create-pr', branch: LIST_BRANCH, title: LIST_SUBJECT, bodyFile: 'list-pr.md', label: 'auth-list', fallback,
+});
+const DISPATCH = { do: 'dispatch-ci', branch: LIST_BRANCH };
+const REFUSED = { code: 1, stderr: 'pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)\n' };
 const NOTHING = {
-  listChanged: false, crossed: [], proposals: [], removalsChanged: false, today: TODAY, openListIssue: null, openRemovalIssue: null,
+  listChanged: false, crossed: [], proposals: [], removalsChanged: false, today: TODAY, openListIssue: null, openRemovalIssue: null, openPr: null,
 };
 
 function tmpDir(t) {
@@ -100,14 +109,15 @@ const crossingArtifact = (t, options = {}) => artifact(t, {
   list: ['login.alpha.test', GONE], removals: ['login.alpha.test'], crossed: JSON.parse(fixture('crossed.json')), health: CROSSED_HEALTH, ...options,
 });
 
-// What git and gh answer when a test says nothing else: no bot branch, no open issue.
+// What git and gh answer when a test says nothing else: no bot branch, no open issue, no open pull request.
 const ANSWERS = [
   [/^git rev-parse HEAD$/, { stdout: `${BASE}\n` }],
   [/^git rev-parse --verify --quiet /, { code: 1 }],
   [/^git hash-object /, { stdout: `${BLOB}\n` }],
   [/^git mktree$/, { stdout: `${TREE}\n` }],
   [/ commit-tree /, { stdout: `${COMMIT}\n` }],
-  [/^gh issue list /, { stdout: '[]\n' }],
+  [/^gh (issue|pr) list /, { stdout: '[]\n' }],
+  [/^gh pr create /, { stdout: `${PR_URL}\n` }],
   [/^gh issue create /, { stdout: `https://github.com/${REPO}/issues/7\n` }],
 ];
 
@@ -173,13 +183,13 @@ test('no list change and no new crossing: only the health branch is pushed', asy
   assert.deepEqual(same.lines(/mktree|commit-tree|^git push/), []);
 });
 
-test('a changed list: bot/auth-list-20261207 is pushed with exactly the three files, and one auth-list issue is opened, or the open one updated, with the compare link; no pull request is opened', async (t) => {
+test('a changed list: a pull request is opened with the summary and label auth-list, and ci.yml is dispatched on the branch', async (t) => {
   const steps = planPublish({ ...NOTHING, listChanged: true });
-  const title = 'Sign-in provider list: a refresh is ready for review (2026-12-07)';
   assert.deepEqual(steps, [
     { do: 'label', name: 'auth-list' },
     { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
-    { do: 'issue', kind: 'list', number: null, title, bodyFile: 'list-issue.md' },
+    createPr(),
+    DISPATCH,
     { do: 'push-health' },
   ]);
 
@@ -197,27 +207,117 @@ test('a changed list: bot/auth-list-20261207 is pushed with exactly the three fi
   for (const name of LIST_FILES) assert.equal(read(path.join(run.root, name)), read(path.join(dir, 'list', name)));
   assert.ok(read(path.join(run.root, DATA)).includes('"login.alpha.test"'));
 
-  const issues = run.calls.filter((call) => /^gh issue (create|edit)/.test(call.line));
-  assert.equal(issues.length, 1);
-  assert.deepEqual(issues[0].args, [
-    'issue', 'create', '--repo', REPO, '--title', title, '--body-file', path.join(run.work, 'list-issue.md'), '--label', 'auth-list',
+  const created = run.calls.filter((call) => /^gh pr /.test(call.line));
+  assert.equal(created.length, 1);
+  assert.deepEqual(created[0].args, [
+    'pr', 'create', '--repo', REPO, '--base', 'master', '--head', LIST_BRANCH, '--title', LIST_SUBJECT,
+    '--body-file', path.join(run.work, 'list-pr.md'), '--label', 'auth-list',
   ]);
-  const body = read(option(issues[0], '--body-file'));
-  assert.ok(body.startsWith(
-    'The weekly job refreshed the sign-in provider list and its tests passed. Branch `bot/auth-list-20261207` is ready for review: '
-    + 'https://github.com/jonathannnty/cookie-jar/compare/master...bot/auth-list-20261207?expand=1\n\n',
-  ));
-  assert.ok(body.endsWith(SUMMARY));
-  assert.deepEqual(run.lines(/^gh pr /), []);
-  assert.deepEqual(run.result, { outcome: 'issue' });
+  assert.equal(read(option(created[0], '--body-file')), SUMMARY);
+  // A pull request opened with the job's token starts no workflow, so CI is started by hand:
+  // after the push, and after the pull request exists.
+  const lines = run.lines();
+  const dispatched = lines.indexOf(`gh workflow run ci.yml --repo ${REPO} --ref ${LIST_BRANCH}`);
+  assert.ok(dispatched > lines.indexOf(created[0].line) && lines.indexOf(created[0].line) > lines.findIndex((line) => line.startsWith('git push --force')));
+  // No issue, and nothing that merges, approves or reviews.
+  assert.deepEqual(run.lines(/^gh issue |merge|approve|review/), []);
+  assert.deepEqual(run.result, { outcome: 'pr' });
+});
 
-  // With an issue already open, that one is updated in place.
-  const again = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12 });
-  assert.deepEqual(again[2], { do: 'issue', kind: 'list', number: 12, title, bodyFile: 'list-issue.md' });
-  const rerun = await publish(t, again, { dir });
-  assert.deepEqual(rerun.lines(/^gh issue /), [
-    `gh issue edit 12 --repo ${REPO} --title ${title} --body-file ${path.join(rerun.work, 'list-issue.md')}`,
+test('pull request creation refused: one auth-list issue is opened, or the open one updated, naming the branch and its compare link; no dispatch', async (t) => {
+  const dir = artifact(t, { list: ['login.alpha.test'] });
+  const steps = planPublish({ ...NOTHING, listChanged: true });
+  const refusals = [REFUSED, { code: 1, stderr: 'GraphQL: Resource not accessible by integration (createPullRequest)' }];
+  for (const refusal of refusals) {
+    const run = await publish(t, steps, { dir, answers: [[/^gh pr create/, refusal]] });
+    const issues = run.calls.filter((call) => /^gh issue /.test(call.line));
+    assert.equal(issues.length, 1);
+    assert.deepEqual(issues[0].args, [
+      'issue', 'create', '--repo', REPO, '--title', ISSUE_TITLE, '--body-file', path.join(run.work, 'list-issue.md'), '--label', 'auth-list',
+    ]);
+    const body = read(option(issues[0], '--body-file'));
+    assert.ok(body.startsWith(
+      "The weekly job could not open a pull request: the repository setting 'Allow GitHub Actions to create and approve pull requests' is off.\n\n"
+      + 'The weekly job refreshed the sign-in provider list and its tests passed. Branch `bot/auth-list-20261207` is ready for review: '
+      + 'https://github.com/jonathannnty/cookie-jar/compare/master...bot/auth-list-20261207?expand=1\n\n',
+    ));
+    assert.ok(body.endsWith(SUMMARY));
+    assert.deepEqual(run.lines(/^gh workflow/), []);
+    // The branch is there for the owner, and the health file is still recorded.
+    assert.deepEqual(run.lines(/^git push/), [
+      `git push --force origin HEAD:refs/heads/${LIST_BRANCH}`,
+      `git push origin ${COMMIT}:refs/heads/bot/auth-health`,
+    ]);
+    assert.deepEqual(run.result, { outcome: 'issue' });
+  }
+
+  // With an issue already open, that one is updated in place. The older pull request and
+  // the issue stay open: there is no new pull request to point them to.
+  const again = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12, openPr: { number: 30, branch: 'bot/auth-list-20261130' } });
+  const rerun = await publish(t, again, { dir, answers: [[/^gh pr create/, REFUSED]] });
+  assert.deepEqual(rerun.lines(/^gh (issue|workflow) |^gh pr close/), [
+    `gh issue edit 12 --repo ${REPO} --title ${ISSUE_TITLE} --body-file ${path.join(rerun.work, 'list-issue.md')}`,
   ]);
+
+  // Any other failure is a failure: no issue hides it.
+  for (const stderr of ['HTTP 502: Bad Gateway', 'a pull request for branch "bot/auth-list-20261207" into branch "master" already exists']) {
+    const fake = fakeExec([[/^gh pr create/, { code: 1, stderr }]]);
+    await assert.rejects(runPublish(steps, { exec: fake.exec, repo: REPO, artifact: dir, work: tmpDir(t), root: checkout(t) }), /gh pr create .* failed \(exit 1\)/);
+    assert.deepEqual(fake.lines(/^gh issue /), []);
+  }
+  // A pull request that gh does not name cannot be linked or checked.
+  const unnamed = fakeExec([[/^gh pr create/, { stdout: 'Warning: 1 uncommitted change\n' }]]);
+  await assert.rejects(runPublish(steps, { exec: unnamed.exec, repo: REPO, artifact: dir, work: tmpDir(t), root: checkout(t) }), /did not name the pull request/);
+});
+
+test('an older open bot pull request is closed as superseded, with a link to the new one', async (t) => {
+  const steps = planPublish({ ...NOTHING, listChanged: true, openPr: { number: 30, branch: 'bot/auth-list-20261130' } });
+  assert.deepEqual(steps, [
+    { do: 'label', name: 'auth-list' },
+    { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
+    createPr(),
+    DISPATCH,
+    { do: 'close-pr', number: 30, comment: "Superseded by {pr}, which holds this week's list." },
+    { do: 'push-health' },
+  ]);
+  const run = await publish(t, steps, { dir: artifact(t, { list: ['login.alpha.test'] }) });
+  const lines = run.lines(/^gh pr /);
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /^gh pr create .* --head bot\/auth-list-20261207 /);
+  assert.equal(lines[1], `gh pr close 30 --repo ${REPO} --comment Superseded by ${PR_URL}, which holds this week's list.`);
+  assert.deepEqual(run.result, { outcome: 'pr' });
+});
+
+test('the removal branch never gets a pull request from the bot', async (t) => {
+  const crossing = { crossed: [GONE], proposals: PROPOSALS, removalsChanged: true };
+  const inputs = [
+    crossing,
+    { ...crossing, listChanged: true },
+    { ...crossing, listChanged: true, openPr: { number: 30, branch: 'bot/auth-list-20261130' } },
+    { ...crossing, openPr: { number: 30, branch: 'bot/auth-removals' } },
+    { proposals: PROPOSALS, openRemovalIssue: 5, openPr: { number: 42, branch: LIST_BRANCH } },
+  ];
+  for (const input of inputs) {
+    const steps = planPublish({ ...NOTHING, ...input });
+    assert.ok(steps.some((step) => step.do === 'push-branch' && step.branch === 'bot/auth-removals'));
+    for (const step of steps) {
+      if (['create-pr', 'dispatch-ci'].includes(step.do)) assert.equal(step.branch, LIST_BRANCH);
+      if (step.do === 'close-pr') assert.equal(step.number, 30);
+    }
+    // Without a list change, nothing is done to any pull request.
+    if (!input.listChanged) assert.deepEqual(steps.filter((step) => /pr|ci/.test(step.do)), []);
+  }
+
+  const dir = crossingArtifact(t);
+  const alone = await publish(t, planPublish({ ...NOTHING, ...crossing }), { dir, proposals: PROPOSALS, crossed: [GONE] });
+  assert.deepEqual(alone.lines(/^gh (pr|workflow) /), []);
+  assert.deepEqual(alone.lines(/^git push --force/), ['git push --force origin HEAD:refs/heads/bot/auth-removals']);
+
+  const both = await publish(t, planPublish({ ...NOTHING, ...crossing, listChanged: true }), { dir, proposals: PROPOSALS, crossed: [GONE] });
+  assert.equal(both.lines(/^gh pr create /).length, 1);
+  for (const line of both.lines(/^gh (pr|workflow) /)) assert.ok(!line.includes('auth-removals'), line);
+  // The removal waits in its issue, even when the list's pull request was opened.
+  assert.equal(both.lines(/^gh issue create .* --label auth-list-removal$/).length, 1);
 });
 
 test("the branch commit's body is the summary, so a pull request opened from the compare link starts with it", async (t) => {
@@ -228,29 +328,70 @@ test("the branch commit's body is the summary, so a pull request opened from the
   assert.deepEqual(messages, [`${LIST_SUBJECT}\n\n${SUMMARY}`, `${REMOVAL_SUBJECT}\n\n${REMOVAL_SUMMARY}`]);
 });
 
-test('a re-run the same day reuses the branch and the open issue: nothing is duplicated', async (t) => {
+test('a re-run the same day reuses the branch and the open pull request: nothing is duplicated', async (t) => {
+  // The plan: the force-push updates the open pull request, and CI is started again, because a
+  // push made with the job's token starts no workflow either.
+  assert.deepEqual(planPublish({ ...NOTHING, listChanged: true, openPr: { number: 42, branch: LIST_BRANCH } }), [
+    { do: 'label', name: 'auth-list' },
+    { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
+    DISPATCH,
+    { do: 'push-health' },
+  ]);
+
   const dir = artifact(t, { list: ['login.alpha.test'] });
   const root = checkout(t);
-  const open = [[/^gh issue list .*--label auth-list /, { stdout: '[{"number":12}]\n' }]];
+  // Each run starts from a fresh checkout, as each job does.
   const run = async (answers) => {
+    for (const name of LIST_FILES) put(root, name, read(path.join(ROOT, name)));
     const fake = fakeExec(answers);
     const code = await main(['--artifact', dir], { env: { GITHUB_REPOSITORY: REPO }, exec: fake.exec, log() {}, root, today: TODAY });
     assert.equal(code, 0);
     return fake;
   };
   const first = await run([]);
-  assert.deepEqual(first.lines(/^gh issue (create|edit)/).map((line) => line.split(' ').slice(0, 3).join(' ')), ['gh issue create']);
+  assert.equal(first.lines(/^gh pr create /).length, 1);
 
-  // The second run finds the first one's issue. The checkout is fresh, as in a new job.
-  for (const name of LIST_FILES) put(root, name, read(path.join(ROOT, name)));
-  const second = await run(open);
-  assert.deepEqual(second.lines(/^gh issue list/), [
+  // The second run finds the first one's pull request. Someone else's pull request that
+  // carries the label is not the bot's.
+  const open = JSON.stringify([{ number: 50, headRefName: 'feature/x' }, { number: 42, headRefName: LIST_BRANCH }]);
+  const second = await run([[/^gh pr list /, { stdout: open }]]);
+  assert.deepEqual(second.lines(/^gh (pr|issue) list/), [
     `gh issue list --repo ${REPO} --label auth-list --state open --json number`,
     `gh issue list --repo ${REPO} --label auth-list-removal --state open --json number`,
+    `gh pr list --repo ${REPO} --label auth-list --state open --json number,headRefName`,
   ]);
-  assert.deepEqual(second.lines(/^gh issue (create|edit)/).map((line) => line.split(' ').slice(0, 4).join(' ')), ['gh issue edit 12']);
+  assert.deepEqual(second.lines(/^gh (pr|issue) (create|edit|close)/), []);
   assert.deepEqual(second.lines(/^git push --force/), first.lines(/^git push --force/));
   assert.deepEqual(second.lines(/^git push --force/), [`git push --force origin HEAD:refs/heads/${LIST_BRANCH}`]);
+  assert.deepEqual(second.lines(/^gh workflow/), [`gh workflow run ci.yml --repo ${REPO} --ref ${LIST_BRANCH}`]);
+
+  // Only the bot's branches count: with nothing but another pull request open, one is opened.
+  const other = await run([[/^gh pr list /, { stdout: JSON.stringify([{ number: 50, headRefName: 'feature/x' }]) }]]);
+  assert.equal(other.lines(/^gh pr create /).length, 1);
+  assert.deepEqual(other.lines(/^gh pr close/), []);
+});
+
+test('a pull request opened while a fallback issue is open closes that issue with a link', async (t) => {
+  const steps = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12 });
+  assert.deepEqual(steps, [
+    { do: 'label', name: 'auth-list' },
+    { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
+    createPr({ ...FALLBACK, number: 12 }),
+    DISPATCH,
+    { do: 'close-issue', number: 12, comment: 'The weekly job opened {pr} for this list.' },
+    { do: 'push-health' },
+  ]);
+  const dir = artifact(t, { list: ['login.alpha.test'] });
+  const run = await publish(t, steps, { dir });
+  assert.deepEqual(run.lines(/^gh issue /), [`gh issue close 12 --repo ${REPO} --comment The weekly job opened ${PR_URL} for this list.`]);
+  assert.ok(run.lines().indexOf(run.lines(/^gh issue close/)[0]) > run.lines().indexOf(run.lines(/^gh pr create/)[0]));
+
+  // Refused again: the issue is updated, and stays open.
+  const refused = await publish(t, steps, { dir, answers: [[/^gh pr create/, REFUSED]] });
+  assert.deepEqual(refused.lines(/^gh issue /).map((line) => line.split(' ').slice(0, 4).join(' ')), ['gh issue edit 12']);
+  // A pull request that was only updated closes nothing.
+  const updated = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12, openPr: { number: 42, branch: LIST_BRANCH } });
+  assert.deepEqual(updated.filter((step) => step.do.startsWith('close')), []);
 });
 
 test('a host first crossing the threshold: bot/auth-removals is pushed without it, and the removal issue is opened or updated, naming it with its weeks of failure', async (t) => {
@@ -431,7 +572,9 @@ test('no token appears in any command argument or URL', async (t) => {
   });
   assert.equal(code, 0);
   assert.ok(fake.lines(/^git push/).length >= 3);
-  assert.ok(fake.lines(/^gh issue create/).length >= 2);
+  assert.equal(fake.lines(/^gh issue create/).length, 1);
+  assert.equal(fake.lines(/^gh pr create/).length, 1);
+  assert.equal(fake.lines(/^gh workflow run/).length, 1);
   for (const call of fake.calls) {
     const said = `${call.line}\n${call.input ?? ''}`;
     assert.ok(!said.includes(token), call.line);
@@ -450,6 +593,7 @@ test('any gh or git failure fails the run', async (t) => {
   const steps = planPublish({ ...NOTHING, listChanged: true, crossed: [GONE], proposals: PROPOSALS, removalsChanged: true });
   const failing = [
     /^gh label create/, /^git checkout/, /^git add/, / commit -F /, /^git push --force/, /^gh issue create/,
+    /^gh pr create/, /^gh workflow run/,
     /^git hash-object/, /^git mktree/, / commit-tree /, /^git push origin/,
   ];
   for (const pattern of failing) {
@@ -464,6 +608,10 @@ test('any gh or git failure fails the run', async (t) => {
     publish(t, steps, { dir, proposals: PROPOSALS, crossed: [GONE], answers: [[/^git rev-parse --verify/, { code: 128, stderr: 'fatal: not a git repository' }]] }),
     /failed \(exit 128\)/,
   );
+  const closing = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12, openPr: { number: 30, branch: 'bot/auth-list-20261130' } });
+  for (const pattern of [/^gh pr close/, /^gh issue close/]) {
+    await assert.rejects(publish(t, closing, { dir, answers: [[pattern, { code: 1, stderr: 'fatal: it broke' }]] }), /failed \(exit 1\): fatal: it broke$/, String(pattern));
+  }
   // So is a command that could not be started.
   const broken = async () => { throw new Error('spawn gh ENOENT'); };
   await assert.rejects(runPublish(steps, { exec: broken, repo: REPO, artifact: dir, work: tmpDir(t), root: checkout(t) }), /spawn gh ENOENT/);
@@ -495,10 +643,15 @@ test('--dry-run prints the steps and runs no command', async (t) => {
   const out = printed.join('\n');
   assert.ok(out.includes(JSON.stringify({ do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT })));
   assert.ok(out.includes(JSON.stringify({ do: 'push-branch', branch: 'bot/auth-removals', from: 'removals', subject: REMOVAL_SUBJECT })));
-  assert.ok(out.includes('"do":"issue","kind":"list","number":null'));
+  // It plans as if no pull request and no issue were open.
+  assert.ok(out.includes(JSON.stringify(createPr())));
+  assert.ok(out.includes(JSON.stringify(DISPATCH)));
+  assert.ok(!out.includes('"do":"close-'));
   assert.ok(out.includes('"do":"issue","kind":"removal","number":null'));
   assert.ok(out.includes('{"do":"push-health"}'));
-  // The bodies are printed too: the removal issue names the host.
+  // The bodies are printed too: the pull request's, the issue it falls back to, and the
+  // removal issue, which names the host.
+  for (const name of ['list-pr.md', 'list-issue.md', 'removal-issue.md']) assert.ok(out.includes(`--- ${name} ---`), name);
   assert.ok(out.includes('- `gone.example.test`: 8 weeks of DNS failure, last good 2026-10-05 (new this week)'));
   // Nothing was copied into the checkout.
   for (const name of LIST_FILES) assert.equal(read(path.join(root, name)), read(path.join(ROOT, name)));
