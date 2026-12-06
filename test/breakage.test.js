@@ -276,6 +276,61 @@ test('B10: a 2-site cycle revisited 3 times in 2 min, with one cookie deleted tw
   }
 });
 
+// Ruling A: R2(b) counts only commits nobody drove. Each step is [site, more]; the cookie
+// 'name' of 'site' is set again and deleted on every visit to it. Returns each step's trip.
+function walkSteps(steps, site, name) {
+  const t = tab();
+  return steps.map(([visited, more], n) => {
+    const at = T0 + n * SEC;
+    return t.visit(visited, '/', at, more) || oscillating(site, name)(t, visited, at);
+  });
+}
+
+test('R2(b): a cycle whose every return to A is a forward_back commit never trips', () => {
+  const back = { qualifiers: ['forward_back'] };
+  const steps = [['a.test'], ['b.test'], ['a.test', back], ['b.test'], ['a.test', back], ['b.test'], ['a.test', back], ['b.test']];
+  assert.deepEqual(tripsOf(walkSteps(steps, 'b.test', '_fbp')), []);
+});
+
+test('R2(b): a cycle whose every return to A is typed in the address bar never trips', () => {
+  const typed = { transition: 'typed', qualifiers: ['from_address_bar'] };
+  const steps = [['a.test'], ['b.test'], ['a.test', typed], ['b.test'], ['a.test', typed], ['b.test'], ['a.test', typed], ['b.test']];
+  assert.deepEqual(tripsOf(walkSteps(steps, 'b.test', '_fbp')), []);
+  // Each sign of a person on its own ends the cycle too.
+  const signs = [{ qualifiers: ['from_address_bar'] }, { restored: true },
+    ...['typed', 'auto_bookmark', 'keyword', 'keyword_generated', 'generated', 'start_page'].map((transition) => ({ transition }))];
+  for (const sign of signs) {
+    const one = [['a.test'], ['b.test'], ['a.test', sign], ['b.test'], ['a.test', sign], ['b.test'], ['a.test', sign], ['b.test']];
+    assert.deepEqual(tripsOf(walkSteps(one, 'b.test', '_fbp')), [], JSON.stringify(sign));
+  }
+});
+
+test('R2(b): a commit the person drove starts the count over: the cycle trips after 3 further visits nobody drove', () => {
+  const typed = { transition: 'typed', qualifiers: ['from_address_bar'] };
+  // Without the typed commit, the third visit to A (step 4) would trip.
+  const steps = [['a.test'], ['b.test'], ['a.test'], ['b.test', typed], ['a.test'], ['b.test'], ['a.test'], ['b.test'], ['a.test']];
+  const trips = walkSteps(steps, 'a.test', 'sid');
+  assert.deepEqual(trips.map((trip) => trip !== null), [false, false, false, false, false, false, false, false, true]);
+  assert.deepEqual(trips[8], R2('a.test'));
+  // The person's own commit is not a visit of the new count, wherever it lands.
+  const onA = [['a.test'], ['b.test'], ['a.test', typed], ['b.test'], ['a.test'], ['b.test'], ['a.test'], ['b.test'], ['a.test']];
+  assert.deepEqual(walkSteps(onA, 'a.test', 'sid').map((trip) => trip !== null), [false, false, false, false, false, false, false, false, true]);
+  // Nor is a later commit of the same visit: a person-driven commit on the site the tab is on.
+  const same = [['a.test'], ['b.test'], ['a.test'], ['a.test', typed], ['b.test'], ['a.test'], ['b.test'], ['a.test'], ['b.test'], ['a.test']];
+  assert.deepEqual(walkSteps(same, 'a.test', 'sid').map((trip) => trip !== null), [false, false, false, false, false, false, false, false, false, true]);
+});
+
+test('R2(b): plain link and form_submit commits with no qualifiers form a cycle that trips', () => {
+  for (const transition of ['link', 'form_submit']) {
+    const more = { transition, qualifiers: [] };
+    const steps = [['a.test', more], ['b.test', more], ['a.test', more], ['b.test', more], ['a.test', more]];
+    assert.deepEqual(tripsOf(walkSteps(steps, 'a.test', 'sid')), [R2('a.test')], transition);
+  }
+  // With redirect qualifiers too, as the B10 cycle above.
+  const redirect = { qualifiers: ['server_redirect'] };
+  assert.deepEqual(tripsOf(walkSteps([['a.test', redirect], ['b.test', redirect], ['a.test', redirect], ['b.test', redirect], ['a.test', redirect]], 'a.test', 'sid')), [R2('a.test')]);
+});
+
 test('B10: SSO and 3-D Secure chains never trip', () => {
   const chains = {
     sso: 'https://idp.test/oauth2/authorize?client_id=app&response_type=code&redirect_uri=https%3A%2F%2Fa.test%2Fcallback',

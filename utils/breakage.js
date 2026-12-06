@@ -10,11 +10,13 @@
 //
 // A tab's window (emptyTab), fed by onEvent:
 //   reloads: [{ key, at }]                 the reload commits R1 counts; at most 10
-//   chain:   [{ site, at, signal }]        the sites the tab's top frame went through, a site
+//   chain:   [{ site, at, signal, driven }] the sites the tab's top frame went through, a site
 //                                          committing itself again being one visit (`at` is
 //                                          its first commit); `signal` when a commit of the
-//                                          visit was a sign-in or payment URL; at most 10.
-//                                          Its last entry is the tab's top site now
+//                                          visit was a sign-in or payment URL, `driven` when
+//                                          the person drove one (R2(b) starts over after
+//                                          it); at most 10. Its last entry is the tab's top
+//                                          site now
 //   cookies: [{ site, name, change, at }]  Cookie Jar's deletions, and the sets that
 //                                          followed one; at most 50, three for a cookie
 //   engine:  [{ site, platform, at }]      banners the engine finished; at most 10
@@ -59,6 +61,8 @@ const CookieJarBreakage = (() => {
   const KEY_CHARS = 256;
 
   const REDIRECT_LIMIT = 'net::ERR_TOO_MANY_REDIRECTS';
+  // webNavigation transition types that only a person makes.
+  const DRIVEN_TRANSITIONS = new Set(['typed', 'auto_bookmark', 'keyword', 'keyword_generated', 'generated', 'start_page']);
   const KINDS = { standDown: ['R1', 'R2'], banners: ['R3', 'R4'] };
   const KIND_OF = { R1: 'standDown', R2: 'standDown', R3: 'banners', R4: 'banners' };
   const PAGE_REASONS = { 'page-covered': 'auto-page-covered', 'page-locked': 'auto-page-locked', 'page-blank': 'auto-page-covered' };
@@ -82,11 +86,21 @@ const CookieJarBreakage = (() => {
     return CookieJarAuth.classifyUrl(url).isAuth || CookieJarSigninList.matchPage(url) !== null || CookieJarAuth.isPaymentUrl(url);
   }
 
+  // Whether the person drove a commit: Back or Forward, the address bar, a bookmark, a
+  // search from the address bar, the start page, or a page restored. A link or a form may
+  // be the page's own doing, so they are not signs of a person.
+  function personDrove(event) {
+    const qualifiers = event.qualifiers || [];
+    return qualifiers.includes('forward_back') || qualifiers.includes('from_address_bar')
+      || DRIVEN_TRANSITIONS.has(event.transition) || Boolean(event.restored);
+  }
+
   // The chain after a commit on `site`.
-  function chainAfter(chain, site, at, signal) {
+  function chainAfter(chain, site, at, signal, driven) {
     const last = chain.at(-1);
-    if (!last || last.site !== site) return [...chain, { site, at, signal }].slice(-MAX_CHAIN);
-    return signal && !last.signal ? [...chain.slice(0, -1), { ...last, signal: true }] : chain;
+    if (!last || last.site !== site) return [...chain, { site, at, signal, driven }].slice(-MAX_CHAIN);
+    if ((!signal || last.signal) && (!driven || last.driven)) return chain;
+    return [...chain.slice(0, -1), { ...last, signal: last.signal || signal, driven: last.driven || driven }];
   }
 
   // The cookie events after one more. A set is kept only when it follows a deletion of that
@@ -104,10 +118,12 @@ const CookieJarBreakage = (() => {
   // The start of the cycle `site` is in at `at`: the first of its last LOOP_VISITS visits in
   // the last LOOP_MS, when 2 or 3 sites were visited from then on. null when there is none,
   // and when a commit in that time was a sign-in or payment URL. A site committing itself
-  // again is one visit, so it never makes a cycle.
+  // again is one visit, so it never makes a cycle. A commit the person drove ends a cycle:
+  // only the visits after the last such one count, and its own visit is not one of them.
   function cycleStart(chain, site, at) {
-    const recent = chain.filter((c) => at - c.at <= LOOP_MS);
-    if (recent.some((c) => c.signal)) return null;
+    const inTime = chain.filter((c) => at - c.at <= LOOP_MS);
+    if (inTime.some((c) => c.signal)) return null;
+    const recent = inTime.slice(inTime.findLastIndex((c) => c.driven) + 1);
     const visits = recent.filter((c) => c.site === site);
     if (visits.length < LOOP_VISITS) return null;
     const first = visits.at(-LOOP_VISITS);
@@ -146,7 +162,7 @@ const CookieJarBreakage = (() => {
     const { site, at } = event;
     const next = { ...win, loaded: false };
     if (!site) return { win: next, trip: null };
-    next.chain = chainAfter(win.chain, site, at, carriesSignal(event.url));
+    next.chain = chainAfter(win.chain, site, at, carriesSignal(event.url), personDrove(event));
     // A reload by the browser of a page that had loaded. Not counted: back or forward, and
     // the first commit after a session restore or a tab discard, which commit as reloads.
     const reload = event.transition === 'reload' && !(event.qualifiers || []).includes('forward_back')
