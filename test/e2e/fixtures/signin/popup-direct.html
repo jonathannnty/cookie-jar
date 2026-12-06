@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Acme</title>
+<!-- oauth-popup-direct (story B1): an app on app.test that opens the provider's sign-in page
+     itself in a popup, as "Sign in with Google" does: window.open(<sign-in URL>, 'x',
+     'width=500,height=600'), with no about:blank first. The sign-in URL is this page on
+     idp.test with OAuth's client_id and response_type; its redirect_uri is the app's
+     callback. As the popup opens, the app's tag sets a tracker-named cookie of the app's own,
+     _fbp (window.__setAt: when). The provider's page has no field to fill, and nothing in it
+     is clicked: a provider that knows Priya already. It shows a Truyo-shaped consent banner,
+     which the engine's "truyo" rule recognises, and ?wait=<ms> after it loads (3 s by
+     default) it sends the popup on, through a server redirect (/_/redirect), to the
+     redirect_uri with code and state. The app's callback, /_/needs, lets the sign-in finish
+     only with the app's _fbp: to ?view=cb, which tells the app (postMessage) and closes the
+     popup, else to ?view=failed, which tells the app the sign-in failed. The app shows
+     "Signed in as Priya" or "Sign-in failed". -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main id="app" hidden>
+  <h1 id="state">Signed out</h1>
+  <p><button id="signin" type="button">Sign in with IdP</button></p>
+</main>
+<main id="provider" hidden>
+  <h1>Signing you in to Acme</h1>
+  <p>Continuing as Priya.</p>
+</main>
+<main id="failed" hidden>
+  <h1>Sign-in failed</h1>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  const params = new URLSearchParams(location.search);
+  const view = params.get('view');
+  const enc = encodeURIComponent;
+  const app = `http://app.test:${location.port}`;
+  const idp = `http://idp.test:${location.port}`;
+  const page = '/signin/popup-direct.html';
+
+  function insertBanner() {
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  }
+
+  if (params.has('response_type')) {
+    // The provider's sign-in page.
+    document.getElementById('provider').hidden = false;
+    insertBanner();
+    const back = `${params.get('redirect_uri')}&code=c1&state=${enc(params.get('state'))}`;
+    const wait = Number(params.get('wait')) > 0 ? Number(params.get('wait')) : 3000;
+    setTimeout(() => { location.href = `/_/redirect?to=${enc(back)}`; }, wait);
+  } else if (!view) {
+    // The app.
+    document.getElementById('app').hidden = false;
+    const state = document.getElementById('state');
+    addEventListener('message', (event) => {
+      if (event.origin !== app || !event.data) return;
+      state.textContent = event.data.signedIn === true ? `Signed in as ${event.data.name}` : 'Sign-in failed';
+    });
+    document.getElementById('signin').addEventListener('click', () => {
+      const callback = `${app}/_/needs?cookie=_fbp&ok=${enc(`${page}?view=cb`)}&fail=${enc(`${page}?view=failed`)}`;
+      const wait = params.get('wait') ? `&wait=${enc(params.get('wait'))}` : '';
+      window.open(`${idp}${page}?client_id=acme&response_type=code&redirect_uri=${enc(callback)}&state=s1${wait}`, 'x', 'width=500,height=600');
+      document.cookie = `_fbp=fb.1.1700000000000.555; path=/; max-age=${60 * 60 * 24 * 365}`;
+      window.__setAt = Date.now();
+    });
+  }
+  if (view === 'cb') {
+    window.opener.postMessage({ signedIn: true, name: 'Priya' }, app);
+    window.close();
+  }
+  if (view === 'failed') {
+    document.getElementById('failed').hidden = false;
+    window.opener.postMessage({ signedIn: false }, app);
+  }
+</script>
+</body>
+</html>

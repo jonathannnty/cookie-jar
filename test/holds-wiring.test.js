@@ -1034,6 +1034,72 @@ test('a popup whose page has no window.opener (COOP) still sends its evidence an
   assert.deepEqual(names(await h.forTab(1)), ['signin-hold']);
 });
 
+// The common "Sign in with Google" popup: window.open with the provider's sign-in page itself.
+// No POPUP_EVIDENCE comes from it: content.js never runs on a listed provider's host, and a
+// provider's page may show no field to fill. Then the sign-in URL commit is the evidence that
+// adds the opener's site (B1). popupAt(url) has tab 1, on app.test, open tab 5 in a popup
+// window at url, which commits there a second later (ready as for navigate), and nothing else.
+async function popupAt(url, { ready = true } = {}) {
+  const h = setup();
+  await h.navigate(1, APP);
+  const openedAt = h.clock.now();
+  await h.open(5, { url });
+  await h.clock.advance(SEC);
+  const at = h.clock.now();
+  await h.navigate(5, url, { ready });
+  return { h, openedAt, at };
+}
+
+test("a popup whose first page is a sign-in URL, with no POPUP_EVIDENCE, holds its site as a sign-in (60-minute cap) and the opener as the popup's (30-minute cap)", async () => {
+  const SIGNIN = 'http://idp.test/oauth2/authorize?client_id=app&response_type=code&redirect_uri=http%3A%2F%2Fapp.test%2Fcb&state=s';
+  const { h, openedAt, at } = await popupAt(SIGNIN);
+  assert.equal(h.bg.get('CookieJarAuth').classifyUrl(SIGNIN).isAuth, true, 'a sign-in URL by its shape');
+  // A sign-in in a popup is a sign-in: its site gets a sign-in hold. The opener's is the popup's.
+  assert.deepEqual(h.holds().regular.holds, {
+    'idp.test': { kind: 'signin', since: at, until: at + 15 * MIN, cap: at + 60 * MIN },
+    'app.test': { kind: 'popup', since: at, until: at + 15 * MIN, cap: openedAt + 30 * MIN },
+  });
+  assert.deepEqual(h.holds().regular.popups, { 5: { sourceTabId: 1, sourceSite: 'app.test', openedAt, site: 'idp.test', evidence: true } });
+  assert.deepEqual(await h.held('0'), ['app.test', 'idp.test']);
+  assert.deepEqual(names(await h.forTab(1)), ['signin-hold'], 'the opener stands down');
+
+  // Both sites keep their trackers past the grace.
+  await h.setCookie({ name: '_fbp', domain: '.app.test' });
+  await h.setCookie({ name: '_fbp', domain: '.idp.test' });
+  await h.clock.advance(6 * SEC);
+  assert.deepEqual(h.cookies(), ['0|.app.test|_fbp', '0|.idp.test|_fbp']);
+});
+
+test("a popup whose first page is on a listed provider host, where content.js never runs, holds the provider as a sign-in and the opener as the popup's", async () => {
+  const PROVIDER = 'https://accounts.spotify.com/en/login';
+  // A provider's own page: the list names its host, and its URL has no sign-in shape.
+  const { h, openedAt, at } = await popupAt(PROVIDER, { ready: false });
+  assert.equal(h.bg.get('CookieJarAuth').classifyUrl(PROVIDER).isAuth, false);
+  assert.deepEqual(plain(h.bg.get('CookieJarSigninList').matchPage(PROVIDER)), { tier: 'generated' });
+  assert.deepEqual(h.holds().regular.holds, {
+    'spotify.com': { kind: 'signin', since: at, until: at + 15 * MIN, cap: at + 60 * MIN },
+    'app.test': { kind: 'popup', since: at, until: at + 15 * MIN, cap: openedAt + 30 * MIN },
+  });
+  assert.deepEqual(h.holds().regular.popups, { 5: { sourceTabId: 1, sourceSite: 'app.test', openedAt, site: 'spotify.com', evidence: true } });
+  assert.deepEqual(names(await h.forTab(1)), ['signin-hold'], 'the opener stands down');
+  await h.setCookie({ name: '_fbp', domain: '.app.test' });
+  await h.clock.advance(6 * SEC);
+  assert.deepEqual(h.cookies(), ['0|.app.test|_fbp']);
+});
+
+test('a popup whose first page is an ordinary page on another site, with no evidence, holds that site 2 minutes and not the opener', async () => {
+  const { h, openedAt, at } = await popupAt(IDP_PAGE);
+  assert.deepEqual(h.holds().regular.holds, { 'idp.test': { kind: 'popup', since: at, until: at + 2 * MIN, cap: openedAt + 30 * MIN } });
+  assert.deepEqual(h.holds().regular.popups, { 5: { sourceTabId: 1, sourceSite: 'app.test', openedAt, site: 'idp.test', evidence: false } });
+  assert.deepEqual(await h.held('0'), ['idp.test']);
+  assert.deepEqual(names(await h.forTab(1)), [], 'the opener is not held');
+  // The opener's tracker goes; the popup's site keeps its own for its 2 minutes.
+  await h.setCookie({ name: '_fbp', domain: '.app.test' });
+  await h.setCookie({ name: '_fbp', domain: '.idp.test' });
+  await h.clock.advance(6 * SEC);
+  assert.deepEqual(h.cookies(), ['0|.idp.test|_fbp']);
+});
+
 // Judging a new tab takes Chrome's answers (tabs.get, then windows.get), and its first commit
 // can come before them: the tab is recorded before that commit is judged.
 test('a popup whose first page commits before windows.get has answered is held all the same: 2 minutes', async () => {

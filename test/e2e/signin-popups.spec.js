@@ -1,6 +1,7 @@
 // Sign-in popups (spec 5.6): a popup window a page opens is held from its first web page,
-// for 2 minutes; evidence in it (a sign-in field, the person's click or key) holds it and
-// the opener 15 minutes, and no popup hold outlasts 30 minutes from the popup's opening.
+// for 2 minutes; evidence in it (a sign-in URL, a sign-in field, the person's click or key)
+// holds it and the opener 15 minutes, and no popup hold outlasts 30 minutes from the popup's
+// opening (a sign-in URL's own site is held as any sign-in is).
 // A new tab is no popup. Pages that fake the sign-in shapes hold nothing, or only for a
 // while, and once a hold has ended the site's trackers go. Each scenario has a browser of
 // its own, as in signin.spec.js: holds outlast a scenario.
@@ -107,6 +108,23 @@ const recordCommits = (ctx) => ctx.sw.evaluate(() => {
 });
 const commitsOf = (ctx, tabId) => ctx.sw.evaluate((id) => self.__topCommits[id] || [], tabId);
 
+// From now on the worker keeps each POPUP_EVIDENCE it is sent, with the tab that sent it
+// (evidenceFrom), so a scenario can show that a page sent none.
+const recordEvidence = (ctx) => ctx.sw.evaluate(() => {
+  self.__popupEvidence = [];
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (msg && msg.type === 'POPUP_EVIDENCE') self.__popupEvidence.push({ tabId: sender.tab ? sender.tab.id : null, kind: msg.kind });
+  });
+});
+const evidenceFrom = (ctx, tabId) => ctx.sw.evaluate((id) => self.__popupEvidence.filter((e) => e.tabId === id).map((e) => e.kind), tabId);
+
+// The worker's record of a popup in the regular store, as stored
+// ({sourceTabId, sourceSite, openedAt, site, evidence}); null when it has none.
+const popupRecord = (ctx, tabId) => ctx.sw.evaluate(async (id) => {
+  const { holds } = await chrome.storage.session.get('holds');
+  return holds?.regular?.popups?.[id] ?? null;
+}, tabId);
+
 // The type of the window that holds the tab: 'normal', 'popup', ...
 const windowTypeOf = (ctx, tabId) => ctx.sw.evaluate(async (id) => (await chrome.windows.get((await chrome.tabs.get(id)).windowId)).type, tabId);
 
@@ -166,6 +184,60 @@ test('oauth-popup: a provider popup that opens about:blank first is held from it
   await sleep(GRACE_WAIT);
   assert.ok((await cookiesOn(ctx, 'idp.test'))._gcl_au, 'and 10 s after');
   assert.deepEqual(await heldSites(ctx), ['app.test', 'idp.test']);
+});
+
+test("oauth-popup-direct: a popup opened at the provider's sign-in URL, which sends no evidence, holds the provider and, by that commit, the app within the popup's cap; the sign-in finishes through a server redirect, the engine stands down in the popup, and the app keeps its cookie", { timeout: 120000 }, async (t) => {
+  const ctx = await browser(t);
+  const page = await newPage(t, ctx);
+  // The provider's page sends the popup on 20 s after it loads: time to look at the sign-in.
+  await page.goto(server.url('app.test', '/signin/popup-direct.html?wait=20000'));
+  const opener = await tabIdOf(ctx.sw, page);
+  await recordCommits(ctx);
+  await recordEvidence(ctx);
+  // window.open(<sign-in URL>, 'x', 'width=500,height=600'): no about:blank first.
+  const opening = page.waitForEvent('popup');
+  await page.click('#signin');
+  const popup = await opening;
+  await popup.waitForURL(/\/\/idp\.test:\d+\/signin\/popup-direct\.html\?client_id=acme&response_type=code&/);
+  const popupTab = await tabIdOf(ctx.sw, popup);
+  const signinUrl = popup.url();
+  assert.equal(await windowTypeOf(ctx, popupTab), 'popup');
+  assert.deepEqual(await commitsOf(ctx, popupTab), [signinUrl], 'the sign-in URL is the first page');
+  assert.equal(await ctx.sw.evaluate((url) => CookieJarAuth.classifyUrl(url).isAuth, signinUrl), true, 'a sign-in URL');
+
+  // The popup is recorded, and its sign-in URL commit is the evidence: the provider is held as
+  // a sign-in, and the app, the opener's site, as the popup's, within its 30-minute cap.
+  await waitForHeld(ctx, 'app.test');
+  const holds = await storedHolds(ctx, ['app.test', 'idp.test']);
+  const { openedAt, ...record } = await popupRecord(ctx, popupTab);
+  assert.deepEqual(record, { sourceTabId: opener, sourceSite: 'app.test', site: 'idp.test', evidence: true });
+  assert.equal(holds['idp.test'].kind, 'signin', "the provider's hold is a sign-in's");
+  assert.equal(holds['idp.test'].cap - holds['idp.test'].since, 60 * MIN);
+  assert.equal(holds['app.test'].kind, 'popup', "the opener's hold is the popup's");
+  assert.equal(holds['app.test'].until - holds['app.test'].since, 15 * MIN);
+  assert.equal(holds['app.test'].cap, openedAt + 30 * MIN, "capped 30 minutes from the popup's opening");
+  assert.equal(await modeOf(ctx, opener), 'stand-down', "the opener's page stands down");
+
+  // The engine stands down in the popup: the provider's banner is left as it is.
+  const engine = await waitForSettled(ctx.sw, popupTab);
+  assert.equal(engine.docs[engine.topDocumentId].engine.state, 'disabled');
+  await assertBannerUntouched(ctx, popup, 'provider');
+  // Past the grace, the app's tracker-named cookie, set as the popup opened, is still there,
+  // with the popup still on the sign-in page.
+  await untilAfter(page, '__setAt', GRACE_WAIT);
+  assert.ok((await cookiesOn(ctx, 'app.test'))._fbp, 'app.test keeps _fbp during the sign-in');
+  assert.equal(popup.url(), signinUrl, 'the provider has not sent the popup on yet');
+
+  // The provider sends the popup on, through a server redirect to the app's callback, which
+  // lets the sign-in finish only with the app's _fbp; the callback tells the app and closes.
+  const closing = popup.waitForEvent('close');
+  await page.waitForFunction(() => document.getElementById('state').textContent !== 'Signed out', null, { timeout: 30 * SEC });
+  assert.equal(await page.textContent('#state'), 'Signed in as Priya');
+  await closing;
+  assert.ok((await cookiesOn(ctx, 'app.test'))._fbp, 'app.test keeps _fbp as the popup closes');
+  assert.deepEqual(await evidenceFrom(ctx, popupTab), [], 'the popup sent no POPUP_EVIDENCE');
+  // The record does see evidence: the click on Sign in sent the opener's, which counts for no popup.
+  assert.deepEqual(await evidenceFrom(ctx, opener), ['activation']);
 });
 
 test('new-tab-links: a link with target=_blank, a Ctrl-click, a middle click and window.open without features each open a tab, not a popup; both sites stay active, the engine runs, and b.test\'s tracker goes within 10 s', { timeout: 180000 }, async (t) => {
