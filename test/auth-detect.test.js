@@ -14,6 +14,18 @@ const classify = (url) => JSON.parse(JSON.stringify(A.classifyUrl(url)));
 const corpus = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/auth-urls.json'), 'utf8'));
 const NOT_AUTH = { isAuth: false, signals: [], relatedSites: [] };
 
+// How long `run` takes, in ms: the quickest of three, so that a busy machine (npm test runs
+// the test files side by side) does not read as a slow detector.
+function quickest(run) {
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) {
+    const started = performance.now();
+    run();
+    best = Math.min(best, performance.now() - started);
+  }
+  return best;
+}
+
 // url, wrapped as the `next` of a page on a.test, `times` deep.
 function nest(url, times, param = 'next') {
   let out = url;
@@ -237,7 +249,28 @@ test('only 50 parameters per level and 8 KB of each value are examined', () => {
   // prefix and URL delimiter here is made of.
   assert.deepEqual(classify('https://a.test/?next=%2Fsso%3FSAMLRequest%3Dabc%26x%3D%E0%26y%3D%ZZ%26z%3D%').signals, ['saml', 'nested:next']);
   assert.deepEqual(classify('https://a.test/?openid%2Emode=id_res&x=%E0').signals, ['openid2']);
+  // One bad escape does not leave the run of escapes it ends undecoded.
+  assert.deepEqual(classify('https://a.test/?next=%2Fsso%3FSAMLRequest%3D%E0').signals, ['saml', 'nested:next']);
   assert.deepEqual(classify('https://a.test/?openid%2Emode=id_res%E0').signals, ['openid2']);
+});
+
+test('a name is decoded when it is at most 64 characters as written; a value, when its name is one that is read', () => {
+  const escaped = (text) => [...text].map((c) => `%${c.charCodeAt(0).toString(16)}`).join('');
+  // The longest name read, with every character escaped, is 54 characters.
+  assert.equal(A.isPaymentUrl(`https://shop.test/?${escaped('threeDSSessionData')}=abc`), true);
+  assert.deepEqual(classify(`https://a.test/?${escaped('SAMLResponse')}=abc`).signals, ['saml']);
+  assert.deepEqual(classify(`https://a.test/#${escaped('access_token')}=t&${escaped('state')}=s`).signals, ['fragment-token+state']);
+  // A longer name is not one of them, and is skipped: it still counts toward the 50.
+  const long = 'n'.repeat(65);
+  assert.deepEqual(classify(`https://a.test/?${long}=1&SAMLart=x`).signals, ['saml']);
+  const fortyNine = Array.from({ length: 49 }, () => `${long}=1`).join('&');
+  assert.deepEqual(classify(`https://a.test/?${fortyNine}&SAMLart=x`).signals, ['saml']);
+  assert.deepEqual(classify(`https://a.test/?${fortyNine}&${long}=1&SAMLart=x`), NOT_AUTH);
+  // A name that repeats keeps its first value, read or not.
+  assert.deepEqual(classify('https://a.test/?wa=other&wa=wsignin1.0'), NOT_AUTH);
+  assert.deepEqual(classify('https://a.test/?wa=wsignin1.0&wa=other').signals, ['wsfed']);
+  // '+' is a space in a value that is read.
+  assert.deepEqual(classify('https://a.test/?next=+%2Fsso%3FSAMLart%3Dx+').signals, ['saml', 'nested:next']);
 });
 
 test('hostile URLs return in bounds and never throw', () => {
@@ -249,19 +282,46 @@ test('hostile URLs return in bounds and never throw', () => {
   const selfRefs = returns.map((param) => `${param}=%23`).join('&'); // each names the page itself
   const forty = (value) => Array.from({ length: 40 }, (_, i) => `p${i}=${value}`).join('&');
   let leaf = 0;
-  const fanOut = (depth) => `/t${leaf++}?${depth === 3 ? 'x=1'
-    : returns.map((param) => `${param}=${encodeURIComponent(fanOut(depth + 1))}`).join('&')}`; // 1,111 distinct targets
-  const fan = fanOut(0);
+  const fanOut = (depth, root) => `${root}t${leaf++}?${depth === 3 ? 'x=1'
+    : returns.map((param) => `${param}=${encodeURIComponent(fanOut(depth + 1, root))}`).join('&')}`; // 1,111 distinct targets
+  // 50 parameters whose names and values are each 8 KB of `unit`, ending in `end`.
+  const filled = (unit, end = '') => {
+    const text = unit.repeat(Math.floor((8 * 1024 - end.length) / unit.length)) + end;
+    return Array.from({ length: 50 }, () => `${text}=${text}`).join('&');
+  };
+  // The same values under every name the detector reads, so that each one is decoded.
+  const known = ['response_type', 'client_id', 'request_uri', 'code', 'state', 'error', 'SAMLRequest', 'SAMLResponse', 'SAMLart', 'wa',
+    'openid.mode', 'ticket', 'oauth_token', 'oauth_verifier', 'id_token', 'access_token', ...returns,
+    'PaReq', 'PaRes', 'creq', 'cres', 'threeDSSessionData', 'payment_intent', 'token'];
+  const knownFilled = (unit, end = '') => {
+    const text = unit.repeat(Math.floor((8 * 1024 - end.length) / unit.length)) + end;
+    return known.map((name) => `${name}=${text}`).join('&');
+  };
+  const shortNames = Array.from({ length: 50 }, (_, i) => `p${i}=${'+'.repeat(8 * 1024)}`).join('&');
+  const unread = [
+    `https://a.test/?${filled('%41', '%E0')}`, // N1
+    `https://a.test/#${filled('%41', '%E0')}`, // N1f
+    `https://a.test/?${filled('%41', '%E0')}#${filled('%41', '%E0')}`, // N2
+    `https://a.test/?${filled('%E0x')}#${filled('%E0x')}`, // N8
+    `https://a.test/?${filled('+')}#${filled('+')}`, // N9
+    `https://a.test/?${shortNames}#${shortNames}`, // N9's values under short names that are not read
+  ];
   const probes = [
     `https://a.test/?${selfRefs}`, // P8
     `https://a.test/?${selfRefs}&${forty('')}`, // P2(0)
     `https://a.test/?${selfRefs}&${forty('a'.repeat(8 * 1024))}`, // P2(8)
     `https://a.test/?${selfRefs}&${forty('%E0x'.repeat(64))}`, // P5(0.25)
     `https://a.test/?${selfRefs}&${forty('%E0x'.repeat(256))}`, // P5(1)
-    `https://a.test${fan}`, // P1
-    `https://a.test/${'a/'.repeat(512 * 1024)}${fan.slice(1)}`, // P3, under a 1 MB path
+    `https://a.test${fanOut(0, '/')}`, // P1: targets from the root
+    `https://a.test/${'a/'.repeat(512 * 1024)}${fanOut(0, '')}`, // P3: targets relative to a 1 MB directory
     `https://a.test/?${Array.from({ length: 50 }, (_, i) => `p${i}=${'%E0x'.repeat(2048)}`).join('&')}`, // P4 (and P6)
     `https://a.test/?next=${'%E0x'.repeat(2048)}&${returns.map((param) => `${param}=%23${'%E0x'.repeat(2000)}`).join('&')}`,
+    // One full-size level, where decoding is the cost: a long run of good escapes before a bad
+    // one, a bad escape every four characters, and nothing but '+'.
+    ...unread,
+    `https://a.test/?${knownFilled('%41', '%E0')}#${knownFilled('%41', '%E0')}`,
+    `https://a.test/?${knownFilled('%E0x')}#${knownFilled('%E0x')}`,
+    `https://a.test/?${knownFilled('+')}#${knownFilled('+')}`,
   ];
   const hostile = [
     ...probes,
@@ -283,16 +343,14 @@ test('hostile URLs return in bounds and never throw', () => {
   A.classifyUrl('https://warm.test/?next=%2Fup'); // the first call loads the suffix list
   for (const url of hostile) {
     const label = typeof url === 'string' ? url.slice(0, 60) : typeof url;
-    const started = performance.now();
     let result;
     assert.doesNotThrow(() => { result = classify(url); }, label);
-    const took = performance.now() - started;
+    const took = quickest(() => A.classifyUrl(url));
     assert.ok(took < 50, `${label} took ${took} ms`);
     assert.deepEqual(Object.keys(result), ['isAuth', 'signals', 'relatedSites'], label);
     assert.ok(result.relatedSites.length <= 4, label);
-    const paymentStarted = performance.now();
     assert.doesNotThrow(() => A.isPaymentUrl(url), label);
-    const paymentTook = performance.now() - paymentStarted;
+    const paymentTook = quickest(() => A.isPaymentUrl(url));
     assert.ok(paymentTook < 50, `isPaymentUrl: ${label} took ${paymentTook} ms`);
     if (process.env.AUTH_DETECT_TIMES) console.log(`${took.toFixed(2)} ms, ${paymentTook.toFixed(2)} ms: ${label}${typeof url === 'string' ? ` (${url.length} chars)` : ''}`);
     if (typeof url !== 'string' || !/^https?:\/\//.test(url)) {
@@ -301,6 +359,12 @@ test('hostile URLs return in bounds and never throw', () => {
     }
   }
   assert.deepEqual(classify(deep), NOT_AUTH); // ten deep is past depth 3
+  // Names and values that are not read are not decoded. Decoding them would still pass the
+  // bound above (they take 18 to 40 ms then), so this holds them to less.
+  for (const url of unread.slice(3)) {
+    const took = quickest(() => A.classifyUrl(url));
+    assert.ok(took < 12, `${url.slice(0, 60)} took ${took} ms, as if its parameters were decoded`);
+  }
 });
 
 test('isPaymentUrl: PaReq, creq, threeDSSessionData, token=EC-, payment_intent and /checkoutnow; not ?token=abc', () => {

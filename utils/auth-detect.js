@@ -8,12 +8,13 @@
 //
 // Pure, and safe on any input. A page chooses its own URLs, so every read is bounded: only
 // http(s); at most MAX_URLS URLs for one call, the URL itself and its return URLs to depth
-// MAX_DEPTH; of each, MAX_PARAMS parameters, MAX_VALUE characters of each name and value, and
-// MAX_PATH of the path. Nothing here throws.
+// MAX_DEPTH; of each, MAX_PARAMS parameters, of which only the ones read here are decoded, to
+// MAX_VALUE characters of a value; and MAX_PATH of the path. Nothing here throws.
 const CookieJarAuth = (() => {
   const MAX_VALUE = 8 * 1024;
   const MAX_PATH = 2 * 1024; // no shape is longer than 60 characters
   const MAX_PARAMS = 50;
+  const MAX_NAME = 64; // as written; the longest name read is 54 with every character escaped
   const MAX_DEPTH = 3;
   const MAX_URLS = 16;
   const MAX_RELATED = 4;
@@ -42,6 +43,14 @@ const CookieJarAuth = (() => {
   // "MD" is a payment signal only beside PaReq or PaRes, and each of those is one already.
   const PAYMENT_PARAMS = ['PaReq', 'PaRes', 'creq', 'cres', 'threeDSSessionData', 'payment_intent'];
 
+  // Every parameter name read below: in a query, and in a fragment. readParams keeps no other.
+  const QUERY_PARAMS = new Set([
+    'response_type', 'client_id', 'request_uri', 'code', 'state', 'error', 'SAMLRequest', 'SAMLResponse', 'SAMLart', 'wa',
+    'openid.mode', 'ticket', 'oauth_token', 'oauth_verifier',
+    ...RETURN_PARAMS, ...PAYMENT_PARAMS, 'token',
+  ]);
+  const FRAGMENT_PARAMS = new Set(['id_token', 'access_token', 'state']);
+
   // A shape matches a path on a boundary, as a sign-in list prefix does (onPrefix in
   // utils/signin-list.js): the whole path, or the path up to a '/' or '.'; a shape ending in
   // '/' is itself the boundary. '/authorize' is /authorize, /authorize/x and /authorize.do,
@@ -65,29 +74,33 @@ const CookieJarAuth = (() => {
 
   // The first MAX_VALUE characters of a name or value, decoded. Where that has a malformed or
   // cut-off escape, only the ASCII escapes are decoded and the others stay as they are: every
-  // name, prefix and URL delimiter read here is ASCII. One failed attempt at most, however
-  // many escapes are malformed.
+  // name, prefix and URL delimiter read here is ASCII. Two native calls at most, however many
+  // escapes are malformed.
   function decode(raw) {
     const text = raw.slice(0, MAX_VALUE).replace(/\+/g, ' ');
     try { return decodeURIComponent(text); } catch { /* the ASCII escapes, below */ }
-    return text.replace(/%[0-7][0-9a-f]/gi, (escape) => String.fromCharCode(parseInt(escape.slice(1), 16)));
+    try { return decodeURIComponent(text.replace(/%(?![0-7][0-9a-f])/gi, '%25')); } catch { return text; }
   }
 
-  // The first MAX_PARAMS parameters of a query or fragment (without its '?' or '#'). A name
-  // that repeats keeps its first value.
-  function readParams(text) {
+  // The parameters named in `names`, among the first MAX_PARAMS of a query or fragment
+  // (without its '?' or '#'). Only those are decoded: a name longer than MAX_NAME as written is
+  // none of them, and no other name's value is looked at. A name that repeats keeps its first
+  // value.
+  function readParams(text, names) {
     const params = new Map();
     for (const pair of text.split('&', MAX_PARAMS)) {
       const eq = pair.indexOf('=');
-      const name = decode(eq === -1 ? pair : pair.slice(0, eq));
-      if (name !== '' && !params.has(name)) params.set(name, eq === -1 ? '' : decode(pair.slice(eq + 1)));
+      const nameLength = eq === -1 ? pair.length : eq;
+      if (nameLength === 0 || nameLength > MAX_NAME) continue;
+      const name = decode(pair.slice(0, nameLength));
+      if (names.has(name) && !params.has(name)) params.set(name, eq === -1 ? '' : decode(pair.slice(eq + 1)));
     }
     return params;
   }
 
   // The signals of one URL, without its return URLs. A parameter counts when it has a value.
   function signalsOf(parsed, query) {
-    const fragment = readParams(parsed.hash.slice(1));
+    const fragment = readParams(parsed.hash.slice(1), FRAGMENT_PARAMS);
     const path = parsed.pathname.slice(0, MAX_PATH);
     const has = (name) => Boolean(query.get(name));
     const starts = (name, prefix) => (query.get(name) || '').startsWith(prefix);
@@ -108,8 +121,9 @@ const CookieJarAuth = (() => {
   }
 
   // What a relative return value is resolved against: the page without its query and fragment,
-  // and with at most MAX_PATH of its path (a longer one is cut back to a '/'). So a return URL never carries
-  // more of the page than that, and a value such as '#' is this base, not the page again.
+  // and with at most MAX_PATH of its path (a longer one is cut back to a '/'). So a return URL
+  // never carries more of the page than that, and a value such as '#' is this base, not the
+  // page again.
   function baseOf(parsed) {
     const path = parsed.pathname;
     const kept = path.length <= MAX_PATH ? path : path.slice(0, path.lastIndexOf('/', MAX_PATH - 1) + 1);
@@ -142,7 +156,7 @@ const CookieJarAuth = (() => {
 
     for (let i = 0; i < queue.length; i++) {
       const node = queue[i];
-      const query = readParams(node.parsed.search.slice(1));
+      const query = readParams(node.parsed.search.slice(1), QUERY_PARAMS);
       const own = signalsOf(node.parsed, query);
       for (const signal of own) signals.add(signal);
       if (own.length > 0) {
@@ -180,7 +194,7 @@ const CookieJarAuth = (() => {
   function isPaymentUrl(url) {
     const parsed = parseWebUrl(url);
     if (!parsed) return false;
-    const query = readParams(parsed.search.slice(1));
+    const query = readParams(parsed.search.slice(1), QUERY_PARAMS);
     return PAYMENT_PARAMS.some((name) => Boolean(query.get(name)))
       || (query.get('token') || '').startsWith('EC-')
       || CHECKOUT_NOW.test(parsed.pathname.slice(0, MAX_PATH));
