@@ -103,12 +103,12 @@ const CookieJarAuth = (() => {
     return [...signals, ...shapes];
   }
 
-  // The URL a return parameter names, or null. It is read as a URL only when it is written as
-  // one: with http(s)://, or relative with a leading '/' ('/path', '//host/path'), which is
-  // resolved against the page. A plain word (RelayState=authorize, an opaque token) is not a path.
+  // The URL a return parameter names, or null. A relative value is resolved against the page,
+  // so a plain word (next=home, an opaque RelayState) is a page beside it, on the page's own
+  // site: it adds no related site, and counts only if its path makes a shape. A wrong guess
+  // there holds still, which is the safe side.
   function returnTarget(value, page) {
-    if (!value || !/^(?:https?:\/\/|\/)/i.test(value)) return null;
-    return parseWebUrl(value, page);
+    return value ? parseWebUrl(value, page) : null;
   }
 
   // Adds the signals of `parsed` and of its return URLs to `found`, and says whether there
@@ -133,14 +133,15 @@ const CookieJarAuth = (() => {
 
   // {isAuth, signals, relatedSites} for a URL. `signals` names what was found: the brief's
   // names, 'path:<shape>', and 'nested:<param>' for each return parameter a signal was found
-  // through. `relatedSites` are the sites a sign-in URL returns to (redirect_uri and the other
-  // return targets, at any depth read): never the URL's own site, at most MAX_RELATED, and
-  // none for a URL that is not a sign-in.
+  // through. `relatedSites` are the sites the URL returns to (redirect_uri and the other
+  // return targets, at any depth read): never the URL's own site, at most MAX_RELATED. They
+  // are given whether or not isAuth is true: a sign-in page that only the provider list knows
+  // (github.com/login?return_to=...) still names the site to hold, and the caller decides.
   function classifyUrl(url) {
     const parsed = parseWebUrl(url);
     if (!parsed) return { isAuth: false, signals: [], relatedSites: [] };
     const found = { signals: new Set(), targetHosts: [] };
-    if (!collect(parsed, 0, found)) return { isAuth: false, signals: [], relatedSites: [] };
+    const isAuth = collect(parsed, 0, found);
 
     const ownSite = CookieJarSite.siteOf(parsed.hostname);
     const relatedSites = [];
@@ -149,7 +150,7 @@ const CookieJarAuth = (() => {
       const site = CookieJarSite.siteOf(host);
       if (site && site !== ownSite && !relatedSites.includes(site)) relatedSites.push(site);
     }
-    return { isAuth: true, signals: [...found.signals], relatedSites };
+    return { isAuth, signals: [...found.signals], relatedSites };
   }
 
   // Whether a URL belongs to a payment: a 3-D Secure challenge or its return (PaReq, PaRes,

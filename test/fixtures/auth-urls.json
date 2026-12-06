@@ -68,7 +68,10 @@
       "signals": ["path:/__/auth/handler"] },
     { "name": "Auth.js provider callback",
       "url": "https://app.example.test/api/auth/callback/github?code=abc123&state=xyz",
-      "signals": ["code+state", "path:/api/auth/callback/{p}"] }
+      "signals": ["code+state", "path:/api/auth/callback/{p}"] },
+    { "name": "a return path written without its leading slash",
+      "url": "https://github.com/?next=login/oauth/authorize",
+      "signals": ["path:/login/oauth/authorize", "nested:next"] }
   ],
   "negatives": [
     { "name": "bare /login", "url": "https://shop.test/login" },
@@ -86,7 +89,8 @@
     { "name": "wa with another value", "url": "https://shop.test/?wa=wsignout1.0" },
     { "name": "request_uri that is not a pushed request", "url": "https://shop.test/?request_uri=https%3A%2F%2Fshop.test%2Fr" },
     { "name": "oauth_token away from an authorize path, no verifier", "url": "https://shop.test/api/photos?oauth_token=abc" },
-    { "name": "a return target that is a plain word", "url": "https://shop.test/?RelayState=authorize" },
+    { "name": "a return target that is a plain word", "url": "https://shop.test/?next=home" },
+    { "name": "an opaque RelayState", "url": "https://shop.test/acs/?RelayState=authorize" },
     { "name": "a return to another ordinary page", "url": "https://shop.test/out?redirect=https%3A%2F%2Fblog.test%2Fpost%3Fid%3D7" },
     { "name": "empty code and state", "url": "https://shop.test/?code=&state=" },
     { "name": "a home page", "url": "https://shop.test/" }

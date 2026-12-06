@@ -28,7 +28,10 @@ test('the corpus: every positive is detected with its signal, every negative is 
     assert.equal(result.isAuth, true, name);
     for (const signal of signals) assert.ok(result.signals.includes(signal), `${name}: ${signal} missing from ${result.signals}`);
   }
-  for (const { name, url } of corpus.negatives) assert.deepEqual(classify(url), NOT_AUTH, name);
+  for (const { name, url } of corpus.negatives) {
+    const { isAuth, signals } = classify(url);
+    assert.deepEqual({ isAuth, signals }, { isAuth: false, signals: [] }, name);
+  }
 });
 
 test('B4: structure alone catches Microsoft, Google, Okta and Auth0 authorize URLs', () => {
@@ -132,8 +135,10 @@ test("relatedSites: redirect_uri and return targets, never the URL's own site, a
   const many = classify(`https://idp.test/authorize?continue=${to('a1.test')}&return_to=${to('a2.test')}&returnTo=${to('a3.test')}`
     + `&redirect_uri=${to('a4.test')}&redirect=${to('a5.test')}&dest=${to('a6.test')}`);
   assert.deepEqual(many.relatedSites, ['a1.test', 'a2.test', 'a3.test', 'a4.test']);
-  // A URL that is not a sign-in has no related sites.
-  assert.deepEqual(classify(`https://shop.test/out?redirect=${to('ads.test')}`), NOT_AUTH);
+  // Related sites do not wait for isAuth: a sign-in page that only the provider list knows
+  // (bare /login never counts here) still names the site it returns to.
+  assert.deepEqual(classify('https://github.com/login?return_to=https://app.test/x'),
+    { isAuth: false, signals: [], relatedSites: ['app.test'] });
 });
 
 test('every return parameter of the brief is read, and gives nested:<param>', () => {
@@ -143,7 +148,15 @@ test('every return parameter of the brief is read, and gives nested:<param>', ()
       { isAuth: true, signals: ['saml', `nested:${param}`], relatedSites: ['idp.test'] }, param);
   }
   assert.deepEqual(classify(nest('https://idp.test/sso?SAMLRequest=abc', 1, 'url')), NOT_AUTH); // not a return parameter
-  // Relative values are resolved against the URL: a path, and a host without a scheme.
+  // Relative values are resolved against the URL: a path with or without its leading '/',
+  // and a host without a scheme.
+  assert.deepEqual(classify('https://github.com/?next=login/oauth/authorize'),
+    { isAuth: true, signals: ['path:/login/oauth/authorize', 'nested:next'], relatedSites: [] });
+  assert.deepEqual(classify('https://shop.test/?next=home'), NOT_AUTH);
+  // A bare word resolves under the URL's own directory: it counts only where that makes a shape.
+  assert.deepEqual(classify('https://shop.test/?RelayState=authorize').signals, ['path:/authorize', 'nested:RelayState']);
+  assert.deepEqual(classify('https://shop.test/acs/?RelayState=authorize'), NOT_AUTH);
+  assert.deepEqual(classify('https://shop.test/?RelayState=ss%3Amem%3A1a2b'), NOT_AUTH); // another scheme is not read
   assert.deepEqual(classify('https://a.test/login?next=%2Fsso%3FSAMLRequest%3Dabc').signals, ['saml', 'nested:next']);
   assert.deepEqual(classify('https://a.test/login?next=%2F%2Fidp.test%2Fsso%3FSAMLRequest%3Dabc'),
     { isAuth: true, signals: ['saml', 'nested:next'], relatedSites: ['idp.test'] });
