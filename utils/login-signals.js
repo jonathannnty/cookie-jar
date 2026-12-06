@@ -89,10 +89,11 @@
   // ── DOM readers ────────────────────────────────────────────────────────────
 
   // The URL a form posts to: its action attribute resolved against the document's base
-  // URL, or the document's URL when the attribute is missing or empty. The attribute, not
-  // form.action, which a field named "action" stands in for.
+  // URL, or the document's URL when the attribute is missing or empty. The attribute is read
+  // through Element.prototype: a form's named fields stand in for its properties, so a field
+  // named action or getAttribute changes nothing.
   function actionUrlOf(form, doc) {
-    const action = form.getAttribute('action');
+    const action = Element.prototype.getAttribute.call(form, 'action');
     if (!action) return doc.URL;
     try {
       return new URL(action, doc.baseURI).href;

@@ -9,8 +9,10 @@ import vm from 'node:vm';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ROOT } from './helpers/load.js';
-import { createDom } from './helpers/fake-dom.js';
+import { createDom, Element } from './helpers/fake-dom.js';
 
+// The page's Element, through which actionUrlOf reads a form's action attribute.
+globalThis.Element = Element;
 const FILE = path.join(ROOT, 'utils/login-signals.js');
 vm.runInThisContext(fs.readFileSync(FILE, 'utf8'), { filename: FILE });
 const S = globalThis.CookieJarLoginSignals;
@@ -107,7 +109,7 @@ test('B3: loginMessage and authFormMessage carry names and booleans only, never 
   assert.deepEqual(dom.valueReads.map((field) => field.name), ['pw']);
 });
 
-test("actionUrlOf: the form's action attribute against the base URL, else the document's URL; a field named action changes nothing", () => {
+test("actionUrlOf: the form's action attribute against the base URL, else the document's URL; a field named action or getAttribute changes nothing", () => {
   const dom = createDom();
   const doc = { URL: 'https://idp.test/sso/post?x=1', baseURI: 'https://idp.test/sso/' };
   const form = (attrs, children = []) => dom.el('form', { attrs, children });
@@ -119,6 +121,10 @@ test("actionUrlOf: the form's action attribute against the base URL, else the do
   const shadowed = form({ action: 'https://sp.test/acs' }, [dom.el('input', { attrs: { type: 'hidden', name: 'action' } })]);
   shadowed.action = shadowed.children[0];
   assert.equal(S.actionUrlOf(shadowed, doc), 'https://sp.test/acs');
+  // Nor is its getAttribute, which a field named getAttribute stands in for.
+  const clobbered = form({ action: 'https://sp.test/acs' }, [dom.el('input', { attrs: { type: 'hidden', name: 'getAttribute' } })]);
+  clobbered.getAttribute = clobbered.children[0];
+  assert.equal(S.actionUrlOf(clobbered, doc), 'https://sp.test/acs');
 });
 
 test('entryNames asks an entry list for the auth field names one by one, and reads no value', () => {

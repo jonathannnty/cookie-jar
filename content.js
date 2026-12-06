@@ -235,13 +235,15 @@
         if (signals.pressesButton(path)) pressAt(path);
       });
     }, true);
+    // AUTH_FORM and LOGIN_SUBMIT each behind a guard of its own: a throw in one costs the
+    // other nothing.
     window.addEventListener('submit', (event) => {
       if (!event.isTrusted) return;
-      guarded(() => {
-        const names = signals.namesIn(event.target);
-        reportForm(event.target, names);
-        submitted(event.target, names);
-      });
+      const form = event.target;
+      const names = guarded(() => signals.namesIn(form));
+      if (!names) return;
+      guarded(() => reportForm(form, names));
+      guarded(() => submitted(form, names));
     }, true);
     // formdata also fires for form.submit(), which fires no submit event.
     window.addEventListener('formdata', (event) => {

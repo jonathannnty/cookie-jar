@@ -12,14 +12,15 @@ import path from 'node:path';
 import { ROOT } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
-import { createDom } from './helpers/fake-dom.js';
+import { createDom, Element } from './helpers/fake-dom.js';
 
 const FILES = ['utils/page-check.js', 'utils/login-signals.js', 'content.js'].map((file) => path.join(ROOT, file));
 
 // A parsed page with no 1.1.2 traces, no form, and no body (an SVG or XML document has
 // none): content.js reports at once. Nobody has activated it, and its clock
-// (performance.now) stands at 0. globals: more of the page's globals; a CookieJarPageCheck
-// or CookieJarLoginSignals among them stays, as where the file has loaded already.
+// (performance.now) stands at 0. Its Element is the fake DOM's. globals: more of the page's
+// globals; a CookieJarPageCheck or CookieJarLoginSignals among them stays, as where the
+// file has loaded already.
 function loadTwice(globals = {}) {
   const chrome = createChrome({ clock: createClock() });
   const noop = () => {};
@@ -30,6 +31,7 @@ function loadTwice(globals = {}) {
     navigator: { userActivation: { isActive: false } },
     performance: { now: () => 0 },
     URL,
+    Element,
     ...globals,
   });
   for (const load of ['the first load', 'the second load']) {
@@ -220,7 +222,7 @@ function loginPage(dom, html, { signals = null, ...options } = {}) {
 // calls[name] is how often content.js has called each.
 function countedSignals() {
   const file = FILES[1];
-  const ctx = vm.createContext({ URL });
+  const ctx = vm.createContext({ URL, Element });
   vm.runInContext(fs.readFileSync(file, 'utf8'), ctx, { filename: file });
   const real = ctx.CookieJarLoginSignals;
   const calls = { containerOf: 0, namesIn: 0, hasCredential: 0, pressesButton: 0, actionUrlOf: 0 };
@@ -302,14 +304,20 @@ test('the forms scan shares one allowance across all the forms: 5,000 forms cost
 
 test('the forms scan passes over a form that throws, and goes on to the next', () => {
   const dom = createDom();
-  // A field named getAttribute stands in for the form's method, as a form's named fields do.
-  const clobbered = dom.el('form', { attrs: { action: 'https://a.test/acs' }, children: [
-    dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' } }),
-    dom.el('input', { attrs: { type: 'hidden', name: 'getAttribute' } }),
-  ] });
+  const formOf = (action, ...names) => dom.el('form', { attrs: { action }, children: names.map((name) => dom.el('input', { attrs: { type: 'hidden', name } })) });
+  // A form the readers do not expect: here, namesIn throws on it.
+  const odd = formOf('https://a.test/acs', 'SAMLResponse');
+  // A field named getAttribute stands in for the form's method, as a form's named fields do:
+  // its action is read all the same.
+  const clobbered = formOf('https://b.test/acs', 'wresult', 'getAttribute');
   clobbered.getAttribute = clobbered.children[1];
-  const next = dom.el('form', { attrs: { action: 'https://b.test/acs' }, children: [dom.el('input', { attrs: { type: 'hidden', name: 'wresult' } })] });
-  const { sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [clobbered, next] })] }), { top: false });
+  const { signals } = countedSignals();
+  const { namesIn } = signals;
+  signals.namesIn = (root, budget) => {
+    if (root === odd) throw new TypeError('a form it does not expect');
+    return namesIn(root, budget);
+  };
+  const { sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [odd, clobbered] })] }), { signals, top: false });
   assert.deepEqual(sent('AUTH_FORM'), [{ type: 'AUTH_FORM', fields: ['wresult'], actionSite: 'b.test' }]);
 });
 
@@ -574,6 +582,31 @@ test('a press in a checkout form with code and state fields sends nothing: its a
   assert.deepEqual(sent('LOGIN_SUBMIT'), [], 'no credential field: no press counts');
   view.fire('submit', checkout);
   assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: ['code', 'state'] }]);
+});
+
+test('a submitted form whose field is named getAttribute: AUTH_FORM reads its action all the same, and LOGIN_SUBMIT never depends on AUTH_FORM', () => {
+  const dom = createDom();
+  const formOf = (...names) => dom.el('form', { attrs: { action: 'https://app.test/callback' }, children: names.map((name) => dom.el('input', { attrs: { type: 'hidden', name } })) });
+  // Still parsing, so the forms scan has not run: the submit is the first to read the form.
+  const pageWith = (form, options = {}) => loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { readyState: 'loading', top: false, ...options });
+  const LOGIN = { type: 'LOGIN_SUBMIT', activated: false, authFields: ['code', 'state'] };
+
+  // A field named getAttribute stands in for the form's method, as a form's named fields do.
+  const clobbered = formOf('code', 'state', 'getAttribute');
+  clobbered.getAttribute = clobbered.children[2];
+  const first = pageWith(clobbered);
+  assert.doesNotThrow(() => first.view.fire('submit', clobbered));
+  assert.deepEqual(first.sent('AUTH_FORM'), [{ type: 'AUTH_FORM', fields: ['code', 'state'], actionSite: 'app.test' }]);
+  assert.deepEqual(first.sent('LOGIN_SUBMIT'), [LOGIN]);
+
+  // A form whose AUTH_FORM throws (here, its action URL): AUTH_FORM is skipped, and LOGIN_SUBMIT goes all the same.
+  const { signals } = countedSignals();
+  signals.actionUrlOf = () => { throw new TypeError('a form it does not expect'); };
+  const unreadable = formOf('code', 'state');
+  const second = pageWith(unreadable, { signals });
+  assert.doesNotThrow(() => second.view.fire('submit', unreadable));
+  assert.deepEqual(second.sent('AUTH_FORM'), []);
+  assert.deepEqual(second.sent('LOGIN_SUBMIT'), [LOGIN]);
 });
 
 test('a click outside a button reads only its path, and a button outside any sign-in box finds no container', () => {

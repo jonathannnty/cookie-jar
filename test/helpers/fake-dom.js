@@ -18,6 +18,22 @@ const COMPOSED = new Set(['click', 'keydown', 'pointerdown', 'input']);
 const hidden = (props) => Object.fromEntries(Object.entries(props)
   .map(([key, value]) => [key, typeof value === 'function' ? { get: value, configurable: true } : { value, writable: true, configurable: true }]));
 
+// Each element's attributes, where Element.prototype.getAttribute reads them.
+const ATTRIBUTES = new WeakMap();
+
+// The page's Element, for the readers that call Element.prototype.getAttribute.call(el, name):
+// it reads el's own attributes, whatever stands in for el.getAttribute (a form's field
+// named getAttribute does). Called on anything but an element, it throws, as Chrome's does.
+export const Element = {
+  prototype: {
+    getAttribute(name) {
+      const attrs = ATTRIBUTES.get(this);
+      if (!attrs) throw new TypeError('Illegal invocation');
+      return Object.hasOwn(attrs, name) ? String(attrs[name]) : null;
+    },
+  },
+};
+
 export function createDom() {
   const visited = new Set();
   const valueReads = [];
@@ -36,8 +52,9 @@ export function createDom() {
     const node = {
       nodeType: 1,
       tag: localName, // read by the fake itself, without counting a visit
-      getAttribute: (name) => (Object.hasOwn(attrs, name) ? String(attrs[name]) : null),
+      getAttribute: (name) => Element.prototype.getAttribute.call(node, name),
     };
+    ATTRIBUTES.set(node, attrs);
     Object.defineProperties(node, hidden({
       localName: () => {
         visited.add(node);
