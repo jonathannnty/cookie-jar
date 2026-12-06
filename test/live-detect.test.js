@@ -485,9 +485,13 @@ test('Enter or Space in an input, a textarea, a select or a contenteditable star
   const monaco = dom.el('div'); // takes its text through an EditContext
   monaco.editContext = {};
   const inShadow = dom.el('input');
+  // An input that takes text (no type, text, search, password), a select, a text area, and
+  // the editors enterAddsLine knows.
   const fields = [
     dom.el('input', { attrs: { name: 'q' } }),
-    dom.el('input', { attrs: { type: 'checkbox' } }),
+    dom.el('input', { attrs: { type: 'text' } }),
+    dom.el('input', { attrs: { type: 'search' } }),
+    dom.el('input', { attrs: { type: 'password' } }),
     dom.el('textarea'),
     dom.el('select'),
     dom.el('div', { attrs: { contenteditable: 'true' }, children: [line] }),
@@ -496,8 +500,11 @@ test('Enter or Space in an input, a textarea, a select or a contenteditable star
     dom.el('div', { attrs: { role: 'textbox', 'aria-multiline': 'true' } }),
     inShadow,
   ];
+  // An input that is a button: Enter or Space presses or checks it, as on a <button>.
+  const inputButtons = ['button', 'submit', 'checkbox'].map((type) => dom.el('input', { attrs: { type } }));
   const button = dom.el('button');
-  const html = htmlWith(dom, ...fields.slice(0, 5), ...fields.slice(6, 8), dom.el('search-box', { shadow: [inShadow] }), button);
+  const inLight = fields.filter((field) => field !== line && field !== inShadow); // line is in the contenteditable
+  const html = htmlWith(dom, ...inLight, dom.el('search-box', { shadow: [inShadow] }), ...inputButtons, button);
   const page = livePage(dom, html);
   const scansAfter = async (ms) => {
     await page.clock.advance(ms);
@@ -520,4 +527,16 @@ test('Enter or Space in an input, a textarea, a select or a contenteditable star
   page.view.fire('keydown', button, { key: 'Enter' });
   assert.equal(await scansAfter(15000), 6, 'Enter on a button replaces what was left: 1, 5 and 15 s after it');
   assert.equal(await scansAfter(60000), 6);
+
+  // Enter and Space on an input of type button, submit or checkbox each start them too.
+  let scans = 6;
+  for (const target of inputButtons) {
+    for (const key of ['Enter', ' ']) {
+      const where = `input type=${target.type}, ${JSON.stringify(key)}`;
+      page.view.fire('keydown', target, { key });
+      assert.equal(await scansAfter(1000), ++scans, `${where}: at 1 s`);
+      scans += 2;
+      assert.equal(await scansAfter(14000), scans, `${where}: at 5 and 15 s`);
+    }
+  }
 });

@@ -228,10 +228,16 @@
     rescanTimers = RESCAN_AFTER_MS.map((ms) => setTimeout(liveScan, ms));
   }
 
-  // An input or a select: Enter or Space there types, checks or picks. Text areas and code
-  // editors are CookieJarLoginSignals.enterAddsLine's.
+  // The input types that are buttons: Enter or Space on one presses, checks or opens it, as
+  // on a <button>. Every other input takes text.
+  const BUTTON_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'file', 'color', 'range']);
+
+  // An input that takes text, or a select: Enter or Space there types or picks. Text areas
+  // and code editors are CookieJarLoginSignals.enterAddsLine's.
   function isFormField(el) {
-    return Boolean(el) && (el.localName === 'input' || el.localName === 'select');
+    if (!el) return false;
+    if (el.localName === 'select') return true;
+    return el.localName === 'input' && !BUTTON_INPUT_TYPES.has(el.type);
   }
 
   // Follows a Document Picture-in-Picture window until its pagehide.
@@ -344,9 +350,9 @@
   // be a sign-in. A key other than Enter or Space (or one held down, or ending an IME
   // composition) reads nothing of the page. Enter or Space in a text area or a code editor
   // types there, so it stops at that check too (enterAddsLine). Enter or Space anywhere
-  // but an input or a select starts the live rescans, as a click does, and Enter may be a
-  // sign-in. submit and formdata are not composed: a form inside a shadow root is seen
-  // only through a click or Enter in it.
+  // but an input that takes text or a select starts the live rescans, as a click does, and
+  // Enter may be a sign-in. submit and formdata are not composed: a form inside a shadow
+  // root is seen only through a click or Enter in it.
   if (signals) {
     window.addEventListener('keydown', (event) => {
       if (!event.isTrusted) return;
