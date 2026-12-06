@@ -73,15 +73,89 @@ test('a sign-in URL committed in the top frame holds its site 15 min, sliding, n
   assert.equal(again.state.holds['idp.test'].until, T0 + 60 * MIN);
   assert.deepEqual(again.commit(1, 'idp.test', T0 + 55 * MIN, SIGN_IN), [], 'at the cap, nothing is extended');
   assert.deepEqual(again.live(T0 + 60 * MIN), {});
-  // Once it has ended, a new signal starts a new hold.
-  assert.deepEqual(again.commit(1, 'idp.test', T0 + 61 * MIN, SIGN_IN), ['idp.test']);
-  assert.equal(again.state.holds['idp.test'].since, T0 + 61 * MIN);
+  // Once it has ended at its cap, a new signal does not start a new hold at once (the tests below).
+  assert.deepEqual(again.commit(1, 'idp.test', T0 + 61 * MIN, SIGN_IN), []);
+  assert.deepEqual(again.live(T0 + 61 * MIN), {});
 
   // An ordinary URL holds nothing, and a page that is not a web page is no commit at all.
   const none = machine();
   assert.deepEqual(none.commit(1, 'shop.test', T0), []);
   assert.deepEqual(none.commit(1, null, T0, SIGN_IN), []);
   assert.deepEqual(none.state.holds, {});
+});
+
+test('a page that signals every 10 s for 180 min is held 60 min at a time, with 15 min unheld after each', () => {
+  // A scripted requestSubmit() on a form with hidden code and state inputs: no activation needed.
+  let state = H.empty();
+  const runs = [];
+  for (let tick = 0; tick <= 180 * 6; tick++) {
+    const now = T0 + tick * 10 * SEC;
+    state = H.onLoginSubmit(state, { tabId: 1, site: 'news.test', activated: false, authFields: ['code', 'state'] }, now, {}).state;
+    const held = Object.hasOwn(plain(H.liveHolds(state, now)), 'news.test');
+    const last = runs[runs.length - 1];
+    if (last && last.held === held) last.ticks++;
+    else runs.push({ held, ticks: 1 });
+  }
+  // In 10-second ticks: 60 min held, 15 min unheld, twice over, then the rest of a third hold.
+  assert.deepEqual(runs, [
+    { held: true, ticks: 360 }, { held: false, ticks: 90 },
+    { held: true, ticks: 360 }, { held: false, ticks: 90 },
+    { held: true, ticks: 181 },
+  ]);
+  assert.deepEqual(plain(state.holds['news.test']), { kind: 'signin', since: T0 + 150 * MIN, until: T0 + 195 * MIN, cap: T0 + 210 * MIN });
+  assert.deepEqual(plain(state.tabs[1].added), [], 'three new holds in three hours: the budget never binds');
+});
+
+test('an ended hold is remembered 15 min: a signal resumes it under its old cap, and a new hold starts only after that', () => {
+  // A signal every 16 minutes lets each hold end a minute before the next: still one hold, one cap.
+  const m = machine();
+  for (const minute of [0, 16, 32, 48]) {
+    assert.deepEqual(m.live(T0 + minute * MIN), {});
+    assert.deepEqual(m.commit(1, 'idp.test', T0 + minute * MIN, SIGN_IN), ['idp.test']);
+    assert.equal(m.state.holds['idp.test'].since, T0);
+  }
+  assert.deepEqual(m.state.holds['idp.test'], { kind: 'signin', since: T0, until: T0 + 60 * MIN, cap: T0 + 60 * MIN });
+  assert.deepEqual(m.state.tabs[1].added, [], 'resuming is no new hold: only the first one spent budget, 10 min ago and more');
+  // Past the cap it is refused, and a refused signal neither moves the end nor stretches the memory.
+  assert.deepEqual(m.commit(1, 'idp.test', T0 + 64 * MIN, SIGN_IN), []);
+  assert.deepEqual(m.submit(1, 'idp.test', T0 + 70 * MIN, { activated: true }), []);
+  assert.deepEqual(m.commit(1, 'idp.test', T0 + 75 * MIN - 1, SIGN_IN), []);
+  assert.deepEqual(m.state.holds['idp.test'], { kind: 'signin', since: T0, until: T0 + 60 * MIN, cap: T0 + 60 * MIN });
+  assert.deepEqual(m.live(T0 + 75 * MIN - 1), {}, 'a remembered hold is no hold');
+  // 15 minutes after the cap, a new hold can start.
+  assert.deepEqual(m.commit(1, 'idp.test', T0 + 75 * MIN, SIGN_IN), ['idp.test']);
+  assert.deepEqual(m.state.holds['idp.test'], { kind: 'signin', since: T0 + 75 * MIN, until: T0 + 90 * MIN, cap: T0 + 135 * MIN });
+
+  // Resuming spends no budget, even from a tab with none left; a new hold would.
+  const full = machine();
+  full.commit(2, 'idp.test', T0, SIGN_IN);
+  for (const site of ['a.test', 'b.test', 'c.test', 'd.test']) full.commit(1, site, T0 + 14 * MIN, SIGN_IN);
+  assert.deepEqual(full.commit(1, 'e.test', T0 + 16 * MIN, SIGN_IN), []);
+  assert.deepEqual(full.commit(1, 'idp.test', T0 + 16 * MIN, SIGN_IN), ['idp.test']);
+  assert.deepEqual(full.state.holds['idp.test'], { kind: 'signin', since: T0, until: T0 + 31 * MIN, cap: T0 + 60 * MIN });
+  assert.equal(full.state.tabs[1].added.length, 4);
+
+  // A single 15-minute hold, then a sign-in 40 minutes after it ended: a new hold, with a new start.
+  const later = machine();
+  later.commit(1, 'idp.test', T0, SIGN_IN);
+  assert.deepEqual(later.commit(1, 'idp.test', T0 + 55 * MIN, SIGN_IN), ['idp.test']);
+  assert.deepEqual(later.state.holds['idp.test'], { kind: 'signin', since: T0 + 55 * MIN, until: T0 + 70 * MIN, cap: T0 + 115 * MIN });
+
+  // A remembered popup hold is upgraded by a sign-in signal as a live one is.
+  const popup = machine();
+  popup.popup(7, 1, 'app.test', T0);
+  popup.commit(7, 'idp.test', T0);
+  assert.deepEqual(popup.live(T0 + 10 * MIN), {});
+  assert.deepEqual(popup.commit(2, 'idp.test', T0 + 10 * MIN, SIGN_IN), ['idp.test']);
+  assert.deepEqual(popup.state.holds['idp.test'], { kind: 'signin', since: T0, until: T0 + 25 * MIN, cap: T0 + 60 * MIN });
+
+  // clearSite forgets the hold, memory included.
+  const cleared = machine();
+  cleared.commit(1, 'idp.test', T0, SIGN_IN);
+  cleared.clearSite('idp.test');
+  assert.deepEqual(cleared.state.holds, {});
+  assert.deepEqual(cleared.commit(1, 'idp.test', T0 + 16 * MIN, SIGN_IN), ['idp.test']);
+  assert.equal(cleared.state.holds['idp.test'].since, T0 + 16 * MIN);
 });
 
 test('A→B→A within 15 min holds A too; after 15 min it does not', () => {
@@ -121,13 +195,32 @@ test('A→B→A within 15 min holds A too; after 15 min it does not', () => {
   chainLate.commit(1, 'b.test', T0 + MIN, SIGN_IN);
   chainLate.commit(1, 'c.test', T0 + 10 * MIN, SIGN_IN);
   assert.deepEqual(chainLate.commit(1, 'a.test', T0 + 25 * MIN + 1), []);
-  // From a site that is not held (B's hold has ended), the sign-in starts anew, from B.
-  const broken = machine();
-  broken.commit(1, 'a.test', T0);
-  broken.commit(1, 'b.test', T0 + MIN, SIGN_IN);
-  broken.clearSite('b.test');
-  broken.commit(1, 'c.test', T0 + 2 * MIN, SIGN_IN);
-  assert.deepEqual(broken.state.tabs[1].start, { site: 'b.test', at: T0 + 2 * MIN });
+  // Later pages on B keep the chain; so does a sign-in commit that only extended B's hold.
+  const steps2 = machine();
+  steps2.commit(1, 'a.test', T0);
+  steps2.commit(1, 'b.test', T0 + MIN, SIGN_IN);
+  steps2.commit(1, 'b.test', T0 + 2 * MIN);
+  assert.equal(steps2.state.tabs[1].viaSignIn, true);
+  steps2.commit(1, 'c.test', T0 + 3 * MIN, SIGN_IN);
+  assert.deepEqual(steps2.state.tabs[1].start, { site: 'a.test', at: T0 + 3 * MIN });
+  // The chain is this tab's own: a site it reached by an ordinary page does not continue it,
+  // even when that site is held for another reason (here, a login submit in another tab).
+  const unrelated = machine();
+  unrelated.commit(1, 'a.test', T0);
+  unrelated.commit(1, 'b.test', T0 + MIN, SIGN_IN);
+  unrelated.commit(1, 'c.test', T0 + 2 * MIN);
+  assert.equal(unrelated.state.tabs[1].viaSignIn, false);
+  assert.deepEqual(unrelated.submit(2, 'c.test', T0 + 3 * MIN, { activated: true }), ['c.test']);
+  unrelated.commit(1, 'd.test', T0 + 4 * MIN, SIGN_IN);
+  assert.deepEqual(unrelated.state.tabs[1].start, { site: 'c.test', at: T0 + 4 * MIN });
+  assert.deepEqual(unrelated.commit(1, 'a.test', T0 + 5 * MIN), [], 'A is no longer the starting site');
+  // A sign-in commit whose site could not be held (suppressed) does not carry the chain on.
+  const refused = machine({ 'b.test': { signin: T0 + 60 * MIN } });
+  refused.commit(1, 'a.test', T0);
+  refused.commit(1, 'b.test', T0 + MIN, SIGN_IN);
+  assert.equal(refused.state.tabs[1].viaSignIn, false);
+  refused.commit(1, 'c.test', T0 + 2 * MIN, SIGN_IN);
+  assert.deepEqual(refused.state.tabs[1].start, { site: 'b.test', at: T0 + 2 * MIN });
 
   // A tab that starts on the sign-in page has no starting site.
   const fresh = machine();
@@ -216,6 +309,16 @@ test('a popup on another site is held 2 min; evidence extends it to 15 min and a
   assert.deepEqual(onSignin.commit(7, 'idp.test', T0 + MIN), [], '2 minutes do not reach past the hold');
   assert.deepEqual(onSignin.evidence(7, T0 + 5 * MIN), ['idp.test', 'app.test']);
   assert.deepEqual(onSignin.state.holds['idp.test'], { kind: 'signin', since: T0, until: T0 + 20 * MIN, cap: T0 + 60 * MIN });
+
+  // Evidence holds the site the popup is on now, not the one it was judged on.
+  const moved = machine();
+  moved.popup(7, 1, 'app.test', T0);
+  moved.commit(7, 'idp.test', T0);
+  assert.deepEqual(moved.commit(7, 'idp-login.test', T0 + SEC), []);
+  assert.deepEqual(moved.evidence(7, T0 + 2 * SEC), ['idp-login.test', 'app.test']);
+  assert.deepEqual(moved.state.holds['idp-login.test'], { kind: 'popup', since: T0 + 2 * SEC, until: T0 + 2 * SEC + 15 * MIN, cap: T0 + 30 * MIN });
+  assert.equal(moved.state.holds['idp.test'].until, T0 + 2 * MIN, 'the site it left runs out on its own timer');
+  assert.deepEqual(moved.submit(7, 'idp-login.test', T0 + 3 * SEC, { activated: true }), ['idp-login.test', 'app.test']);
 
   // A later ordinary page in the popup is no evidence; a tab that is no popup has none to give.
   const plainNav = machine();
@@ -355,12 +458,14 @@ test('LOGIN_SUBMIT with activation or auth fields holds the top site; with neith
 });
 
 test('one signal holds at most 2 sites; a tab gets at most 4 new sites per 10 min', () => {
-  // A sign-in URL in a popup, on a third site: its own site first, then the popup's; the source is left out.
+  // A sign-in URL in a popup, on a third site: its own site first, then the opener's. The
+  // site the popup has left is not extended: its hold runs out on its own timer.
   const m = machine();
   m.popup(7, 1, 'app.test', T0);
   m.commit(7, 'idp.test', T0);
-  assert.deepEqual(m.commit(7, 'second.test', T0 + SEC, SIGN_IN), ['second.test', 'idp.test']);
-  assert.deepEqual(Object.keys(m.state.holds).sort(), ['idp.test', 'second.test']);
+  assert.deepEqual(m.commit(7, 'second.test', T0 + SEC, SIGN_IN), ['second.test', 'app.test']);
+  assert.deepEqual(Object.keys(m.live(T0 + SEC)).sort(), ['app.test', 'idp.test', 'second.test']);
+  assert.equal(m.state.holds['idp.test'].until, T0 + 2 * MIN);
 
   // The budget: 4 newly held sites per 10 minutes, per tab.
   const b = machine();
@@ -382,15 +487,18 @@ test('one signal holds at most 2 sites; a tab gets at most 4 new sites per 10 mi
   assert.deepEqual(b.state.tabs[1].added, [T0 + MIN, T0 + 2 * MIN, T0 + 3 * MIN, T0 + 10 * MIN]);
   assert.deepEqual(b.commit(1, 'f.test', T0 + 10 * MIN, SIGN_IN), []);
 
-  // A popup's evidence spends the popup tab's budget: one left, so the source site is not added.
+  // A popup's evidence spends the popup tab's budget: with one left, the source site is not added.
   const p = machine();
   p.popup(7, 1, 'app.test', T0);
   p.commit(7, 'idp.test', T0);
-  p.commit(7, 'x.test', T0 + SEC, SIGN_IN);
-  p.commit(7, 'y.test', T0 + 2 * SEC, SIGN_IN);
+  p.commit(7, 'w.test', T0 + SEC);
+  p.submit(7, 'w.test', T0 + SEC, { authFields: ['id_token'] });
+  p.commit(7, 'x.test', T0 + 2 * SEC);
+  p.submit(7, 'x.test', T0 + 2 * SEC, { authFields: ['id_token'] });
   assert.equal(p.state.tabs[7].added.length, 3);
-  assert.deepEqual(p.commit(7, 'z.test', T0 + 3 * SEC, SIGN_IN), ['z.test', 'idp.test']);
-  assert.deepEqual(p.evidence(7, T0 + 4 * SEC), ['idp.test']);
+  assert.deepEqual(p.commit(7, 'y.test', T0 + 3 * SEC, SIGN_IN), ['y.test']);
+  assert.equal(p.state.holds['app.test'], undefined);
+  assert.deepEqual(p.evidence(7, T0 + 4 * SEC), ['y.test']);
   assert.equal(p.state.holds['app.test'], undefined);
 });
 
@@ -474,7 +582,8 @@ test('sweep drops expired holds, budgets, related sites, auth forms and popups',
   assert.deepEqual(m.state, before);
 
   m.sweep(T0 + 3 * MIN);
-  assert.deepEqual(Object.keys(m.state.holds), ['idp.test'], 'the popup\'s 2-minute hold is gone');
+  assert.deepEqual(Object.keys(m.live(T0 + 3 * MIN)), ['idp.test'], 'the popup\'s 2-minute hold has ended');
+  assert.deepEqual(Object.keys(m.state.holds).sort(), ['idp.test', 'pay.test'], 'and is remembered for 15 min more');
   assert.equal(m.state.tabs[1].submit, null, 'a submit is kept 10 s');
   assert.notEqual(m.state.tabs[1].authForm, null);
 
@@ -486,9 +595,14 @@ test('sweep drops expired holds, budgets, related sites, auth forms and popups',
   assert.notEqual(m.state.tabs[1].start, null);
   assert.deepEqual(m.state.tabs[1].prev, { site: 'a.test', at: T0 + SEC });
 
+  m.sweep(T0 + 4 * SEC + 17 * MIN);
+  assert.deepEqual(Object.keys(m.state.holds), ['idp.test']);
   m.sweep(T0 + 30 * MIN);
+  assert.deepEqual(m.live(T0 + 30 * MIN), {});
+  assert.deepEqual(Object.keys(m.state.holds), ['idp.test'], 'ended at 15 min 2 s, remembered until 30 min 2 s');
+  m.sweep(T0 + 2 * SEC + 30 * MIN);
   assert.deepEqual(m.state.holds, {});
-  assert.deepEqual(m.state.tabs[1], { lastSite: 'idp.test', prev: null, start: null, related: [], authForm: null, submit: null, added: [] });
+  assert.deepEqual(m.state.tabs[1], { lastSite: 'idp.test', viaSignIn: true, prev: null, start: null, related: [], authForm: null, submit: null, added: [] });
   assert.equal(m.state.popups[7], undefined, 'a popup past its 30-minute cap can hold nothing more');
   m.popup(8, 1, 'idp.test', T0 + 20 * MIN);
   m.sweep(T0 + 50 * MIN - 1);
@@ -505,7 +619,6 @@ test('the state stays bounded: 10 000 signals over 50 tabs keep at most 4 relate
   const apply = (result) => {
     state = result.state;
     heldMost = Math.max(heldMost, result.held.length);
-
   };
   for (let i = 0; i < 10_000; i++) {
     now += SEC;
@@ -533,8 +646,8 @@ test('the state stays bounded: 10 000 signals over 50 tabs keep at most 4 relate
   }
   assert.ok(heldMost <= 2, `one signal held ${heldMost} sites`);
   // No sweep from outside: every signal drops what has expired. So holds are bounded by the
-  // budget, 4 new ones per tab per 10 minutes, each 15 minutes long.
-  assert.ok(holdsMost > 0 && holdsMost <= 50 * 4 * 2, `holds: ${holdsMost}`);
+  // budget, 4 new ones per tab per 10 minutes, each kept at most 30 minutes (15 held, 15 remembered).
+  assert.ok(holdsMost > 0 && holdsMost <= 50 * 4 * 4, `holds: ${holdsMost}`);
   assert.deepEqual(plain(H.sweep(state, now)), state, 'nothing expired is left for sweep');
   for (const tabId of Object.keys(state.tabs)) state = H.dropTab(state, Number(tabId));
   assert.deepEqual(plain(state.tabs), {});
@@ -619,4 +732,76 @@ test('odd input never throws and holds nothing', () => {
   assert.deepEqual(proto.commit(1, 'toString', T0 + SEC), []);
   assert.deepEqual(proto.commit(1, '__proto__', T0 + SEC, SIGN_IN), [], 'no site, so no commit');
   assert.deepEqual(proto.live(T0 + SEC), { constructor: { until: T0 + 15 * MIN } });
+});
+
+test('a now that is no time changes nothing and holds nothing', () => {
+  const m = machine();
+  m.commit(1, 'a.test', T0);
+  m.commit(1, 'idp.test', T0 + SEC, { isAuth: true, relatedSites: ['a.test'] });
+  m.popup(7, 1, 'idp.test', T0 + SEC);
+  const state = m.state;
+  for (const now of [NaN, undefined, null, Infinity, -Infinity, '1800000000000', {}]) {
+    const signals = [
+      H.onTopCommit(state, { tabId: 1, site: 'a.test', auth: SIGN_IN, transition: 'link', qualifiers: [] }, now, {}),
+      H.onLoginSubmit(state, { tabId: 1, site: 'idp.test', activated: true, authFields: ['code', 'state'] }, now, {}),
+      H.onAuthForm(state, { tabId: 1, site: 'a.test' }, now),
+      H.onPopupCreated(state, { tabId: 8, sourceTabId: 1, sourceSite: 'idp.test' }, now),
+      H.onPopupEvidence(state, { tabId: 7 }, now, {}),
+    ];
+    for (const result of signals) assert.deepEqual(plain(result), { state, held: [] }, String(now));
+    assert.deepEqual(plain(H.sweep(state, now)), state, String(now));
+    assert.deepEqual(plain(H.liveHolds(state, now)), {}, String(now));
+  }
+  assert.deepEqual(plain(H.onTopCommit(undefined, { tabId: 1, site: 'a.test', auth: SIGN_IN }, NaN)), { state: { holds: {}, tabs: {}, popups: {} }, held: [] });
+});
+
+test('state that storage mangled never throws: what is not a record is dropped', () => {
+  const hold = { kind: 'signin', since: T0, until: T0 + 15 * MIN, cap: T0 + 60 * MIN };
+  const popup = { sourceTabId: 1, sourceSite: 'a.test', openedAt: T0, site: null, evidence: false };
+  const mangled = {
+    holds: { 'null.test': null, 'empty.test': {}, 'text.test': 'held', 'nan.test': { ...hold, until: 'soon' }, 'kind.test': { ...hold, kind: 7 }, 'good.test': hold },
+    tabs: {
+      1: {},
+      2: null,
+      3: 'tab',
+      4: { lastSite: 9, viaSignIn: 'yes', prev: 5, start: { site: 'a.test' }, related: [null, 7, {}, { site: 'r.test', until: T0 + MIN }], authForm: 'form', submit: 7, added: 'none' },
+      5: { lastSite: 'b.test', related: 'none', added: [null, 'x', T0] },
+    },
+    popups: { 6: null, 7: {}, 8: 'popup', 9: popup, 10: { ...popup, site: 5 } },
+  };
+  const blank = { lastSite: null, viaSignIn: false, prev: null, start: null, related: [], authForm: null, submit: null, added: [] };
+  const cleaned = {
+    holds: { 'good.test': hold },
+    tabs: { 1: blank, 4: { ...blank, related: [{ site: 'r.test', until: T0 + MIN }] }, 5: { ...blank, lastSite: 'b.test', added: [T0] } },
+    popups: { 9: popup },
+  };
+  assert.deepEqual(plain(H.sweep(mangled, T0)), cleaned);
+  assert.deepEqual(plain(H.liveHolds(mangled, T0)), { 'good.test': { until: T0 + 15 * MIN } });
+
+  const signals = (state, tabId) => [
+    H.onTopCommit(state, { tabId, site: 'a.test', auth: SIGN_IN, transition: 'form_submit', qualifiers: ['server_redirect'] }, T0, {}),
+    H.onLoginSubmit(state, { tabId, site: 'a.test', activated: true, authFields: ['code', 'state'] }, T0, {}),
+    H.onAuthForm(state, { tabId, site: 'a.test' }, T0),
+    H.onPopupCreated(state, { tabId, sourceTabId: 1, sourceSite: 'a.test' }, T0),
+    H.onPopupEvidence(state, { tabId }, T0, {}),
+  ];
+  // Every signal, aimed at every tab and popup id in it, the mangled ones included.
+  for (const tabId of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) {
+    for (const result of signals(mangled, tabId)) {
+      assert.deepEqual(plain(result.state.holds['good.test']), hold);
+      if (tabId !== 2) assert.equal(result.state.tabs[2], undefined);
+      if (tabId !== 7) assert.equal(result.state.popups[7], undefined);
+    }
+    assert.equal(typeof H.dropTab(mangled, tabId), 'object');
+  }
+  assert.deepEqual(plain(H.clearSite(mangled, 'null.test')).holds['good.test'], hold);
+
+  // A state whose maps, or whose whole self, are not objects.
+  for (const state of [null, 5, 'state', [], { holds: null, tabs: 'tabs', popups: [] }, { holds: 'abc', tabs: 7, popups: null }]) {
+    for (const result of signals(state, 1)) assert.deepEqual(Object.keys(plain(result.state)).sort(), ['holds', 'popups', 'tabs']);
+    assert.deepEqual(plain(H.sweep(state, T0)), { holds: {}, tabs: {}, popups: {} });
+    assert.deepEqual(plain(H.clearSite(state, 'a.test')), { holds: {}, tabs: {}, popups: {} });
+    assert.deepEqual(plain(H.dropTab(state, 1)), { holds: {}, tabs: {}, popups: {} });
+    assert.deepEqual(plain(H.liveHolds(state, T0)), {});
+  }
 });
