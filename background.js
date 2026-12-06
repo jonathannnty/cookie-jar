@@ -14,6 +14,7 @@ importScripts('./utils/pauses.js');
 importScripts('./utils/snooze.js');
 importScripts('./utils/auth-hosts.generated.js');
 importScripts('./utils/signin-list.js');
+importScripts('./utils/auth-holds.js');
 importScripts('./utils/policy.js');
 importScripts('./utils/engine-config.js');
 importScripts('./worker/tabs.js');
