@@ -331,6 +331,52 @@ test('R2(b): plain link and form_submit commits with no qualifiers form a cycle 
   assert.deepEqual(tripsOf(walkSteps([['a.test', redirect], ['b.test', redirect], ['a.test', redirect], ['b.test', redirect], ['a.test', redirect]], 'a.test', 'sid')), [R2('a.test')]);
 });
 
+// The loop A, B, A, B, A, B, A, a commit a second. `onA(t, at, visit)` is what happens to
+// a.test's cookies on each visit to A. Returns the index of the commit or visit that
+// tripped a.test (0, 2, 4 or 6 for A's visits), or null.
+function loopOnA(onA) {
+  const t = tab();
+  for (let step = 0; step < 7; step++) {
+    const site = step % 2 ? 'b.test' : 'a.test';
+    const at = T0 + step * SEC;
+    const trips = [t.visit(site, '/', at)];
+    if (site === 'a.test') trips.push(...onA(t, at, step / 2));
+    const tripped = tripsOf(trips);
+    if (tripped.length) { assert.deepEqual(tripped, [R2('a.test')]); return step; }
+  }
+  return null;
+}
+// n cookies of a.test, each set again and deleted, one after another.
+const setAndDeleted = (n) => (t, at) => Array.from({ length: n }, (_, i) => i).flatMap((i) => [
+  t.cookie('a.test', `c${i}`, 'set', at + 10 + i), t.cookie('a.test', `c${i}`, 'deleted', at + 100 + i)]);
+
+test('R2(b): a cycle in which 25 or more cookies are deleted and set again on each visit still trips', () => {
+  for (const n of [24, 25, 26, 30, 60, 200]) assert.notEqual(loopOnA(setAndDeleted(n)), null, `${n} cookies`);
+});
+
+test('R2(b): with 30 cookies looping, the trip comes on the visit where it comes with 1', () => {
+  const one = loopOnA(setAndDeleted(1));
+  assert.equal(one, 4, "A's third visit");
+  for (const n of [2, 16, 17, 30, 100]) assert.equal(loopOnA(setAndDeleted(n)), one, `${n} cookies`);
+});
+
+test('R2(b): a flood of one-off deletions and sets does not hide one cookie that keeps being deleted and set again', () => {
+  // On each visit: sid is set again and deleted, then 80 cookies never seen before are
+  // deleted once each, and 80 others are set and never deleted. The same on B, of its own.
+  let serial = 0;
+  const flooded = (t, at) => {
+    const trips = [t.cookie('a.test', 'sid', 'set', at + 10), t.cookie('a.test', 'sid', 'deleted', at + 20)];
+    for (let i = 0; i < 80; i++) {
+      serial += 1;
+      trips.push(t.cookie('a.test', `once${serial}`, 'deleted', at + 100 + i));
+      trips.push(t.cookie('a.test', `kept${serial}`, 'set', at + 100 + i));
+      trips.push(t.cookie('b.test', `once${serial}`, 'deleted', at + 100 + i));
+    }
+    return trips;
+  };
+  assert.equal(loopOnA(flooded), 4, "A's third visit, as with no flood");
+});
+
 test('B10: SSO and 3-D Secure chains never trip', () => {
   const chains = {
     sso: 'https://idp.test/oauth2/authorize?client_id=app&response_type=code&redirect_uri=https%3A%2F%2Fa.test%2Fcallback',
