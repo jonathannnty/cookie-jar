@@ -353,9 +353,47 @@ test('a run with nothing superseded plans no close', () => {
   const closes = (input) => planPublish({ ...NOTHING, ...input }).filter((step) => step.do.startsWith('close'));
   assert.deepEqual(closes({ listChanged: true }), []);
   assert.deepEqual(closes({ listChanged: true, openPrs: [{ number: 42, branch: LIST_BRANCH }] }), []);
-  // Without a list change there is no pull request this week to point to: nothing is closed.
-  assert.deepEqual(closes({ openListIssues: [12], openPrs: [OLDER] }), []);
+  assert.deepEqual(closes({}), []);
   assert.deepEqual(closes({ crossed: [GONE], proposals: PROPOSALS, removalsChanged: true, openRemovalIssue: 5 }), []);
+});
+
+test('a week whose list matches master closes the open bot pull request and the bot fallback issue, and pushes no list branch', async (t) => {
+  const comment = "This week's list matches `master` again, so there is nothing to merge. The weekly job closed this pull request.";
+  const steps = planPublish({ ...NOTHING, openListIssues: [12], openPrs: [OLDER, { number: 21, branch: 'bot/auth-list-20261123' }] });
+  assert.deepEqual(steps, [
+    { do: 'close-pr', number: 30, comment },
+    { do: 'close-pr', number: 21, comment },
+    { do: 'close-issue', number: 12, comment },
+    { do: 'push-health' },
+  ]);
+  const run = await publish(t, steps, { dir: artifact(t) });
+  assert.deepEqual(run.lines(/^gh /), [
+    `gh pr close 30 --repo ${REPO} --comment ${comment} --delete-branch`,
+    `gh pr close 21 --repo ${REPO} --comment ${comment} --delete-branch`,
+    `gh issue close 12 --repo ${REPO} --comment ${comment}`,
+  ]);
+  assert.deepEqual(run.lines(/^git push/), [`git push origin ${COMMIT}:refs/heads/bot/auth-health`]);
+  assert.deepEqual(run.result, { outcome: 'none' });
+
+  // The removal branch, its issue and the health file go on as in any week.
+  const withRemoval = planPublish({ ...NOTHING, crossed: [GONE], proposals: PROPOSALS, removalsChanged: true, openRemovalIssue: 5, openPrs: [OLDER] });
+  assert.deepEqual(withRemoval.map((step) => (step.do === 'issue' ? `issue ${step.kind} ${step.number}` : step.branch ? `${step.do} ${step.branch}` : step.do)), [
+    'label', 'close-pr', 'push-branch bot/auth-removals', 'issue removal 5', 'push-health',
+  ]);
+
+  // The command line: an unchanged list, with the bot's pull request and a person's still open.
+  const fake = fakeExec([
+    [/^gh pr list /, { stdout: JSON.stringify([
+      { number: 30, headRefName: 'bot/auth-list-20261130', author: BOT_AUTHOR },
+      { number: 31, headRefName: 'bot/auth-list-20261130', author: { login: 'jonathannnty', is_bot: false } },
+    ]) }],
+    [/^gh issue list .*--label auth-list --state/, { stdout: JSON.stringify([{ number: 12, author: BOT_AUTHOR }, { number: 9, author: { login: 'jonathannnty' } }]) }],
+  ]);
+  assert.equal(await main(['--artifact', artifact(t)], { env: { GITHUB_REPOSITORY: REPO }, exec: fake.exec, log() {}, root: checkout(t), today: TODAY }), 0);
+  assert.deepEqual(fake.lines(/^gh (pr|issue) (create|edit|close)|^gh (workflow|label)|^git push --force/), [
+    `gh pr close 30 --repo ${REPO} --comment ${comment} --delete-branch`,
+    `gh issue close 12 --repo ${REPO} --comment ${comment}`,
+  ]);
 });
 
 test('only what the Actions bot opened is the bot\'s: a person\'s issue or pull request that carries a label is never edited or closed', async (t) => {
@@ -407,8 +445,8 @@ test('the removal branch never gets a pull request from the bot', async (t) => {
     crossing,
     { ...crossing, listChanged: true },
     { ...crossing, listChanged: true, openPrs: [OLDER] },
-    { ...crossing, openPrs: [{ number: 30, branch: 'bot/auth-removals' }] },
-    { proposals: PROPOSALS, openRemovalIssue: 5, openPrs: [{ number: 42, branch: LIST_BRANCH }] },
+    { ...crossing, openPrs: [OLDER] },
+    { proposals: PROPOSALS, openRemovalIssue: 5, openPrs: [OLDER] },
   ];
   for (const input of inputs) {
     const steps = planPublish({ ...NOTHING, ...input });
@@ -417,8 +455,8 @@ test('the removal branch never gets a pull request from the bot', async (t) => {
       if (['create-pr', 'dispatch-ci'].includes(step.do)) assert.equal(step.branch, LIST_BRANCH);
       if (step.do === 'close-pr') assert.equal(step.number, 30);
     }
-    // Without a list change, nothing is done to any pull request.
-    if (!input.listChanged) assert.deepEqual(steps.filter((step) => /pr|ci/.test(step.do)), []);
+    // Without a list change, no pull request is opened and no CI is started.
+    if (!input.listChanged) assert.deepEqual(steps.filter((step) => ['create-pr', 'dispatch-ci'].includes(step.do)), []);
   }
 
   const dir = crossingArtifact(t);

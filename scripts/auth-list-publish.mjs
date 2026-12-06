@@ -204,7 +204,8 @@ const compareLink = (repo, branch) => `https://github.com/${repo}/compare/master
 //
 // One proposal is in front of the owner: whenever today's pull request is open or is opened,
 // every older one is closed and its branch deleted, and so is every issue that a refused pull
-// request left. A run repeated after a failure plans whatever is still to do.
+// request left. A run repeated after a failure plans whatever is still to do. In a week whose
+// list is master's again, they are all closed: there is nothing left to merge.
 // A comment's `{pr}` stands for the link of the pull request that `create-pr` opens.
 //
 // The health file goes last. It records that a proposal was announced (`proposedAt`), and the
@@ -240,6 +241,12 @@ export function planPublish({ listChanged, crossed, proposals, removalsChanged, 
     }
     // Issues left by weeks in which no pull request could be opened.
     for (const number of openListIssues) steps.push({ do: 'close-issue', number, comment: `The weekly job opened ${pr} for this list.` });
+  }
+  if (!listChanged) {
+    // The list is master's again: a proposal that is still open has nothing left to merge.
+    const comment = "This week's list matches `master` again, so there is nothing to merge. The weekly job closed this pull request.";
+    for (const { number } of openPrs) steps.push({ do: 'close-pr', number, comment });
+    for (const number of openListIssues) steps.push({ do: 'close-issue', number, comment });
   }
   if (proposals.length > 0) {
     steps.push({
