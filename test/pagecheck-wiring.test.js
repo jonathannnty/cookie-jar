@@ -31,6 +31,10 @@ const COVERED = (layerKey) => ({ ...CLEAR, cover: { covered: true, layerKey } })
 const LOCKED = { ...CLEAR, locked: true };
 const LOADING = { ...CLEAR, readyState: 'interactive' };
 const GONE = () => { throw new Error('Could not establish connection. Receiving end does not exist.'); };
+// The style ids the page check's gate and sweep take out, and those R57 takes out when an
+// engine report comes from a document whose policy is no longer active (CJEngine).
+const STYLE = [['autoconsent-css-rules']];
+const R57 = [['autoconsent-css-rules', 'autoconsent-prehide']];
 
 // Tab 1 shows url in document A, with a sub-frame B at FRAME_URL. sync: what sync
 // storage holds when the worker starts.
@@ -256,7 +260,6 @@ test('the automatic pause takes the engine style off every frame of the other ta
   const since = h.clock.now() + 1000;
   await h.clock.advance(1000); // 4.5 s: tab 1 steps back
   await h.clock.advance(20000);
-  const STYLE = [['autoconsent-css-rules']];
   assert.deepEqual(h.styleRemovals(), [
     { target: { tabId: 1, documentIds: ['A'] }, args: STYLE },
     { target: { tabId: 2, documentIds: ['T2', 'T2F'] }, args: STYLE },
@@ -274,7 +277,7 @@ test('the automatic pause takes the engine style off every frame of the other ta
   assert.deepEqual([decision.mode, names(decision)], ['banners-off', ['auto-page-covered']]);
 });
 
-test("a banner action in another tab that lands after the sweep: that tab's check takes its own style off at its gate", async () => {
+test("a banner action in another tab that lands after the sweep: R57 takes the style off at its report, and that tab's check at its gate", async () => {
   // The other tab's banner was decided while the policy was still active there, but its
   // engine applies the hide (and reports done) only after tab 1's step back swept the
   // site's tabs. With a stand-down reason beside the automatic pause, the same.
@@ -293,7 +296,6 @@ test("a banner action in another tab that lands after the sweep: that tab's chec
     await h.message({ type: 'popupFound', cmp: 'cwarn', url: PAGE_2 }, T2);
     assert.deepEqual(h.sent('optOut').map((s) => s.tabId), [1, 2], 'both tabs were acted on');
     await h.clock.advance(1000); // 4.5 s: tab 1 steps back, and the sweep reaches tab 2
-    const STYLE = [['autoconsent-css-rules']];
     assert.deepEqual(h.styleRemovals(), [
       { target: { tabId: 1, documentIds: ['A'] }, args: STYLE }, { target: { tabId: 2, documentIds: ['T2'] }, args: STYLE },
     ]);
@@ -301,17 +303,43 @@ test("a banner action in another tab that lands after the sweep: that tab's chec
     if (standDown) await h.bg.get('CJTabs').updateTab(2, (tab) => Object.assign(tab, { needsReload: true }));
     const decision = await h.policy(2);
     assert.deepEqual(names(decision), standDown ? ['needs-reload', 'auto-page-covered'] : ['auto-page-covered']);
-    // Only now does tab 2's engine report its banner done.
+    // Only now does tab 2's engine report its banner done: R57 takes its hide off at once.
     await h.message({ type: 'autoconsentDone', cmp: 'cwarn', isCosmetic: true, url: PAGE_2 }, T2);
-    await h.clock.advance(1500); // tab 2's check reaches its gate
-    assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 2, documentIds: ['T2'] }, args: STYLE }], `stand-down: ${standDown}`);
+    assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 2, documentIds: ['T2'] }, args: R57 }], `R57, stand-down: ${standDown}`);
+    await h.clock.advance(1500); // tab 2's check reaches its gate, which takes its own style off
+    assert.deepEqual(h.styleRemovals().slice(3), [{ target: { tabId: 2, documentIds: ['T2'] }, args: STYLE }], `gate, stand-down: ${standDown}`);
     // Nothing else: no sample, no record, no mark.
     await h.clock.advance(20000);
-    assert.equal(h.styleRemovals().length, 3);
+    assert.equal(h.styleRemovals().length, 4);
     assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').filter((s) => s.tabId === 2), []);
     assert.deepEqual(h.autoPauses(), pauses, "tab 1's record, as its step back wrote it");
     assert.equal(plain(await h.bg.get('CJTabs').getTab(2)).mark, null);
   }
+});
+
+test('under an automatic pause, a hide reported by an optOutResult alone, which no check follows, is taken off by R57', async () => {
+  const h = setup();
+  const PAGE_2 = 'https://shop.example/b';
+  const tab2 = { id: 2, windowId: 1, active: false, incognito: false, url: PAGE_2 };
+  const T2 = { tab: tab2, frameId: 0, documentId: 'T2', url: PAGE_2 };
+  h.chrome._.addTab(tab2);
+  h.chrome._.setFrames(2, [{ frameId: 0, parentFrameId: -1, documentId: 'T2', url: PAGE_2, documentLifecycle: 'active' }]);
+  await h.commit('T2', PAGE_2, 2);
+  h.samples.push(COVERED(3), COVERED(3));
+  await h.bannerDone(); // tab 1, at 0 s
+  await h.clock.advance(3500);
+  await h.message({ type: 'init', url: PAGE_2 }, T2);
+  await h.message({ type: 'popupFound', cmp: 'cwarn', url: PAGE_2 }, T2);
+  assert.deepEqual(h.sent('optOut').map((s) => s.tabId), [1, 2], 'both tabs were acted on');
+  await h.clock.advance(1000); // 4.5 s: tab 1 steps back, and the sweep reaches tab 2
+  assert.equal(h.styleRemovals().length, 2);
+  // Tab 2's engine applies its hide after the sweep and reports only its optOutResult: no
+  // autoconsentDone, so no check and no gate.
+  await h.message({ type: 'optOutResult', cmp: 'cwarn', result: true, scheduled: false, url: PAGE_2 }, T2);
+  assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 2, documentIds: ['T2'] }, args: R57 }]);
+  await h.clock.advance(20000);
+  assert.equal(h.styleRemovals().length, 3, 'nothing else');
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').filter((s) => s.tabId === 2), []);
 });
 
 test("a document's done that comes while its tab steps back reaches the gate, not the finished check", async () => {
@@ -330,12 +358,12 @@ test("a document's done that comes while its tab steps back reaches the gate, no
   });
   await h.clock.advance(4500);
   assert.ok(late, 'B reported during the step back');
-  const STYLE = [['autoconsent-css-rules']];
-  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: STYLE }]);
-  await h.clock.advance(1500); // B's own check reaches its gate: the site's banners are off
+  // The step back takes the style off A; B's report, once the site's banners are off, has R57 take it off B.
   assert.deepEqual(h.styleRemovals(), [
-    { target: { tabId: 1, documentIds: ['A'] }, args: STYLE }, { target: { tabId: 1, documentIds: ['B', 'A'] }, args: STYLE },
+    { target: { tabId: 1, documentIds: ['A'] }, args: STYLE }, { target: { tabId: 1, documentIds: ['B'] }, args: R57 },
   ]);
+  await h.clock.advance(1500); // B's own check reaches its gate: the site's banners are off
+  assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: STYLE }]);
   await h.clock.advance(20000);
   assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2, "A's check sampled twice; B's sampled nothing");
   assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');

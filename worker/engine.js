@@ -208,11 +208,12 @@ const CJEngine = (() => {
 
   // R57: an engine report (optOutResult, autoconsentDone) from a document whose policy is
   // no longer active. A hide that landed just after a pause, a snooze, auto-reject turned
-  // off, or a hold, takes the engine's styles off that document. An automatic pause of
-  // the site is the page check's: its gate takes the style off (CJPageCheck).
+  // off, an automatic pause or a hold, takes the engine's styles off that document. Under
+  // an automatic pause the page check's gate may take them off too: a removal is idempotent,
+  // and not every report reaches the gate (an optOutResult never does).
   async function afterReport(sender) {
     const { decision } = await policyFor(sender);
-    if (decision.mode === 'active' || decision.reasons.some((r) => CJPageCheck.AUTO_REASONS.has(r.reason))) return;
+    if (decision.mode === 'active') return;
     await CJPauses.removeEngineStyles(sender.tab.id, [sender.documentId]);
   }
 
