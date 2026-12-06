@@ -49,8 +49,11 @@ const createPr = (fallback = FALLBACK) => ({
 });
 const DISPATCH = { do: 'dispatch-ci', branch: LIST_BRANCH };
 const REFUSED = { code: 1, stderr: 'pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)\n' };
+const OLDER = { number: 30, branch: 'bot/auth-list-20261130' };
+// How gh names the Actions bot as an author.
+const BOT_AUTHOR = { login: 'app/github-actions', is_bot: true };
 const NOTHING = {
-  listChanged: false, crossed: [], proposals: [], removalsChanged: false, today: TODAY, openListIssue: null, openRemovalIssue: null, openPr: null,
+  listChanged: false, crossed: [], proposals: [], removalsChanged: false, today: TODAY, openListIssues: [], openRemovalIssue: null, openPrs: [],
 };
 
 function tmpDir(t) {
@@ -227,7 +230,7 @@ test('a changed list: a pull request is opened with the summary and label auth-l
 test('pull request creation refused: one auth-list issue is opened, or the open one updated, naming the branch and its compare link; no dispatch', async (t) => {
   const dir = artifact(t, { list: ['login.alpha.test'] });
   const steps = planPublish({ ...NOTHING, listChanged: true });
-  const refusals = [REFUSED, { code: 1, stderr: 'GraphQL: Resource not accessible by integration (createPullRequest)' }];
+  const refusals = [REFUSED, { code: 1, stderr: 'GRAPHQL: GITHUB ACTIONS IS NOT PERMITTED TO CREATE OR APPROVE PULL REQUESTS' }];
   for (const refusal of refusals) {
     const run = await publish(t, steps, { dir, answers: [[/^gh pr create/, refusal]] });
     const issues = run.calls.filter((call) => /^gh issue /.test(call.line));
@@ -253,17 +256,18 @@ test('pull request creation refused: one auth-list issue is opened, or the open 
 
   // With an issue already open, that one is updated in place. The older pull request and
   // the issue stay open: there is no new pull request to point them to.
-  const again = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12, openPr: { number: 30, branch: 'bot/auth-list-20261130' } });
+  const again = planPublish({ ...NOTHING, listChanged: true, openListIssues: [12], openPrs: [OLDER] });
   const rerun = await publish(t, again, { dir, answers: [[/^gh pr create/, REFUSED]] });
   assert.deepEqual(rerun.lines(/^gh (issue|workflow) |^gh pr close/), [
     `gh issue edit 12 --repo ${REPO} --title ${ISSUE_TITLE} --body-file ${path.join(rerun.work, 'list-issue.md')}`,
   ]);
 
-  // Any other failure is a failure: no issue hides it.
-  for (const stderr of ['HTTP 502: Bad Gateway', 'a pull request for branch "bot/auth-list-20261207" into branch "master" already exists']) {
+  // Any other failure is a failure: no issue hides it. GitHub's general "no permission" answer
+  // is one of them: it does not say that the setting is off.
+  for (const stderr of ['HTTP 502: Bad Gateway', 'GraphQL: Resource not accessible by integration (addLabelsToLabelable)', 'a pull request for branch "bot/auth-list-20261207" into branch "master" already exists']) {
     const fake = fakeExec([[/^gh pr create/, { code: 1, stderr }]]);
     await assert.rejects(runPublish(steps, { exec: fake.exec, repo: REPO, artifact: dir, work: tmpDir(t), root: checkout(t) }), /gh pr create .* failed \(exit 1\)/);
-    assert.deepEqual(fake.lines(/^gh issue /), []);
+    assert.deepEqual(fake.lines(/^gh (issue|workflow) |^gh pr close/), []);
   }
   // A pull request that gh does not name cannot be linked or checked.
   const unnamed = fakeExec([[/^gh pr create/, { stdout: 'Warning: 1 uncommitted change\n' }]]);
@@ -271,7 +275,7 @@ test('pull request creation refused: one auth-list issue is opened, or the open 
 });
 
 test('an older open bot pull request is closed as superseded, with a link to the new one', async (t) => {
-  const steps = planPublish({ ...NOTHING, listChanged: true, openPr: { number: 30, branch: 'bot/auth-list-20261130' } });
+  const steps = planPublish({ ...NOTHING, listChanged: true, openPrs: [OLDER] });
   assert.deepEqual(steps, [
     { do: 'label', name: 'auth-list' },
     { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
@@ -284,8 +288,117 @@ test('an older open bot pull request is closed as superseded, with a link to the
   const lines = run.lines(/^gh pr /);
   assert.equal(lines.length, 2);
   assert.match(lines[0], /^gh pr create .* --head bot\/auth-list-20261207 /);
-  assert.equal(lines[1], `gh pr close 30 --repo ${REPO} --comment Superseded by ${PR_URL}, which holds this week's list.`);
+  // Its branch goes with it: a dated branch is the bot's own and is never used again.
+  assert.equal(lines[1], `gh pr close 30 --repo ${REPO} --comment Superseded by ${PR_URL}, which holds this week's list. --delete-branch`);
   assert.deepEqual(run.result, { outcome: 'pr' });
+});
+
+test("a re-run after a run that opened today's pull request but failed before close-pr closes the older pull request and deletes its branch", async (t) => {
+  // The plan: today's pull request is open, so none is opened, and it is named by its number.
+  const steps = planPublish({ ...NOTHING, listChanged: true, openListIssues: [12], openPrs: [OLDER, { number: 42, branch: LIST_BRANCH }] });
+  assert.deepEqual(steps, [
+    { do: 'label', name: 'auth-list' },
+    { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
+    DISPATCH,
+    { do: 'close-pr', number: 30, comment: "Superseded by #42, which holds this week's list." },
+    { do: 'close-issue', number: 12, comment: 'The weekly job opened #42 for this list.' },
+    { do: 'push-health' },
+  ]);
+
+  // The command line: the first run opened #42 and stopped at the dispatch. The second finishes.
+  const dir = artifact(t, { list: ['login.alpha.test'] });
+  const open = (prs, issues = []) => [
+    [/^gh pr list /, { stdout: JSON.stringify(prs) }],
+    [/^gh issue list .*--label auth-list --state/, { stdout: JSON.stringify(issues) }],
+  ];
+  const older = { number: 30, headRefName: 'bot/auth-list-20261130', author: BOT_AUTHOR };
+  const leftover = [{ number: 12, author: BOT_AUTHOR }];
+  const run = (answers) => {
+    const fake = fakeExec(answers);
+    return main(['--artifact', dir], { env: { GITHUB_REPOSITORY: REPO }, exec: fake.exec, log() {}, root: checkout(t), today: TODAY }).then(() => fake);
+  };
+  await assert.rejects(run([...open([older], leftover), [/^gh workflow run/, { code: 1, stderr: 'HTTP 500' }]]), /gh workflow run .* failed/);
+
+  const second = await run(open([older, { number: 42, headRefName: LIST_BRANCH, author: BOT_AUTHOR }], leftover));
+  assert.deepEqual(second.lines(/^gh (pr|issue) (create|edit|close)|^gh workflow/), [
+    `gh workflow run ci.yml --repo ${REPO} --ref ${LIST_BRANCH}`,
+    `gh pr close 30 --repo ${REPO} --comment Superseded by #42, which holds this week's list. --delete-branch`,
+    `gh issue close 12 --repo ${REPO} --comment The weekly job opened #42 for this list.`,
+  ]);
+
+  // The third finds nothing left, and closes nothing.
+  const third = await run(open([{ number: 42, headRefName: LIST_BRANCH, author: BOT_AUTHOR }]));
+  assert.deepEqual(third.lines(/^gh (pr|issue) (create|edit|close)/), []);
+});
+
+test('two superseded pull requests are both closed', async (t) => {
+  const older = [OLDER, { number: 21, branch: 'bot/auth-list-20261123' }];
+  const closes = (steps) => steps.filter((step) => step.do === 'close-pr').map((step) => step.number);
+  assert.deepEqual(closes(planPublish({ ...NOTHING, listChanged: true, openPrs: older })), [30, 21]);
+  assert.deepEqual(closes(planPublish({ ...NOTHING, listChanged: true, openPrs: [...older, { number: 42, branch: LIST_BRANCH }] })), [30, 21]);
+
+  const steps = planPublish({ ...NOTHING, listChanged: true, openListIssues: [12, 13], openPrs: older });
+  const run = await publish(t, steps, { dir: artifact(t, { list: ['login.alpha.test'] }) });
+  assert.deepEqual(run.lines(/^gh (pr|issue) close/), [
+    `gh pr close 30 --repo ${REPO} --comment Superseded by ${PR_URL}, which holds this week's list. --delete-branch`,
+    `gh pr close 21 --repo ${REPO} --comment Superseded by ${PR_URL}, which holds this week's list. --delete-branch`,
+    `gh issue close 12 --repo ${REPO} --comment The weekly job opened ${PR_URL} for this list.`,
+    `gh issue close 13 --repo ${REPO} --comment The weekly job opened ${PR_URL} for this list.`,
+  ]);
+  // Only a superseded pull request loses its branch: today's branch is never deleted.
+  for (const line of run.lines(/--delete-branch/)) assert.match(line, /^gh pr close (30|21) /);
+});
+
+test('a run with nothing superseded plans no close', () => {
+  const closes = (input) => planPublish({ ...NOTHING, ...input }).filter((step) => step.do.startsWith('close'));
+  assert.deepEqual(closes({ listChanged: true }), []);
+  assert.deepEqual(closes({ listChanged: true, openPrs: [{ number: 42, branch: LIST_BRANCH }] }), []);
+  // Without a list change there is no pull request this week to point to: nothing is closed.
+  assert.deepEqual(closes({ openListIssues: [12], openPrs: [OLDER] }), []);
+  assert.deepEqual(closes({ crossed: [GONE], proposals: PROPOSALS, removalsChanged: true, openRemovalIssue: 5 }), []);
+});
+
+test('only what the Actions bot opened is the bot\'s: a person\'s issue or pull request that carries a label is never edited or closed', async (t) => {
+  const person = { login: 'jonathannnty', is_bot: false };
+  const listIssues = (issues) => [/^gh issue list .*--label auth-list --state/, { stdout: JSON.stringify(issues) }];
+  const removalIssues = (issues) => [/^gh issue list .*--label auth-list-removal --state/, { stdout: JSON.stringify(issues) }];
+  const prs = (found) => [/^gh pr list /, { stdout: JSON.stringify(found) }];
+  const run = async (dir, answers) => {
+    const fake = fakeExec(answers);
+    assert.equal(await main(['--artifact', dir], { env: { GITHUB_REPOSITORY: REPO }, exec: fake.exec, log() {}, root: checkout(t), today: TODAY }), 0);
+    return fake;
+  };
+  const touched = (fake) => fake.lines(/^gh (issue|pr) (edit|close|create)/).map((line) => line.split(' ').slice(0, 4).join(' '));
+  const changed = artifact(t, { list: ['login.alpha.test'] });
+
+  // A person's open issue under auth-list: the fallback opens the bot's own, and a pull request closes nothing.
+  const refused = await run(changed, [listIssues([{ number: 9, author: person }]), [/^gh pr create/, REFUSED]]);
+  assert.deepEqual(touched(refused), ['gh pr create --repo', 'gh issue create --repo']);
+  const opened = await run(changed, [listIssues([{ number: 9, author: person }])]);
+  assert.deepEqual(touched(opened), ['gh pr create --repo']);
+
+  // The same under auth-list-removal: a new issue, and the person's is left as it is.
+  const crossing = await run(crossingArtifact(t), [removalIssues([{ number: 9, author: person }])]);
+  assert.deepEqual(touched(crossing).filter((line) => line.startsWith('gh issue')), ['gh issue create --repo']);
+  assert.equal(crossing.lines(/^gh issue create .* --label auth-list-removal$/).length, 1);
+
+  // A person's pull request from a bot/auth-list-… branch is never closed, and is not today's.
+  const theirs = await run(changed, [prs([
+    { number: 31, headRefName: 'bot/auth-list-20261130', author: person },
+    { number: 43, headRefName: LIST_BRANCH, author: person },
+    { number: 44, headRefName: 'bot/auth-list-20261123', author: { login: 'github-actions', is_bot: false } },
+    { number: 45, headRefName: 'bot/auth-list-20261116' },
+  ])]);
+  assert.deepEqual(touched(theirs), ['gh pr create --repo']);
+
+  // The bot's own are found under each way gh may name the Actions bot.
+  for (const author of [BOT_AUTHOR, { login: 'github-actions[bot]' }, { login: 'github-actions', is_bot: true }]) {
+    const own = await run(crossingArtifact(t), [
+      listIssues([{ number: 12, author }]), removalIssues([{ number: 5, author }]),
+      prs([{ number: 30, headRefName: 'bot/auth-list-20261130', author }]),
+    ]);
+    assert.deepEqual(touched(own), ['gh pr create --repo', 'gh pr close 30', 'gh issue close 12', 'gh issue edit 5']);
+  }
 });
 
 test('the removal branch never gets a pull request from the bot', async (t) => {
@@ -293,9 +406,9 @@ test('the removal branch never gets a pull request from the bot', async (t) => {
   const inputs = [
     crossing,
     { ...crossing, listChanged: true },
-    { ...crossing, listChanged: true, openPr: { number: 30, branch: 'bot/auth-list-20261130' } },
-    { ...crossing, openPr: { number: 30, branch: 'bot/auth-removals' } },
-    { proposals: PROPOSALS, openRemovalIssue: 5, openPr: { number: 42, branch: LIST_BRANCH } },
+    { ...crossing, listChanged: true, openPrs: [OLDER] },
+    { ...crossing, openPrs: [{ number: 30, branch: 'bot/auth-removals' }] },
+    { proposals: PROPOSALS, openRemovalIssue: 5, openPrs: [{ number: 42, branch: LIST_BRANCH }] },
   ];
   for (const input of inputs) {
     const steps = planPublish({ ...NOTHING, ...input });
@@ -331,7 +444,7 @@ test("the branch commit's body is the summary, so a pull request opened from the
 test('a re-run the same day reuses the branch and the open pull request: nothing is duplicated', async (t) => {
   // The plan: the force-push updates the open pull request, and CI is started again, because a
   // push made with the job's token starts no workflow either.
-  assert.deepEqual(planPublish({ ...NOTHING, listChanged: true, openPr: { number: 42, branch: LIST_BRANCH } }), [
+  assert.deepEqual(planPublish({ ...NOTHING, listChanged: true, openPrs: [{ number: 42, branch: LIST_BRANCH }] }), [
     { do: 'label', name: 'auth-list' },
     { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
     DISPATCH,
@@ -353,12 +466,12 @@ test('a re-run the same day reuses the branch and the open pull request: nothing
 
   // The second run finds the first one's pull request. Someone else's pull request that
   // carries the label is not the bot's.
-  const open = JSON.stringify([{ number: 50, headRefName: 'feature/x' }, { number: 42, headRefName: LIST_BRANCH }]);
+  const open = JSON.stringify([{ number: 50, headRefName: 'feature/x', author: BOT_AUTHOR }, { number: 42, headRefName: LIST_BRANCH, author: BOT_AUTHOR }]);
   const second = await run([[/^gh pr list /, { stdout: open }]]);
   assert.deepEqual(second.lines(/^gh (pr|issue) list/), [
-    `gh issue list --repo ${REPO} --label auth-list --state open --json number`,
-    `gh issue list --repo ${REPO} --label auth-list-removal --state open --json number`,
-    `gh pr list --repo ${REPO} --label auth-list --state open --json number,headRefName`,
+    `gh issue list --repo ${REPO} --label auth-list --state open --json number,author`,
+    `gh issue list --repo ${REPO} --label auth-list-removal --state open --json number,author`,
+    `gh pr list --repo ${REPO} --label auth-list --state open --json number,headRefName,author`,
   ]);
   assert.deepEqual(second.lines(/^gh (pr|issue) (create|edit|close)/), []);
   assert.deepEqual(second.lines(/^git push --force/), first.lines(/^git push --force/));
@@ -366,13 +479,13 @@ test('a re-run the same day reuses the branch and the open pull request: nothing
   assert.deepEqual(second.lines(/^gh workflow/), [`gh workflow run ci.yml --repo ${REPO} --ref ${LIST_BRANCH}`]);
 
   // Only the bot's branches count: with nothing but another pull request open, one is opened.
-  const other = await run([[/^gh pr list /, { stdout: JSON.stringify([{ number: 50, headRefName: 'feature/x' }]) }]]);
+  const other = await run([[/^gh pr list /, { stdout: JSON.stringify([{ number: 50, headRefName: 'feature/x', author: BOT_AUTHOR }]) }]]);
   assert.equal(other.lines(/^gh pr create /).length, 1);
   assert.deepEqual(other.lines(/^gh pr close/), []);
 });
 
 test('a pull request opened while a fallback issue is open closes that issue with a link', async (t) => {
-  const steps = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12 });
+  const steps = planPublish({ ...NOTHING, listChanged: true, openListIssues: [12] });
   assert.deepEqual(steps, [
     { do: 'label', name: 'auth-list' },
     { do: 'push-branch', branch: LIST_BRANCH, from: 'list', subject: LIST_SUBJECT },
@@ -389,9 +502,9 @@ test('a pull request opened while a fallback issue is open closes that issue wit
   // Refused again: the issue is updated, and stays open.
   const refused = await publish(t, steps, { dir, answers: [[/^gh pr create/, REFUSED]] });
   assert.deepEqual(refused.lines(/^gh issue /).map((line) => line.split(' ').slice(0, 4).join(' ')), ['gh issue edit 12']);
-  // A pull request that was only updated closes nothing.
-  const updated = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12, openPr: { number: 42, branch: LIST_BRANCH } });
-  assert.deepEqual(updated.filter((step) => step.do.startsWith('close')), []);
+  // A pull request that is already open closes the leftover issue too, and is named by its number.
+  const updated = planPublish({ ...NOTHING, listChanged: true, openListIssues: [12], openPrs: [{ number: 42, branch: LIST_BRANCH }] });
+  assert.deepEqual(updated.filter((step) => step.do.startsWith('close')), [{ do: 'close-issue', number: 12, comment: 'The weekly job opened #42 for this list.' }]);
 });
 
 test('a host first crossing the threshold: bot/auth-removals is pushed without it, and the removal issue is opened or updated, naming it with its weeks of failure', async (t) => {
@@ -608,7 +721,7 @@ test('any gh or git failure fails the run', async (t) => {
     publish(t, steps, { dir, proposals: PROPOSALS, crossed: [GONE], answers: [[/^git rev-parse --verify/, { code: 128, stderr: 'fatal: not a git repository' }]] }),
     /failed \(exit 128\)/,
   );
-  const closing = planPublish({ ...NOTHING, listChanged: true, openListIssue: 12, openPr: { number: 30, branch: 'bot/auth-list-20261130' } });
+  const closing = planPublish({ ...NOTHING, listChanged: true, openListIssues: [12], openPrs: [OLDER] });
   for (const pattern of [/^gh pr close/, /^gh issue close/]) {
     await assert.rejects(publish(t, closing, { dir, answers: [[pattern, { code: 1, stderr: 'fatal: it broke' }]] }), /failed \(exit 1\): fatal: it broke$/, String(pattern));
   }

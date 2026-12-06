@@ -43,8 +43,9 @@ const HEALTH_FILE = 'auth-health.json';
 const BOT_IDENTITY = ['-c', 'user.name=github-actions[bot]', '-c', 'user.email=41898282+github-actions[bot]@users.noreply.github.com'];
 // GitHub refuses an issue or pull request body past 65,536 characters.
 const MAX_BODY = 60000;
-// What gh pr create says when the repository does not let Actions open pull requests.
-const REFUSAL = /not permitted to create or approve pull requests|Resource not accessible by integration/i;
+// What gh pr create says when the repository does not let Actions open pull requests. Only
+// this: GitHub's general "Resource not accessible by integration" has other causes too.
+const REFUSAL = /GitHub Actions is not permitted to create or approve pull requests/i;
 
 const isString = (value) => typeof value === 'string';
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -196,15 +197,19 @@ export async function checkArtifact(dir, repoRoot) {
 const listBranch = (today) => `bot/auth-list-${today.replaceAll('-', '')}`;
 const compareLink = (repo, branch) => `https://github.com/${repo}/compare/master...${branch}?expand=1`;
 
-// Pure: what to do, in order. `openListIssue` and `openRemovalIssue` are the numbers of the
-// open issues, or null. `openPr` is the bot's open list pull request as { number, branch }, or
-// null. `removalsChanged` says whether bot/auth-removals would get other files than it holds.
+// Pure: what to do, in order. Everything "open" is what the bot itself opened: `openListIssues`
+// the numbers of its list issues, `openRemovalIssue` the number of its removal issue or null,
+// and `openPrs` its list pull requests, each as { number, branch }. `removalsChanged` says
+// whether bot/auth-removals would get other files than it holds.
 //
+// One proposal is in front of the owner: whenever today's pull request is open or is opened,
+// every older one is closed and its branch deleted, and so is every issue that a refused pull
+// request left. A run repeated after a failure plans whatever is still to do.
 // A comment's `{pr}` stands for the link of the pull request that `create-pr` opens.
 //
 // The health file goes last. It records that a proposal was announced (`proposedAt`), and the
 // next run reads it: if a run fails halfway, the run after it sees the same crossing again.
-export function planPublish({ listChanged, crossed, proposals, removalsChanged, today, openListIssue, openRemovalIssue, openPr }) {
+export function planPublish({ listChanged, crossed, proposals, removalsChanged, today, openListIssues, openRemovalIssue, openPrs }) {
   const labels = [];
   const steps = [];
   if (listChanged) {
@@ -213,8 +218,8 @@ export function planPublish({ listChanged, crossed, proposals, removalsChanged, 
     labels.push(LIST_LABEL);
     steps.push({ do: 'push-branch', branch, from: 'list', subject });
     // A pull request that is open on today's branch was updated by the push.
-    const opens = openPr?.branch !== branch;
-    if (opens) {
+    const todays = openPrs.find((pr) => pr.branch === branch);
+    if (!todays) {
       steps.push({
         do: 'create-pr',
         branch,
@@ -223,15 +228,18 @@ export function planPublish({ listChanged, crossed, proposals, removalsChanged, 
         label: LIST_LABEL,
         // What is done instead when the repository does not let the job open a pull request.
         fallback: {
-          do: 'issue', kind: 'list', number: openListIssue, title: `Sign-in provider list: a refresh is ready for review (${today})`, bodyFile: 'list-issue.md',
+          do: 'issue', kind: 'list', number: openListIssues[0] ?? null, title: `Sign-in provider list: a refresh is ready for review (${today})`, bodyFile: 'list-issue.md',
         },
       });
     }
     // Neither a push nor a pull request made with the job's token starts a workflow.
     steps.push({ do: 'dispatch-ci', branch });
-    if (opens && openPr) steps.push({ do: 'close-pr', number: openPr.number, comment: "Superseded by {pr}, which holds this week's list." });
-    // An issue left by a week in which no pull request could be opened.
-    if (opens && openListIssue !== null) steps.push({ do: 'close-issue', number: openListIssue, comment: 'The weekly job opened {pr} for this list.' });
+    const pr = todays ? `#${todays.number}` : '{pr}';
+    for (const { number } of openPrs.filter((open) => open !== todays)) {
+      steps.push({ do: 'close-pr', number, comment: `Superseded by ${pr}, which holds this week's list.` });
+    }
+    // Issues left by weeks in which no pull request could be opened.
+    for (const number of openListIssues) steps.push({ do: 'close-issue', number, comment: `The weekly job opened ${pr} for this list.` });
   }
   if (proposals.length > 0) {
     steps.push({
@@ -380,8 +388,11 @@ export async function runPublish(steps, { exec, repo, artifact, work, root }) {
     outcome = 'pr';
   }
 
-  // Closes an older pull request or issue with a comment that links the new pull request.
-  const close = (what, { number, comment }) => run('gh', [what, 'close', String(number), '--repo', repo, '--comment', comment.replaceAll('{pr}', pr)]);
+  // Closes an older pull request or issue with a comment that links this week's pull request.
+  // A superseded pull request's dated branch is the bot's own, and goes with it.
+  const close = (what, { number, comment }) => run('gh', [
+    what, 'close', String(number), '--repo', repo, '--comment', comment.replaceAll('{pr}', pr), ...(what === 'pr' ? ['--delete-branch'] : []),
+  ]);
 
   for (const step of steps) {
     if (step.do === 'label') await run('gh', ['label', 'create', step.name, '--repo', repo, '--force']);
@@ -425,12 +436,20 @@ function parseArgs(argv) {
   return options;
 }
 
-// What is open and pushed already. A dry run asks nothing: it plans as if nothing were.
-async function readState({ run, lookup }, { repo, artifact, hasProposals, today }) {
-  const openIssue = async (label) => {
-    const found = JSON.parse(await run('gh', ['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--json', 'number']));
-    return found.length > 0 ? Math.min(...found.map((issue) => issue.number)) : null;
-  };
+// True for what the Actions bot opened, under each way gh may name it. A label alone does not
+// make an issue or a pull request the bot's: anyone can put one on their own.
+function byActionsBot({ author }) {
+  if (!isObject(author)) return false;
+  return ['app/github-actions', 'github-actions[bot]'].includes(author.login) || (author.login === 'github-actions' && author.is_bot === true);
+}
+
+// What the bot has open and pushed already. A dry run asks nothing: it plans as if nothing were.
+async function readState({ run, lookup }, { repo, artifact, hasProposals }) {
+  // The bot's open issues under a label, oldest first.
+  const openIssues = async (label) => (
+    JSON.parse(await run('gh', ['issue', 'list', '--repo', repo, '--label', label, '--state', 'open', '--json', 'number,author']))
+      .filter(byActionsBot).map((issue) => issue.number).sort((a, b) => a - b)
+  );
   const removalsChanged = async () => {
     const remote = `refs/remotes/origin/${REMOVALS_BRANCH}`;
     if (await lookup('git', ['rev-parse', '--verify', '--quiet', `${remote}^{commit}`]) === null) return true;
@@ -439,19 +458,17 @@ async function readState({ run, lookup }, { repo, artifact, hasProposals, today 
     }
     return false;
   };
-  // The bot's open list pull request: today's, or else the newest. The label alone does not
-  // make a pull request the bot's: its branch does.
-  const openPr = async () => {
-    const found = JSON.parse(await run('gh', ['pr', 'list', '--repo', repo, '--label', LIST_LABEL, '--state', 'open', '--json', 'number,headRefName']))
-      .filter((pr) => String(pr.headRefName).startsWith('bot/auth-list-'))
+  // The bot's open list pull requests, newest first: its own, from one of its dated branches.
+  const openPrs = async () => (
+    JSON.parse(await run('gh', ['pr', 'list', '--repo', repo, '--label', LIST_LABEL, '--state', 'open', '--json', 'number,headRefName,author']))
+      .filter((pr) => byActionsBot(pr) && String(pr.headRefName).startsWith('bot/auth-list-'))
       .map((pr) => ({ number: pr.number, branch: pr.headRefName }))
-      .sort((a, b) => b.number - a.number);
-    return found.find((pr) => pr.branch === listBranch(today)) ?? found[0] ?? null;
-  };
+      .sort((a, b) => b.number - a.number)
+  );
   return {
-    openListIssue: await openIssue(LIST_LABEL),
-    openRemovalIssue: await openIssue(REMOVAL_LABEL),
-    openPr: await openPr(),
+    openListIssues: await openIssues(LIST_LABEL),
+    openRemovalIssue: (await openIssues(REMOVAL_LABEL))[0] ?? null,
+    openPrs: await openPrs(),
     removalsChanged: hasProposals ? await removalsChanged() : false,
   };
 }
@@ -476,14 +493,14 @@ export async function main(argv, {
   const listChanged = LIST_FILES.some((name) => readText(path.join(artifact, 'list', name)) !== readText(path.join(root, name)));
 
   const commands = runner(exec);
-  let state = { openListIssue: null, openRemovalIssue: null, openPr: null, removalsChanged: proposals.length > 0 };
+  let state = { openListIssues: [], openRemovalIssue: null, openPrs: [], removalsChanged: proposals.length > 0 };
   if (!dryRun) {
     // Each branch is one commit on the checked-out commit, so that commit has to be master's.
     if (await commands.lookup('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/master']) === null) {
       log('The checkout is not on master: the bot builds its branches on master. Nothing was run.');
       return 1;
     }
-    state = await readState(commands, { repo, artifact, hasProposals: proposals.length > 0, today });
+    state = await readState(commands, { repo, artifact, hasProposals: proposals.length > 0 });
   }
   const steps = planPublish({ listChanged, crossed, proposals, today, ...state });
   const bodies = renderBodies({ repo, today, summary: readText(path.join(artifact, 'summary.md')), proposals, crossed });
