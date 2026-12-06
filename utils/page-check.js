@@ -59,6 +59,13 @@
     return baselineScrollable === true && Boolean(lockedNow) && !visibleModal;
   }
 
+  // Whether a hide left the page blank (PC15): it showed at least 200 characters of text
+  // before the action, shows under a tenth of them after, and at least 4 of the 5 sample
+  // points hit html or body (rootHits), so nothing else is drawn there either.
+  function blankVerdict({ beforeChars, afterChars, rootHits }) {
+    return beforeChars >= 200 && afterChars < beforeChars / 10 && rootHits >= 4;
+  }
+
   // ── DOM readers (read only) ─────────────────────────────────────────────
 
   // The element an element sits in: its parent, or across a shadow boundary its host.
@@ -231,6 +238,6 @@
   }
 
   globalThis.CookieJarPageCheck = {
-    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, layerAt, layersAt, describe, isLockedNow, hasVisibleModal,
+    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, blankVerdict, layerAt, layersAt, describe, isLockedNow, hasVisibleModal,
   };
 })();

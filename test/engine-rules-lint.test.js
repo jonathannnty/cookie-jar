@@ -3,7 +3,9 @@
 //  (a) every disabled rule name still exists;
 //  (b) a click with `all: true` on a selector that matches generic elements
 //      (clicks every checkbox on the page);
-//  (c) detection by Tailwind utility classes alone (matches ordinary layout).
+//  (c) detection by Tailwind utility classes alone (matches ordinary layout);
+//  (d) a hide step whose selector hides a page's root or a direct child of it (blanks
+//      the page: R4 cannot see a display:none hide).
 // A rule listed in DISABLED_CMPS never runs, so it is not flagged.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,6 +17,9 @@ const { CookieJarEngineConfig: C } = loadScripts(['utils/engine-config.js'], { U
 
 const RULES_DIR = path.join(ROOT, 'node_modules/@duckduckgo/autoconsent/rules');
 const GENERIC_ATTRIBUTES = new Set(['type', 'role', 'aria-checked', 'checked', 'disabled', 'aria-pressed']);
+// (d) What a page's root is: html, body, and the ids apps mount under.
+const ROOT_TAGS = new Set(['html', 'body']);
+const ROOT_IDS = new Set(['root', '__next', 'app']);
 const UTILITY_CLASS = /^(fixed|absolute|relative|sticky|static|inset(-.*)?|(top|bottom|left|right)-.*|z-.*|flex(-.*)?|grid(-.*)?|block|hidden|p[xytrbl]?-.*|m[xytrbl]?-.*|w-.*|h-.*|bg-.*|text-.*|font-.*|shadow(-.*)?|rounded(-.*)?|border(-.*)?|items-.*|justify-.*|gap-.*|space-[xy]-.*|max-w-.*|min-h-.*|overflow-.*|opacity-.*|transition(-.*)?|duration-.*|container)$/;
 
 // Selector helpers
@@ -121,6 +126,69 @@ function detectsByUtilityClasses(value) {
   return parts.length > 0 && parts.every(isUtilityOnly);
 }
 
+// One selector (no top-level comma) as its compound parts, each with the combinator before
+// it: ' ' (descendant), '>', '+' or '~', and null for the first. Nothing inside (), [] or
+// quotes is split.
+function compoundsOf(selector) {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let current = '';
+  let combinator = null;
+  const end = () => {
+    if (current) parts.push({ compound: current, combinator: parts.length ? combinator || ' ' : null });
+    current = '';
+  };
+  for (let i = 0; i < selector.length; i++) {
+    const ch = selector[i];
+    if (quote) {
+      if (ch === '\\') { current += ch + (selector[++i] ?? ''); continue; }
+      if (ch === quote) quote = null;
+    } else if (ch === '\\') { current += ch + (selector[++i] ?? ''); continue; }
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (depth === 0 && /[\s>+~]/.test(ch)) {
+      if (current) { end(); combinator = null; }
+      if (ch.trim()) combinator = ch;
+      continue;
+    }
+    current += ch;
+  }
+  end();
+  return parts;
+}
+
+// A compound part's tag (lower case, or null) and ids. What sits in a pseudo-class's
+// argument or an attribute's value is not the part's own: :has(#x) names something the
+// element holds, not the element.
+function tagAndIds(compound) {
+  const own = withoutAttributes(stripPseudo(compound));
+  const tag = own.match(/^[a-zA-Z][\w-]*/);
+  return { tag: tag ? tag[0].toLowerCase() : null, ids: [...own.matchAll(/#((?:\\.|[\w-])+)/g)].map((m) => m[1]) };
+}
+
+// (d) for one hide selector: true when what it hides (its subject, the last compound part)
+// is a page's root, or a direct child of one: html, body, #root, #__next or #app. An id
+// outside that set on one of the selector's own parts names the element, so it exempts
+// the selector; an id on html or body does not, and neither does one inside a pseudo-class.
+// A selector list is flagged when any of its selectors is.
+function hidesPageRoot(selector) {
+  return splitAtDepthZero(selector, ',').some((one) => {
+    const parts = compoundsOf(one).map((part) => ({ ...part, ...tagAndIds(part.compound) }));
+    if (!parts.length) return false;
+    const isRoot = (part) => ROOT_TAGS.has(part.tag) || part.ids.some((id) => ROOT_IDS.has(id));
+    const named = parts.some((part) => !ROOT_TAGS.has(part.tag) && part.ids.some((id) => !ROOT_IDS.has(id)));
+    if (named) return false;
+    const subject = parts.at(-1);
+    return isRoot(subject) || (subject.combinator === '>' && isRoot(parts.at(-2)));
+  });
+}
+
+// (d) for a hide value. The engine writes it into one CSS rule as it is, so a list of
+// selectors hides each of them.
+const hidesRoot = (value) => selectorParts(value).some(hidesPageRoot);
+
 // Step walker: calls visit(node) for every object under steps, whatever it is nested in
 // (then, else, any, steps, if).
 function walk(steps, visit) {
@@ -142,7 +210,7 @@ function readRules() {
     .map((file) => JSON.parse(fs.readFileSync(path.join(RULES_DIR, dir, file), 'utf8'))));
 }
 
-// Names of the rules that break (b) or (c), minus the disabled ones.
+// Names of the rules that break (b), (c) or (d), minus the disabled ones.
 function flaggedRules(disabled) {
   const flagged = new Set();
   for (const rule of readRules()) {
@@ -152,6 +220,10 @@ function flaggedRules(disabled) {
       for (const key of ['click', 'waitForThenClick']) {
         if (clicksGenericElements(step[key])) flagged.add(rule.name);
       }
+    });
+    // A hide step wherever the rule has one.
+    walk(rule, (step) => {
+      if (hidesRoot(step.hide)) flagged.add(rule.name);
     });
     if (rule.runContext?.urlPattern) continue;
     walk(rule.detectCmp, (step) => {
@@ -207,10 +279,47 @@ test('every disabled rule name exists in the engine', () => {
   for (const name of C.DISABLED_CMPS) assert.ok(names.has(name), `${name} is not a rule in the engine`);
 });
 
-test('no enabled rule clicks generic elements or detects by utility classes', () => {
+test("no enabled rule clicks generic elements, detects by utility classes or hides a page's root", () => {
   assert.deepEqual(flaggedRules(C.DISABLED_CMPS), []);
 });
 
-test('with nothing disabled the lint flags exactly the known three on 18.14.0', () => {
-  assert.deepEqual(flaggedRules([]), ['automattic-cmp-optout', 'aws.amazon.com', 'no-transit-consent']);
+test('hidesPageRoot: #__next > div[class*="styles_container__"] and body > div.cookie are flagged; body > #cmp-banner and #onetrust-consent-sdk are not', () => {
+  const flagged = [
+    '#__next > div[class*="styles_container__"]', 'body > div.cookie',
+    '#__next > div[class*="styles_container__"]:has(a[href="/pages/privacy_policy"])',
+    // The roots themselves, however they are written.
+    'html', 'body', '#root', '#__next', '#app', 'body.cookies-open', 'div#app', 'html[lang^="ja"] body', 'BODY', '.wrap #root',
+    // Direct children of each root.
+    'html > *', 'body>div', '#root > .overlay', '#app > section:first-child', 'html.js body > div[class*="consent"]',
+    // An id inside a pseudo-class names what the hidden element holds, not the element.
+    '#__next > div:has(#cookie-banner)', 'body > div:not(#main)', 'body > :is(#a, .b)', 'body:has(#cookie-banner)',
+    // An id cannot make html or body anything else.
+    'body#home', 'html#top > body', 'html#top > body > div',
+    // Any selector of a list.
+    '.x, body > div', 'body > div, #cmp', '#cmp, .y, #app',
+  ];
+  const fine = [
+    'body > #cmp-banner', '#onetrust-consent-sdk', '#__next > #cookie-banner', 'body > div#cmp.shown',
+    // An id of its own on another part of the selector.
+    'html[lang^="ja"] #gdpr:has(> button:only-of-type)', 'body.page-ipublic #div-cookies', '#cmp-wrapper > body > div',
+    // A descendant of a root, not a direct child; a sibling; a child of a child.
+    '#__next div:has(> div > p)', '#__next section[class*="_consentHolder"]', 'body div.cookie', 'body > div > div.cookie', 'body + div', '#root ~ .x',
+    // Names that only look like roots.
+    '.body', '#rootbeer', '#app-banner', 'tbody', 'body-content > div', '[data-x="body > div"]', 'div[class="a, body"]',
+    '.x, #y', '',
+  ];
+  for (const selector of flagged) assert.equal(hidesPageRoot(selector), true, selector);
+  for (const selector of fine) assert.equal(hidesPageRoot(selector), false, selector);
+});
+
+test('a hide step is read whether its selector is a string or a list of them', () => {
+  assert.equal(hidesRoot('body > div'), true);
+  assert.equal(hidesRoot(['#cmp', 'body > div']), true);
+  assert.equal(hidesRoot(['#polaris-css-lockdown-container', '.polaris-consent-widget']), false);
+  assert.equal(hidesRoot(undefined), false);
+});
+
+test('with nothing disabled the lint flags exactly the known four on 18.14.0', () => {
+  // the known three plus the rule hiding '#__next > div[class*="styles_container__"]:has(a[href="/pages/privacy_policy"])' (rosbalt.ru)
+  assert.deepEqual(flaggedRules([]), ['automattic-cmp-optout', 'aws.amazon.com', 'no-transit-consent', 'rosbalt.ru']);
 });

@@ -7,10 +7,12 @@
 const CookieJarEngineConfig = (() => {
   // Rules the engine never runs (spec 5.4). The engine-rules lint flags
   // aws.amazon.com and automattic-cmp-optout (generic clicks) and no-transit-consent
-  // (detection by utility classes). 'cookie-notice' and 'notice-cookie' are not
+  // (detection by utility classes), and rosbalt.ru (it hides a direct child of the
+  // page's app root, #__next). 'cookie-notice' and 'notice-cookie' are not
   // rules in 18.14.0, so they are not listed.
   const DISABLED_CMPS = Object.freeze([
     'healthline-media', 'pornhub-compact-cookie-banner', 'no-transit-consent', 'automattic-cmp-optout', 'aws.amazon.com',
+    'rosbalt.ru',
   ]);
 
   // The Sourcepoint frame rule (sourcepoint-frame.ts detectCmp) recognises its

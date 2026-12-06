@@ -58,7 +58,7 @@ test('build sets every value of spec section 5.4, with enabled from its argument
   const expected = (enabled) => ({
     enabled,
     autoAction: null,
-    disabledCmps: ['healthline-media', 'pornhub-compact-cookie-banner', 'no-transit-consent', 'automattic-cmp-optout', 'aws.amazon.com'],
+    disabledCmps: ['healthline-media', 'pornhub-compact-cookie-banner', 'no-transit-consent', 'automattic-cmp-optout', 'aws.amazon.com', 'rosbalt.ru'],
     enablePrehide: false,
     enableCosmeticRules: true,
     enableGeneratedRules: true,

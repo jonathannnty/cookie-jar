@@ -57,6 +57,21 @@ test('covered: at least 4 of 5 points on one layer from the snapshot; nulls neve
   assert.deepEqual(K.coverVerdict({ hits: [7, 7, 7, 7, 7], snapshotKeys: new Set() }), { covered: false, layerKey: null }, 'no snapshot');
 });
 
+test('blankVerdict: a page that lost 90% of its visible text, with 4 of 5 points on html or body, is blank; a short page is not', () => {
+  const blank = { beforeChars: 2000, afterChars: 199, rootHits: 4 };
+  assert.equal(K.blankVerdict(blank), true);
+  assert.equal(K.blankVerdict({ ...blank, afterChars: 0, rootHits: 5 }), true);
+  assert.equal(K.blankVerdict({ ...blank, afterChars: 200 }), false, 'a tenth of its text is left');
+  assert.equal(K.blankVerdict({ ...blank, rootHits: 3 }), false, '3 of 5 points');
+  assert.equal(K.blankVerdict({ beforeChars: 199, afterChars: 0, rootHits: 5 }), false, 'a short page');
+  assert.equal(K.blankVerdict({ beforeChars: 200, afterChars: 19, rootHits: 5 }), true, 'exactly 200 characters before');
+  assert.equal(K.blankVerdict({ beforeChars: 200, afterChars: 20, rootHits: 5 }), false);
+  // A measure that is missing is never a blank page.
+  assert.equal(K.blankVerdict({ beforeChars: 2000, rootHits: 5 }), false);
+  assert.equal(K.blankVerdict({ afterChars: 0, rootHits: 5 }), false);
+  assert.equal(K.blankVerdict({ beforeChars: 2000, afterChars: 0 }), false);
+});
+
 // ── A small fake DOM ───────────────────────────────────────────────────────
 
 // The selectors the readers use: lists of compounds made of *, a tag, [attr],
