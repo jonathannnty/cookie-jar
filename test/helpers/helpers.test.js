@@ -40,6 +40,21 @@ test('sync storage rejects an item over the quota', async () => {
   assert.equal(chrome._.storage.sync.big, undefined);
 });
 
+test('failNextSet: the next set of that area rejects with the error and writes nothing; the one after it writes', async () => {
+  const chrome = createChrome({ clock: createClock() });
+  const changes = [];
+  chrome.storage.onChanged.addListener((change, area) => changes.push([area, Object.keys(change)]));
+  const quota = new Error('Resource::kQuotaBytes quota exceeded');
+  chrome._.failNextSet('session', quota);
+  await chrome.storage.local.set({ a: 1 });
+  await assert.rejects(chrome.storage.session.set({ a: 1, b: 2 }), (e) => e === quota);
+  assert.deepEqual(chrome._.storage.session, {}, 'nothing of the failed set is written');
+  await chrome.storage.session.set({ a: 1 });
+  assert.deepEqual(chrome._.storage.session, { a: 1 }, 'only the next set fails');
+  assert.deepEqual(chrome._.storage.local, { a: 1 }, 'another area is not affected');
+  assert.deepEqual(changes, [['local', ['a']], ['session', ['a']]]);
+});
+
 test('storage get accepts string, array, defaults object, null and undefined', async () => {
   const chrome = createChrome({ clock: createClock() });
   await chrome.storage.local.set({ a: 1, b: { c: 2 } });

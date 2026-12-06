@@ -134,6 +134,12 @@ function createHandlers(ctl, fire) {
       return out;
     };
     h[`storage.${areaName}.set`] = (items) => {
+      // A failure failNextSet(areaName, error) asked for: this set rejects, writing nothing.
+      if (ctl.failingSets.has(areaName)) {
+        const error = ctl.failingSets.get(areaName);
+        ctl.failingSets.delete(areaName);
+        throw error;
+      }
       if (areaName === 'sync') {
         for (const [k, v] of Object.entries(items)) {
           if (JSON.stringify(k).length + JSON.stringify(v).length > ctl.syncItemQuota) {
@@ -195,6 +201,8 @@ export function createChrome({ clock } = {}) {
     cookieRemoveHandler: null,
     storage: { session: {}, local: {}, sync: {} },
     syncItemQuota: 8192,
+    // area -> the error its next storage set rejects with (failNextSet).
+    failingSets: new Map(),
   };
 
   // Fire-and-forget (used for storage.onChanged); listeners start synchronously.
@@ -256,6 +264,9 @@ export function createChrome({ clock } = {}) {
     onExecuteScript: (fn) => { ctl.scriptHandler = fn; },
     // fn(details) answers cookies.remove in place of the stub's own removal.
     onCookieRemove: (fn) => { ctl.cookieRemoveHandler = fn; },
+    // The next chrome.storage[area].set rejects with error and writes nothing (a quota
+    // error, say); the sets after it write as before.
+    failNextSet: (area, error) => { ctl.failingSets.set(area, error); },
   });
 
   return new Proxy({}, {

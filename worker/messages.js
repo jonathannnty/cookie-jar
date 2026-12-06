@@ -68,6 +68,16 @@ const CJMessages = (() => {
     return CJPolicy.forTab(tabId);
   }
 
+  // Whether the tab's page is a sign-in page by its shape alone, as the policy's
+  // structural signin-page reason is (CJHolds.structuralSignin).
+  async function structuralPage(tabId) {
+    try {
+      return CJHolds.structuralSignin((await chrome.tabs.get(tabId)).url);
+    } catch (_) {
+      return false; // gone
+    }
+  }
+
   // Why a banner was left alone, in the order spec 5.9 names them.
   const LEFT_ALONE = ['typing', 'paused', 'snoozed', 'holding'];
 
@@ -140,12 +150,19 @@ const CJMessages = (() => {
       await Promise.all([CJPauses.resume(msg.site, incognito), CJPageCheck.clearSite(msg.site, incognito)]);
       return { ok: true };
     },
-    // The popup's "Turn back on" for an automatic pause of the tab's site: {ok: false}
-    // for any other reason.
+    // The popup's "Turn back on" for an automatic pause of the tab's site, and its "Not
+    // signing in?" for a sign-in hold, or for a sign-in page known by its shape alone
+    // (structural): Cookie Jar handles the tab's site again (CJHolds; never on a listed
+    // provider's page). {ok: false} for any other reason.
     TURN_BACK_ON: async (msg) => {
-      if (!CJPageCheck.AUTO_REASONS.has(msg.reason)) return { ok: false };
-      await CJPageCheck.turnBackOn(msg.tabId);
-      return { ok: true };
+      if (CJPageCheck.AUTO_REASONS.has(msg.reason)) {
+        await CJPageCheck.turnBackOn(msg.tabId);
+        return { ok: true };
+      }
+      if (msg.reason === 'signin-hold' || (msg.reason === 'signin-page' && await structuralPage(msg.tabId))) {
+        return CJHolds.turnBackOn(msg.tabId, 'signin');
+      }
+      return { ok: false };
     },
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.

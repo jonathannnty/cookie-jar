@@ -2,11 +2,11 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The worker's policy decisions: builds the CookieJarPolicy.decide input for a
-// frame or a whole tab from storage, the tab record, the person's pauses (CJPauses)
-// and the snooze (CJSnooze). forFrame and forTab read the record through the writer,
-// so never call them from inside a writer task. Also the one home of the prefs
-// reader, and of the 1.1.2 paused-hostname reader that the cookie code in
-// background.js uses until it is replaced.
+// frame or a whole tab from storage, the tab record, the person's pauses (CJPauses),
+// the snooze (CJSnooze) and the sign-in holds (CJHolds). forFrame and forTab read the
+// record through the writer, so never call them from inside a writer task. Also the
+// one home of the prefs reader, and of the 1.1.2 paused-hostname reader that the
+// cookie code in background.js uses until it is replaced.
 const CJPolicy = (() => {
   // Preferences live in sync storage; an older install kept them in local, so
   // they are copied to sync on first read.
@@ -81,23 +81,28 @@ const CJPolicy = (() => {
   // A tab with no known top page counts the frame as its own top.
   async function inputFor(tabId, url, hint = {}) {
     const [{ record, topUrl, incognito }, prefs] = await Promise.all([topOf(tabId, hint), getPrefs()]);
-    // Read once the record is, behind every change queued on the writer: a pause or a
-    // snooze queued before this decision counts. Incognito pauses count only for an
-    // incognito tab, and an incognito tab's automatic pauses are its session's own
-    // (CJPageCheck). The snooze is one record for every tab.
-    const [paused, autoPauses, snoozeUntil] = await Promise.all([
-      CJPauses.effective(incognito), CJPageCheck.autoPauses(incognito), CJSnooze.until(),
+    // Read once the record is, behind every change queued on the writer: a pause, a
+    // snooze or a hold queued before this decision counts. Incognito pauses count only
+    // for an incognito tab, and an incognito tab's automatic pauses and sign-in holds are
+    // its session's own (CJPageCheck, CJHolds). The snooze is one record for every tab.
+    const [paused, autoPauses, snoozeUntil, holding] = await Promise.all([
+      CJPauses.effective(incognito), CJPageCheck.autoPauses(incognito), CJSnooze.until(), CJHolds.current(incognito),
     ]);
     const frameUrl = url === undefined ? topUrl : url;
+    const top = topUrl || frameUrl;
     return {
       url: frameUrl,
-      topUrl: topUrl || frameUrl,
+      topUrl: top,
       incognito,
       now: CJState.now(),
       prefs,
       snoozeUntil,
       pausedSites: [...paused],
       autoPauses,
+      holds: holding.holds,
+      holdSuppress: holding.suppress,
+      // A sign-in page by its shape alone, in the frame or its top page (CJHolds.structuralSignin).
+      structuralSignin: CJHolds.structuralSignin(frameUrl) || CJHolds.structuralSignin(top),
       tab: record && flagsApply(record, hint)
         ? {
           unknown: Boolean(record.unknown) && !vouches(record, hint),

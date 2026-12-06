@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Members</title>
+<!-- hold-after-init (story E8): a password login whose page stays (the submit is the page's
+     own, as an app that signs in with fetch does), and the Truyo-shaped banner of
+     late-banner.html, which the engine's "truyo" rule recognises, inserted 10 s after
+     the load event (window.__loadedAt: when). The password field is filled in already,
+     so signing in is one click. Decline sets consent=rejected and removes the banner. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  label { display: block; margin: 8px 0; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Sign in to read on</h1>
+  <form id="login" method="post" action="/_/post?to=%2Fsignin%2Flate-hold.html">
+    <label>Email <input name="email" autocomplete="username" value="maya@example.test"></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" value="correct horse"></label>
+    <button id="signin" type="submit">Sign in</button>
+  </form>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  document.getElementById('login').addEventListener('submit', (event) => {
+    event.preventDefault();
+    window.__submittedAt = Date.now();
+    document.getElementById('state').textContent = 'Signed in';
+  });
+  function insertBanner() {
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  }
+  addEventListener('load', () => {
+    window.__loadedAt = Date.now();
+    setTimeout(insertBanner, 10000);
+  });
+</script>
+</body>
+</html>

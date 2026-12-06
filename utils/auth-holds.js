@@ -192,8 +192,9 @@ const CookieJarHolds = (() => {
     // submit was a person's or carried auth fields: a login on a page whose URL says nothing.
     const submitCounts = Boolean(tab.submit) && (tab.submit.activated || tab.submit.authFields);
     const submitReturned = redirectedSubmit && changedSite && Boolean(tab.prev) && tab.prev.site === site && submitCounts;
-    // A sign-in that goes on from a site this tab's own sign-in reached is one chain: its starting site stays.
-    const chained = Boolean(tab.start) && tab.viaSignIn;
+    // A sign-in that goes on from a site this tab's own sign-in reached is one chain: its starting
+    // site stays. A site the person turned back on ("Not signing in?") ends the chain there.
+    const chained = Boolean(tab.start) && tab.viaSignIn && !suppressed(suppress, tab.lastSite, now);
     const startNow = { site: chained ? tab.start.site : tab.lastSite, at: now };
     // The form that AUTH_FORM reported has been submitted, and landed on its action site.
     const authFormLanded = formSubmit && Boolean(tab.authForm) && tab.authForm.site === site;

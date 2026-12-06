@@ -228,6 +228,22 @@ test('A→B→A within 15 min holds A too; after 15 min it does not', () => {
   assert.equal(fresh.state.tabs[1].start, null);
 });
 
+test('a site turned back on ends the chain through it: A → B (sign-in), B turned back on, C (sign-in), back to A holds nothing', () => {
+  const suppress = {};
+  const m = machine(suppress);
+  m.commit(1, 'a.test', T0);
+  assert.deepEqual(m.commit(1, 'b.test', T0 + MIN, SIGN_IN), ['b.test']);
+  assert.equal(m.state.tabs[1].viaSignIn, true);
+  // "Not signing in?" on B, as the worker records it: B's hold ends, and B is suppressed.
+  suppress['b.test'] = { signin: T0 + 2 * MIN + H.SUPPRESS_MS };
+  m.clearSite('b.test');
+  assert.deepEqual(m.commit(1, 'c.test', T0 + 3 * MIN, SIGN_IN), ['c.test']);
+  assert.deepEqual(m.state.tabs[1].start, { site: 'b.test', at: T0 + 3 * MIN }, 'the start is where this sign-in began');
+  assert.deepEqual(m.commit(1, 'a.test', T0 + 4 * MIN), [], 'A is not held');
+  assert.deepEqual(m.live(T0 + 4 * MIN), { 'c.test': { until: T0 + 18 * MIN } });
+  assert.deepEqual(m.state.tabs[1].added, [T0 + MIN, T0 + 3 * MIN], 'no budget spent on A');
+});
+
 test('a popup on another site is held 2 min; evidence extends it to 15 min and adds the source site; the cap is 30 min; dropping the popup tab ends nothing', () => {
   const m = machine();
   m.commit(1, 'app.test', T0);

@@ -1,0 +1,73 @@
+// What an incognito session leaves in the worker goes with its last window (spec 5.3): the
+// sign-in holds and "Not signing in?" suppressions made in incognito (session `holds` and
+// `holdSuppress`, incognito halves) are purged with the session's pauses
+// (CJLifecycle.onWindowRemoved); the regular ones stay. Driven through background.js's
+// listeners against the chrome stub.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { loadBackground } from './helpers/load.js';
+import { createChrome } from './helpers/chrome-stub.js';
+import { createClock } from './helpers/clock.js';
+
+const plain = (value) => (value === undefined ? undefined : structuredClone(value));
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+// A sign-in URL on each site: a provider's return, with code and state.
+const signIn = (site) => `https://${site}/cb?code=z&state=y`;
+
+test('incognito holds and suppressions are purged when the last incognito window closes; regular ones stay', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  const tabs = [{ id: 1, windowId: 1, incognito: false }, { id: 2, windowId: 2, incognito: true }, { id: 3, windowId: 3, incognito: true }];
+  for (const tab of tabs) chrome._.addTab({ ...tab, active: false, url: 'https://start.test/' });
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  const CJHolds = bg.get('CJHolds');
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  let documents = 0;
+  const navigate = (tabId, url) => {
+    chrome._.addTab({ ...chrome._.tabs.get(tabId), url });
+    return emit('webNavigation.onCommitted', {
+      tabId, frameId: 0, parentFrameId: -1, documentId: `D${++documents}`, url, documentLifecycle: 'active',
+      frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
+    });
+  };
+  const turnBackOn = async (tabId) => plain(await chrome._.emit('runtime.onMessage', { type: 'TURN_BACK_ON', tabId, reason: 'signin-hold' }, {}));
+
+  // In each store, a site held and a site turned back on.
+  for (const [tabId, held, suppressed] of [[1, 'r1.test', 'r2.test'], [2, 'i1.test', 'i2.test'], [3, 'i3.test', 'i4.test']]) {
+    await navigate(tabId, signIn(suppressed));
+    assert.deepEqual(await turnBackOn(tabId), { ok: true });
+    await navigate(tabId, signIn(held));
+  }
+  const view = async (incognito) => {
+    const { holds, suppress } = plain(await CJHolds.current(incognito));
+    return { holds: Object.keys(holds).sort(), suppress: Object.keys(suppress).sort() };
+  };
+  const regular = { holds: ['r1.test'], suppress: ['r2.test'] };
+  assert.deepEqual(await view(false), regular);
+  assert.deepEqual(await view(true), { holds: ['i1.test', 'i3.test'], suppress: ['i2.test', 'i4.test'] });
+  const regularStored = { holds: plain(chrome._.storage.session.holds.regular), suppress: plain(chrome._.storage.session.holdSuppress.regular) };
+
+  // One incognito window closes, and another is still open: nothing goes.
+  chrome._.tabs.delete(2);
+  chrome._.removeWindow(2);
+  await emit('tabs.onRemoved', 2, { windowId: 2, isWindowClosing: true });
+  await emit('windows.onRemoved', 2);
+  assert.deepEqual(await view(true), { holds: ['i1.test', 'i3.test'], suppress: ['i2.test', 'i4.test'] });
+
+  // The last one closes: the incognito halves go, and the regular ones are as they were.
+  chrome._.tabs.delete(3);
+  chrome._.removeWindow(3);
+  await emit('tabs.onRemoved', 3, { windowId: 3, isWindowClosing: true });
+  await emit('windows.onRemoved', 3);
+  assert.deepEqual(await view(true), { holds: [], suppress: [] });
+  assert.equal(chrome._.storage.session.holds.incognito, undefined);
+  assert.equal(chrome._.storage.session.holdSuppress.incognito, undefined);
+  assert.deepEqual(await view(false), regular);
+  assert.deepEqual({ holds: plain(chrome._.storage.session.holds.regular), suppress: plain(chrome._.storage.session.holdSuppress.regular) }, regularStored);
+  // The next incognito session starts with nothing held.
+  assert.deepEqual([...(await bg.get('CJPauses').heldState('1')).narrowSites], []);
+});

@@ -1,0 +1,312 @@
+'use strict';
+
+// Global namespace for MV3 compatibility (importScripts / <script src>)
+// Sign-in holds (spec 5.6): while someone signs in, Cookie Jar holds still on that site. The
+// rules are CookieJarHolds's (utils/auth-holds.js); this feeds them the committed evidence:
+// a sign-in URL committed in a tab's top frame, and content.js's LOGIN_SUBMIT and AUTH_FORM
+// from a top frame (never a sub-frame's, PC23). Their state is session `holds`, and the
+// person's "Not signing in?" is session `holdSuppress`, each {regular, incognito}: a tab's
+// signals go to its store's half, so an incognito hold holds incognito pages and cookies only.
+// A new or longer hold takes the engine's styles off the site's pages (spec 5.3); a hold that
+// ends, by Turn back on or by time, has the cookies of the site's open tabs judged again
+// (PC24). Only CookieJarHolds.liveHolds says what is held.
+// Each change is one writer task, queued as its event arrives. The worker keeps the latest
+// value of both keys in memory (the mirror), which reads and changes use: storage is read
+// once per worker, and written by the last change of a burst, which also looks for the
+// holds that have ended. A write that fails leaves the mirror ahead of storage until a later
+// change writes it, so a full session store never drops a hold.
+const CJHolds = (() => {
+  const H = CookieJarHolds;
+  const HALVES = ['regular', 'incognito'];
+  const KINDS = ['signin', 'live'];
+  const KEYS = ['holds', 'holdSuppress'];
+
+  const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+  const isEmpty = (value) => !isObject(value) || Object.keys(value).length === 0;
+  const halfOf = (incognito) => (incognito ? 'incognito' : 'regular');
+  // A web page's site; null for any other page (about:blank, data:, chrome:), which the
+  // rules take as no web page at all.
+  const webSiteOf = (url) => (/^https?:\/\//i.test(typeof url === 'string' ? url : '') ? CookieJarSite.siteOf(url) : null);
+
+  // The mirror: the latest value of each key, read from storage at the worker's first use
+  // and this worker's own from then on. Its values are replaced, never changed in place.
+  const latest = { holds: undefined, holdSuppress: undefined };
+  // What storage has of each key, as JSON, so a write that would change nothing is skipped.
+  const written = { holds: undefined, holdSuppress: undefined };
+  // The keys the mirror may be ahead of storage on.
+  const unsaved = new Set();
+  // Changes queued on the writer and not yet begun.
+  let queued = 0;
+  // The holds in force at each half's last look, {[site]: {until}} (null before the first),
+  // and the halves whose state has changed since their last look.
+  const seen = { regular: null, incognito: null };
+  const stale = new Set();
+  // The earliest end among the holds last seen in force, and the timer set for it.
+  let nextEnd = null;
+  let timer = null;
+
+  // Reads into the mirror the keys it does not have yet: once per worker.
+  async function ensureLoaded() {
+    await Promise.all(KEYS.filter((key) => latest[key] === undefined).map(async (key) => {
+      const stored = await CJState.get('session', key, undefined);
+      if (latest[key] !== undefined) return;
+      latest[key] = isObject(stored) ? stored : {};
+      written[key] = JSON.stringify(latest[key]);
+    }));
+  }
+
+  const stateOf = (half) => (isObject(latest.holds[half]) ? latest.holds[half] : H.empty());
+
+  // The suppressions on at now, {[site]: {signin?, live?}}; an ended one is dropped.
+  function liveSuppress(map, now) {
+    const entries = Object.entries(isObject(map) ? map : {}).map(([site, entry]) => [site, Object.fromEntries(
+      KINDS.filter((kind) => isObject(entry) && Number.isFinite(entry[kind]) && entry[kind] > now).map((kind) => [kind, entry[kind]]),
+    )]);
+    return Object.fromEntries(entries.filter(([, kinds]) => !isEmpty(kinds)));
+  }
+
+  // Writes, in one set, the keys the mirror is ahead of storage on. Runs inside a writer
+  // task. A set that fails leaves them unsaved, with no word logged: reads use the mirror,
+  // and the next change writes them again.
+  async function flush() {
+    const json = {};
+    for (const key of [...unsaved]) {
+      json[key] = JSON.stringify(latest[key]);
+      if (json[key] === written[key]) unsaved.delete(key);
+    }
+    if (!unsaved.size) return;
+    const keys = [...unsaved];
+    try {
+      await chrome.storage.session.set(Object.fromEntries(keys.map((key) => [key, latest[key]])));
+      for (const key of keys) {
+        written[key] = json[key];
+        unsaved.delete(key);
+      }
+    } catch (_) { /* still unsaved */ }
+  }
+
+  // A look at one half at now: the holds in force are remembered, and the sites whose hold
+  // has ended since the last look are returned (released). The worker's first look counts
+  // back HOLD_MS, as long as the state remembers an ended hold: a hold that ended while the
+  // worker was stopped is released then.
+  function look(half, now) {
+    const state = stateOf(half);
+    const before = seen[half] || H.liveHolds(state, now - H.HOLD_MS);
+    const live = H.liveHolds(state, now);
+    seen[half] = live;
+    stale.delete(half);
+    return Object.keys(before).filter((site) => !Object.hasOwn(live, site));
+  }
+
+  // Whether half's last look still tells what it holds at now: its state has not changed
+  // since, and no hold seen in force has ended.
+  const fresh = (half, now) => seen[half] !== null && !stale.has(half) && (nextEnd === null || now < nextEnd);
+
+  // Looks again at the halves whose last look no longer tells (all of them when forced),
+  // and sets the timer for the earliest end. Returns what each look released, [{half, released}].
+  function refresh(now, force = false) {
+    const looked = HALVES.filter((half) => force || !fresh(half, now)).map((half) => ({ half, released: look(half, now) }));
+    if (looked.length) schedule(now);
+    return looked;
+  }
+
+  // The timer is set for the earliest end among the holds last seen in force.
+  function schedule(now) {
+    let at = null;
+    for (const half of HALVES) {
+      for (const hold of Object.values(seen[half] || {})) if (at === null || hold.until < at) at = hold.until;
+    }
+    if (at === nextEnd && (at === null || timer !== null)) return;
+    if (timer !== null) clearTimeout(timer);
+    nextEnd = at;
+    timer = at === null ? null : setTimeout(onTimer, Math.max(0, at - now));
+  }
+
+  // The earliest end has come: both halves are looked at again, which releases what has ended.
+  function onTimer() {
+    timer = null;
+    ensureLoaded().then(() => reapplyAll(refresh(CJState.now(), true)))
+      .catch((e) => console.warn('Cookie Jar: could not end a sign-in hold', e));
+  }
+
+  // A hold's end (PC24): each open tab of the half's store whose top page is on a released
+  // site has its page's cookies judged again, as a page that has loaded does. Never rejects.
+  async function reapply(half, sites) {
+    if (!sites.length) return;
+    let tabs = [];
+    try { tabs = await chrome.tabs.query({}); } catch (_) { return; }
+    const released = new Set(sites);
+    await Promise.all(tabs.filter((tab) => halfOf(Boolean(tab.incognito)) === half && released.has(webSiteOf(tab.url)))
+      .map((tab) => CJCookies.applyPreferences(tab.url, tab.id)));
+  }
+
+  const reapplyAll = (looked) => Promise.all(looked.map(({ half, released }) => reapply(half, released)));
+
+  // A new or longer sign-in hold: the engine's styles leave the pages of the site, in its store.
+  function removeStyles(half, sites) {
+    return Promise.all(sites.map((site) => CJPauses.removeEngineStylesForTopSite(site, half === 'incognito')));
+  }
+
+  // One change, as one writer task queued now. halves() resolves to the halves it is about
+  // ([] for none); apply({state, suppress, now}) gives each one's {state, suppress?, held?}:
+  // its new CookieJarHolds state, its suppressions when they change, and the sites newly held
+  // or extended, whose styles go once the task is done. The last change of a burst (none
+  // queued behind it) looks for the holds that have ended, whose tabs are judged again, and
+  // writes. Never rejects; an unexpected failure is logged.
+  function change(halves, apply) {
+    queued += 1;
+    const task = CJState.writer.run(async () => {
+      queued -= 1;
+      const results = [];
+      try {
+        const picked = await halves();
+        if (picked.length) {
+          await ensureLoaded();
+          const now = CJState.now();
+          const next = { holds: { ...latest.holds }, holdSuppress: { ...latest.holdSuppress } };
+          for (const half of picked) {
+            // The worker's first look at a half is at the state it finds.
+            const released = seen[half] === null ? look(half, now) : [];
+            const state = stateOf(half);
+            const suppress = liveSuppress(latest.holdSuppress[half], now);
+            const result = apply({ state, suppress, now });
+            // A half is stored once it has something: nothing is written for a store unused.
+            if (Object.hasOwn(latest.holds, half) || ['holds', 'tabs', 'popups'].some((part) => !isEmpty(result.state[part]))) {
+              next.holds[half] = result.state;
+            }
+            const kept = result.suppress || suppress;
+            if (isEmpty(kept)) delete next.holdSuppress[half];
+            else next.holdSuppress[half] = kept;
+            results.push({ half, held: result.held || [], released });
+          }
+          Object.assign(latest, next);
+          picked.forEach((half) => stale.add(half));
+          KEYS.forEach((key) => unsaved.add(key));
+        }
+      } finally {
+        // The last change of a burst; with no mirror yet, the worker has nothing to look at.
+        if (queued === 0 && latest.holds !== undefined) {
+          results.push(...refresh(CJState.now()).map(({ half, released }) => ({ half, held: [], released })));
+          await flush();
+        }
+      }
+      return results;
+    });
+    return task.then((results) => Promise.all(results.map(({ half, held, released }) => Promise.all([
+      removeStyles(half, held), reapply(half, released),
+    ])))).then(() => {}, (e) => console.warn('Cookie Jar: could not record a sign-in signal', e));
+  }
+
+  // The half of a tab's store; none when Chrome cannot say (the tab is gone).
+  async function halfOfTab(tabId) {
+    try {
+      return [halfOf(Boolean((await chrome.tabs.get(tabId)).incognito))];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // webNavigation.onCommitted: a commit in a tab's top frame, not a prerendering page's. A
+  // sign-in URL is one whose shape says so (CookieJarAuth.classifyUrl) or a page the sign-in
+  // list names (CookieJarSigninList.matchPage, any tier); its return sites count only then.
+  function onCommitted(details) {
+    if (!details || details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return Promise.resolve();
+    const { tabId, url } = details;
+    const classified = CookieJarAuth.classifyUrl(url);
+    const auth = { ...classified, isAuth: classified.isAuth || CookieJarSigninList.matchPage(url) !== null };
+    const commit = {
+      tabId, site: webSiteOf(url), url, transition: details.transitionType, qualifiers: details.transitionQualifiers, auth,
+    };
+    return change(() => halfOfTab(tabId), ({ state, suppress, now }) => H.onTopCommit(state, commit, now, suppress));
+  }
+
+  // A signal from content.js in a top frame; one from a sub-frame holds nothing (PC23). Its
+  // half is the sender's tab's store.
+  function fromTopFrame(sender, apply) {
+    if (!sender || !sender.tab) return Promise.resolve();
+    const halves = async () => (await CJTabs.isTopFrame(sender) ? [halfOf(Boolean(sender.tab.incognito))] : []);
+    return change(halves, apply);
+  }
+
+  // LOGIN_SUBMIT {activated, authFields}: a login submitted in the tab's top page.
+  function onLoginSubmit(sender, msg) {
+    const signal = {
+      tabId: sender && sender.tab ? sender.tab.id : null, site: webSiteOf(sender && sender.url),
+      activated: Boolean(msg) && msg.activated === true, authFields: msg && Array.isArray(msg.authFields) ? msg.authFields : [],
+    };
+    return fromTopFrame(sender, ({ state, suppress, now }) => H.onLoginSubmit(state, signal, now, suppress));
+  }
+
+  // AUTH_FORM {fields, actionSite}: the tab's top page has a form that posts auth fields to
+  // actionSite, a hostname.
+  function onAuthForm(sender, msg) {
+    const actionSite = msg && typeof msg.actionSite === 'string' ? CookieJarSite.siteOf(msg.actionSite) : null;
+    const signal = { tabId: sender && sender.tab ? sender.tab.id : null, site: actionSite };
+    return fromTopFrame(sender, ({ state, now }) => H.onAuthForm(state, signal, now));
+  }
+
+  // A closed tab, or one Chrome replaced: its sign-in record goes; the holds it made stay.
+  function onTabRemoved(tabId) {
+    return change(async () => HALVES, ({ state }) => ({ state: H.dropTab(state, tabId) }));
+  }
+
+  // The holds in force for one store's pages, and the suppressions on: {holds: {[site]:
+  // {until}}, suppress: {[site]: {signin?, live?}}}, without what has ended; read-only. A
+  // hold that has ended since the last look is released here; its tabs are judged again in
+  // the background, as this may be read on the way to judging a cookie.
+  async function current(incognito) {
+    await ensureLoaded();
+    const half = halfOf(Boolean(incognito));
+    const now = CJState.now();
+    reapplyAll(refresh(now));
+    return { holds: seen[half], suppress: liveSuppress(latest.holdSuppress[half], now) };
+  }
+
+  // The sites held for one store's pages and cookies (CJPauses.heldState).
+  async function heldSites(incognito) {
+    return new Set(Object.keys((await current(incognito)).holds));
+  }
+
+  // Whether url is a sign-in page by its shape alone, which the person can turn back on: a
+  // sign-in URL, or a page a path rule of the list names. Never a listed provider's host.
+  function structuralSignin(url) {
+    const page = CookieJarSigninList.matchPage(url);
+    return CookieJarAuth.classifyUrl(url).isAuth || (page !== null && page.tier === 'path');
+  }
+
+  // Turn back on, for the site of the tab's top page in its store: for 'signin', the site's
+  // sign-in hold ends now ("Not signing in?"), and no sign-in signal holds it for SUPPRESS_MS;
+  // for 'live', the same suppression of a live session (Task 12). {ok: false} for a tab that
+  // is gone or not on a web page, and for 'signin' on a listed provider's page, which Cookie
+  // Jar always stays out of.
+  async function turnBackOn(tabId, kind) {
+    let tab;
+    try { tab = await chrome.tabs.get(tabId); } catch (_) { return { ok: false }; }
+    const site = webSiteOf(tab.url);
+    if (!site || !KINDS.includes(kind)) return { ok: false };
+    if (kind === 'signin' && CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(tab.url))) return { ok: false };
+    await change(async () => [halfOf(Boolean(tab.incognito))], ({ state, suppress, now }) => ({
+      state: kind === 'signin' ? H.clearSite(state, site) : state,
+      suppress: { ...suppress, [site]: { ...suppress[site], [kind]: now + H.SUPPRESS_MS } },
+    }));
+    return { ok: true };
+  }
+
+  // The last incognito window closed (CJLifecycle.onWindowRemoved): both incognito halves go.
+  // It runs inside that writer task, so it writes at once.
+  async function purgeIncognito() {
+    await ensureLoaded();
+    const { incognito: _holds, ...holds } = latest.holds;
+    const { incognito: _suppress, ...holdSuppress } = latest.holdSuppress;
+    Object.assign(latest, { holds, holdSuppress });
+    KEYS.forEach((key) => unsaved.add(key));
+    seen.incognito = {};
+    stale.delete('incognito');
+    schedule(CJState.now());
+    await flush();
+  }
+
+  return {
+    onCommitted, onLoginSubmit, onAuthForm, onTabRemoved, current, heldSites, structuralSignin, turnBackOn, purgeIncognito,
+  };
+})();

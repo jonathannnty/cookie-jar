@@ -195,6 +195,17 @@ export async function tabIdOf(sw, page) {
   }
 }
 
+// Moves the worker's clock (CJState.now) forward by ms, on top of any earlier shift, so a
+// scenario can outlast a long hold without waiting for it. Timers the worker has set still
+// run on real time: what expires is seen at its next read. A worker restart undoes it.
+export function shiftClock(sw, ms) {
+  return sw.evaluate((by) => {
+    if (!self.__cjUnshiftedNow) self.__cjUnshiftedNow = CJState.now;
+    self.__cjClockShift = (self.__cjClockShift || 0) + by;
+    CJState.now = () => self.__cjUnshiftedNow() + self.__cjClockShift;
+  }, ms);
+}
+
 // The tab's record from chrome.storage.session `tabs`, or null.
 export function readTab(sw, tabId) {
   return sw.evaluate(async (id) => {

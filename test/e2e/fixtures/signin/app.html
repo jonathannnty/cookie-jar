@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Acme</title>
+<!-- The app of oauth-redirect (story B2), on a.test. Signed out, it links to a provider's
+     authorize URL on idp.test (idp.html), which names no return address: the provider
+     knows its app. ?view=home is where the provider's return lands, signed in; its ad
+     pixel sets _fbp, a tracking cookie, as it loads (window.__trackedAt: when).
+     ?view=failed is where the return lands when the provider could not finish. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Signed out</h1>
+  <p><a id="signin" href="#">Sign in with IdP</a></p>
+</main>
+<script>
+  const view = new URLSearchParams(location.search).get('view');
+  const state = document.getElementById('state');
+  if (view === 'home') {
+    state.textContent = 'Signed in';
+    document.cookie = `_fbp=fb.1.1700000000000.444; path=/; max-age=${60 * 60 * 24 * 365}`;
+    window.__trackedAt = Date.now();
+  }
+  if (view === 'failed') state.textContent = 'Sign-in failed';
+  document.getElementById('signin').href = `http://idp.test:${location.port}/signin/idp.html?response_type=code&client_id=x&state=y`;
+</script>
+</body>
+</html>

@@ -406,3 +406,38 @@ test('stale record: an eval from a sub-frame in a tab now on a paused site answe
   assert.deepEqual(replies, [{ tabId: 1, msg: { id: 'E3', type: 'evalResp', result: false }, options: { documentId: 'DOC-SP' } }]);
   assert.equal(h.scriptRuns().length, 0);
 });
+
+// Phase 1's R57: a hide that lands just after a pause, a snooze or a hold is taken off again
+// when the engine reports it.
+test('R57: an optOutResult or autoconsentDone from a document no longer active removes its engine styles; an active one keeps them', async () => {
+  const h = setup();
+  await h.chrome._.emit('webNavigation.onCommitted', commit({ documentId: 'DOC-TOP', url: TOP_URL }));
+  await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  // Where the engine's styles were taken out, as {tabId, documentIds} and the ids.
+  const removals = () => h.scriptRuns().filter((c) => c.args[0].func.name === 'removeStyleElements')
+    .map((c) => ({ ...plain(c.args[0].target), ids: plain(c.args[0].args[0]) }));
+  const ids = ['autoconsent-css-rules', 'autoconsent-prehide'];
+  const optOutResult = (sender) => h.engine({ type: 'optOutResult', cmp: 'truyo', result: true, scheduled: false, url: sender.url }, sender);
+  const done = (sender) => h.engine({ type: 'autoconsentDone', cmp: 'truyo', isCosmetic: true, url: sender.url }, sender);
+
+  // Active: the reports take nothing off.
+  await optOutResult(TOP);
+  await done(TOP);
+  await optOutResult(SP);
+  assert.deepEqual(removals(), []);
+  assert.equal((await h.doc('DOC-TOP')).engine.state, 'done');
+
+  // A frame's site paused meanwhile: its report takes its styles off that document only.
+  await h.chrome.storage.sync.set({ pausedSites: ['cdn.example'] });
+  await optOutResult(SP);
+  await done(TOP);
+  assert.deepEqual(removals(), [{ tabId: 1, documentIds: ['DOC-SP'], ids }]);
+
+  // The top site on a sign-in hold meanwhile (a person's login submit): both reports from its
+  // top document take the styles off it.
+  await h.engine({ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }, TOP);
+  const before = removals().length;
+  await optOutResult(TOP);
+  await done(TOP);
+  assert.deepEqual(removals().slice(before), [{ tabId: 1, documentIds: ['DOC-TOP'], ids }, { tabId: 1, documentIds: ['DOC-TOP'], ids }]);
+});

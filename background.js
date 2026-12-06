@@ -22,6 +22,7 @@ importScripts('./worker/policy.js');
 importScripts('./worker/pauses.js');
 importScripts('./worker/snooze.js');
 importScripts('./worker/cookies.js');
+importScripts('./worker/holds.js');
 importScripts('./worker/pagecheck.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
@@ -39,7 +40,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await CJLifecycle.onInstalled(details);
 });
 
-// The last incognito window closed: that session's pauses go (CJLifecycle).
+// The last incognito window closed: that session's pauses and sign-in holds go (CJLifecycle).
 chrome.windows.onRemoved.addListener(async () => {
   await CJState.ready;
   await CJLifecycle.onWindowRemoved();
@@ -58,12 +59,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
 });
 
-// A closed tab: its navigation holds nothing back any more (CJCookies), and its record
-// and count go (CJTabs).
+// A closed tab: its navigation holds nothing back any more (CJCookies), its record and
+// count go (CJTabs), and so does its sign-in record; the holds it made stay (CJHolds).
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
   CJCookies.onTabGone(tabId);
+  const holding = CJHolds.onTabRemoved(tabId);
   await CJTabs.onTabRemoved(tabId);
+  await holding;
 });
 
 // A top-level navigation starts: deletions for the tab's site and the one it goes
@@ -73,18 +76,20 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   await CJCookies.onBeforeNavigate(details);
 });
 
-// A new top-level page: the tab's navigation has ended (CJCookies), and the tab
-// record follows it (CJTabs.onTopCommit). A page back from the back/forward cache is
-// restored (CJEngine.onRestore). A sub-frame's site joins the record's frame sites
-// (CJTabs.onFrameCommit). Both are called before anything is awaited, so their writes
-// queue on the writer in the order the commits came: a page's top commit and its
-// frames' commits can wait for the worker's start together.
+// A new top-level page: the tab's navigation has ended (CJCookies), the tab record
+// follows it (CJTabs.onTopCommit), and a sign-in URL holds its site (CJHolds). A page
+// back from the back/forward cache is restored (CJEngine.onRestore). A sub-frame's site
+// joins the record's frame sites (CJTabs.onFrameCommit). All are called before anything
+// is awaited, so their writes queue on the writer in the order the commits came: a
+// page's top commit and its frames' commits can wait for the worker's start together.
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationCommitted(details);
   const frameSite = CJTabs.onFrameCommit(details);
+  const holding = CJHolds.onCommitted(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
   await frameSite;
+  await holding;
 });
 
 // A top-level navigation that failed has ended too, if it is the one in flight (CJCookies).
@@ -94,12 +99,14 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 });
 
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
-// replaced tab's navigation holds nothing back any more (CJCookies), and the record
-// moves to the new tab id.
+// replaced tab's navigation holds nothing back any more (CJCookies), the record moves
+// to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does.
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   CJCookies.onTabGone(replacedTabId);
+  const holding = CJHolds.onTabRemoved(replacedTabId);
   await CJTabs.onTabReplaced(replacedTabId, tabId);
+  await holding;
 });
 
 // Auto-reject turned off in sync preferences applies live: the engine's styles leave
@@ -119,7 +126,8 @@ chrome.cookies.onChanged.addListener(async (info) => {
 // ── Messages ───────────────────────────────────────────────────────────────
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
 // they get no response here; nor do content.js's reports (CONTENT_READY, to
-// CJLifecycle) and page events. All others go to CJMessages; the channel stays
+// CJLifecycle), page events, and sign-in signals (LOGIN_SUBMIT and AUTH_FORM, to
+// CJHolds, which never rejects). All others go to CJMessages; the channel stays
 // open (return true) only for the types it answers, and every one of them gets a
 // reply: undefined when the handler fails (logged), so no sender waits for good.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -140,6 +148,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     CJState.ready
       .then(() => CJEngine.onPageEvent(sender, msg.kind))
       .catch((e) => console.warn('Cookie Jar: page event failed', msg.kind, e));
+    return false;
+  }
+  if (type === 'LOGIN_SUBMIT' || type === 'AUTH_FORM') {
+    CJState.ready.then(() => (type === 'LOGIN_SUBMIT' ? CJHolds.onLoginSubmit(sender, msg) : CJHolds.onAuthForm(sender, msg)));
     return false;
   }
   if (!CJMessages.TYPES.has(type)) return false;

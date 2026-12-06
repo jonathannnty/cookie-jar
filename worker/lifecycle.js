@@ -303,8 +303,8 @@ const CJLifecycle = (() => {
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
-  // over: its pauses, resumes and automatic pauses go, and so does the note that a
-  // reload reset them. Never rejects.
+  // over: its pauses, resumes, automatic pauses, sign-in holds and suppressions go
+  // (CJHolds.purgeIncognito), and so does the note that a reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
@@ -312,6 +312,7 @@ const CJLifecycle = (() => {
         const { meta } = await chrome.storage.session.get('meta');
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
         await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses']);
+        await CJHolds.purgeIncognito();
       });
     } catch (e) {
       console.warn('Cookie Jar: could not end the incognito session', e);

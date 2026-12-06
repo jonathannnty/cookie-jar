@@ -206,6 +206,16 @@ const CJEngine = (() => {
     await Promise.all(waiting.map((documentId) => decide(tabId, documentId)));
   }
 
+  // R57: an engine report (optOutResult, autoconsentDone) from a document whose policy is
+  // no longer active. A hide that landed just after a pause, a snooze, auto-reject turned
+  // off, or a hold, takes the engine's styles off that document. An automatic pause of
+  // the site is the page check's: its gate takes the style off (CJPageCheck).
+  async function afterReport(sender) {
+    const { decision } = await policyFor(sender);
+    if (decision.mode === 'active' || decision.reasons.some((r) => CJPageCheck.AUTO_REASONS.has(r.reason))) return;
+    await CJPauses.removeEngineStyles(sender.tab.id, [sender.documentId]);
+  }
+
   // A sender without a documentId gets nothing: a reply to {documentId: undefined}
   // would reach every frame in the tab.
   async function handle(msg, sender) {
@@ -227,13 +237,17 @@ const CJEngine = (() => {
       case 'autoconsentDone':
         await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
         CJPageCheck.afterDone(sender.tab.id, sender.documentId);
+        await afterReport(sender);
+        return;
+      case 'optOutResult':
+        await afterReport(sender);
         return;
       case 'report': {
         const state = msg.state ? CookieJarEngineState.fromLifecycle(msg.state.lifecycle) : null;
         if (state) await CJTabs.recordEngine(sender, state);
         return;
       }
-      // optOutResult, optInResult, selfTestResult, autoconsentError and visualDelay need nothing.
+      // optInResult, selfTestResult, autoconsentError and visualDelay need nothing.
       default:
         return;
     }
