@@ -142,10 +142,18 @@ const CJHolds = (() => {
   // judged again, which changes nothing.
   function look(half, now) {
     const state = stateOf(half);
+    const first = seen[half] === null;
     const before = seen[half] || H.liveHolds(state, 0);
     const live = H.liveHolds(state, now);
     seen[half] = live;
     stale.delete(half);
+    // Released, a hold that is no longer remembered leaves the stored half too
+    // (CookieJarHolds.sweep), or each worker's first look would release it again. The change
+    // or the read that looked writes it.
+    if (first && Object.hasOwn(latest.holds, half)) {
+      latest.holds = { ...latest.holds, [half]: H.sweep(state, now) };
+      unsaved.add('holds');
+    }
     return Object.keys(before).filter((site) => !Object.hasOwn(live, site));
   }
 
@@ -329,7 +337,10 @@ const CJHolds = (() => {
     await ensureLoaded();
     const half = halfOf(Boolean(incognito));
     const now = CJState.now();
+    const firstLook = HALVES.some((other) => seen[other] === null);
     reapplyAll(refresh(now));
+    // What a first look swept (look) is written behind whatever the writer is doing.
+    if (firstLook) CJState.writer.run(flush).catch(() => {});
     return { holds: seen[half], suppress: liveSuppress(latest.holdSuppress[half], now) };
   }
 
