@@ -13,7 +13,7 @@
 // - With utils/live-detect.js, injected before this file:
 //   LIVE_STATE {active, kinds, display}: the frame's live session (fullscreen, pointer lock,
 //   a Document Picture-in-Picture window, a call's media, a frame granted a call's
-//   features), 500 ms after it changes and every 10 s while it is active.
+//   features), 500 ms after it changes, and every 10 s from a new scan while it is active.
 // - GET_INPUT_STATE -> {inputSeen, focusInChildFrame}: has the person typed into a text
 //   field here, and is focus in a child frame?
 // - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
@@ -146,12 +146,14 @@
   }, true);
 
   // ── Live-session signals (CookieJarLive) ───────────────────────────────────
-  // The frame is scanned at start, at each live signal's event, and 1, 5 and 15 s after a
-  // person's click, or their Enter or Space outside a field or an editor (PC11): a call
-  // starts a moment after its "Join" button, and typing starts no scan. No observer runs.
+  // The frame is scanned at start, at each live signal's event, 1, 5 and 15 s after a
+  // person's click, or their Enter or Space outside a field or an editor (PC11), and every
+  // 10 s while it is live: a call starts a moment after its "Join" button, and typing
+  // starts no scan. No observer runs.
   const live = globalThis.CookieJarLive;
   // LIVE_STATE goes this long after the state last changed, then every 10 s while it is
-  // active: a heartbeat whose end the worker notices.
+  // active, each time from a new scan: a heartbeat that notices a signal ending with no
+  // event, and whose end the worker notices.
   const LIVE_DEBOUNCE_MS = 500;
   const LIVE_HEARTBEAT_MS = 10 * 1000;
   const RESCAN_AFTER_MS = [1000, 5000, 15000];
@@ -213,12 +215,21 @@
     if (!sameLive(liveFound, liveSent)) sendLive(liveFound);
   }
 
-  // LIVE_STATE with this state, and again in 10 s while it is active.
+  // LIVE_STATE with this state; while it is active, the heartbeat follows in 10 s.
   function sendLive(found) {
     liveSent = found;
     clearTimeout(heartbeatTimer);
-    heartbeatTimer = found.active ? setTimeout(() => sendLive(liveSent), LIVE_HEARTBEAT_MS) : null;
+    heartbeatTimer = found.active ? setTimeout(heartbeat, LIVE_HEARTBEAT_MS) : null;
     send({ type: 'LIVE_STATE', active: found.active, kinds: found.kinds, display: found.display });
+  }
+
+  // The heartbeat's tick: a scan, and LIVE_STATE at once with what it finds (a report still
+  // waiting then has nothing new to say). A frame no longer live says so, and its heartbeat
+  // stops, so a signal that ends with no event (a video the page took out) is noticed (A5).
+  // A scan that fails changes nothing, as at any scan.
+  function heartbeat() {
+    liveFound = guarded(liveNow) || liveFound;
+    sendLive(liveFound);
   }
 
   // The rescans after a person's activation, in place of any still to come (PC11).

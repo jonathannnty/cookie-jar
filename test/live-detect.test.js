@@ -402,6 +402,65 @@ test('LIVE_STATE goes 500 ms after a change and every 10 s while active; never w
   assert.equal(count(), 5, 'nothing while inactive');
 });
 
+// Takes el out of its parent's children with no event, as a single-page app unmounts it.
+function detach(el) {
+  const parent = el.parentNode;
+  const i = parent.children.indexOf(el);
+  parent.children.splice(i, 1);
+  if (i === 0) parent.firstElementChild = parent.children[0] || null;
+  else parent.children[i - 1].nextElementSibling = parent.children[i] || null;
+  Object.assign(el, { parentNode: null, parentElement: null, nextElementSibling: null });
+}
+
+test('a call whose video is removed with no event is reported inactive at the next heartbeat', async () => {
+  const dom = createDom();
+  const tile = mediaElement(dom, 'video', [track('remoteVideo')]);
+  const page = livePage(dom, htmlWith(dom, dom.el('header'), tile, dom.el('footer')), { hasBeenActive: true });
+  await page.clock.advance(500);
+  assert.deepEqual(page.sent(), [MEDIA]);
+  // The other side hangs up and the app unmounts the tile: its pause never reaches the window.
+  await page.clock.advance(3000);
+  detach(tile);
+  await page.clock.advance(6999);
+  assert.deepEqual(page.sent(), [MEDIA], 'nothing before the heartbeat');
+  await page.clock.advance(1);
+  assert.deepEqual(page.sent(), [MEDIA, ENDED], 'the heartbeat, 10 s after the report, scans and says so at once');
+  await page.clock.advance(60000);
+  assert.deepEqual(page.sent(), [MEDIA, ENDED], 'and stops');
+});
+
+test('a call whose allow iframe is removed with no event is reported inactive at the next heartbeat', async () => {
+  const dom = createDom();
+  const call = dom.el('iframe', { attrs: { src: 'https://call.test/room', allow: 'camera; microphone' } });
+  const page = livePage(dom, htmlWith(dom, call), { hasBeenActive: true });
+  await page.clock.advance(500);
+  assert.deepEqual(page.sent(), [LIVE(['frame-allow'])]);
+  detach(call);
+  await page.clock.advance(9999);
+  assert.deepEqual(page.sent(), [LIVE(['frame-allow'])], 'nothing before the heartbeat');
+  await page.clock.advance(1);
+  assert.deepEqual(page.sent(), [LIVE(['frame-allow']), ENDED], 'the heartbeat says so at once');
+  await page.clock.advance(60000);
+  assert.deepEqual(page.sent(), [LIVE(['frame-allow']), ENDED], 'and stops');
+});
+
+test('a frame that stays live re-sends its state every 10 s, one scan per tick', async () => {
+  const dom = createDom();
+  const tile = mediaElement(dom, 'video', [track('remoteVideo')]);
+  const page = livePage(dom, htmlWith(dom, tile), { hasBeenActive: true });
+  await page.clock.advance(500);
+  assert.deepEqual(page.sent(), [MEDIA]);
+  const scans = page.scans();
+  for (let tick = 1; tick <= 6; tick++) {
+    await page.clock.advance(9999);
+    assert.equal(page.sent().length, tick, `before tick ${tick}`);
+    assert.equal(page.scans(), scans + tick - 1, `before tick ${tick}: no scan`);
+    await page.clock.advance(1);
+    assert.deepEqual(page.sent().slice(tick), [MEDIA], `tick ${tick}`);
+    assert.equal(page.scans(), scans + tick, `tick ${tick}: one scan`);
+  }
+});
+
 test('every light-DOM video and audio is found; the shadow-root walk stops at 2000 elements', () => {
   const dom = createDom();
   // Only elements inside shadow trees count, in tree order: a host whose shadow tree holds a
