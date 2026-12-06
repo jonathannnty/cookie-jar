@@ -7,6 +7,7 @@ importScripts('./utils/engine-state.js');
 importScripts('./worker/state.js');
 importScripts('./vendor/tldts/tldts.bundle.js');
 importScripts('./utils/site.js');
+importScripts('./utils/auth-detect.js');
 importScripts('./utils/cookie-rules.js');
 importScripts('./utils/deletion-queue.js');
 importScripts('./utils/pauses.js');
