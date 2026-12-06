@@ -169,6 +169,29 @@ const CJCookies = (() => {
     }
   }
 
+  // A site's cookies in one store, whatever tab shows them, queued as set cookies are: its
+  // own, on any of its hosts and paths, and those partitioned under it, for https and http.
+  // A sign-in hold's end has them judged again (CJHolds): while it held, nothing queued
+  // them. Never rejects.
+  async function applyToSite(site, storeId) {
+    // A partition key Chrome refuses (an http one, in some versions) reads nothing.
+    const partitioned = async (topLevelSite) => {
+      try {
+        return await chrome.cookies.getAll({ partitionKey: { topLevelSite }, storeId });
+      } catch (_) {
+        return [];
+      }
+    };
+    try {
+      const lists = await Promise.all([
+        chrome.cookies.getAll({ domain: site, storeId }), partitioned(`https://${site}`), partitioned(`http://${site}`),
+      ]);
+      await consider(lists.flat());
+    } catch (e) {
+      console.warn("Cookie Jar: could not judge a site's cookies again", e);
+    }
+  }
+
   // Appends to local.blockedLog through the writer, keeping the last LOG_CAP entries.
   function appendBlockedLog(entries) {
     if (!entries.length) return Promise.resolve();
@@ -325,7 +348,7 @@ const CJCookies = (() => {
   }
 
   return {
-    getCustomRules, storeIdFor, onChanged, applyPreferences,
+    getCustomRules, storeIdFor, onChanged, applyPreferences, applyToSite,
     onBeforeNavigate, onNavigationCommitted, onNavigationFailed,
     // tabs.onRemoved, and webNavigation.onTabReplaced for the tab replaced.
     onTabGone: endNavigation,

@@ -127,7 +127,7 @@ chrome.cookies.onChanged.addListener(async (info) => {
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
 // they get no response here; nor do content.js's reports (CONTENT_READY, to
 // CJLifecycle), page events, and sign-in signals (LOGIN_SUBMIT and AUTH_FORM, to
-// CJHolds, which never rejects). All others go to CJMessages; the channel stays
+// CJHolds). A failure there is logged. All others go to CJMessages; the channel stays
 // open (return true) only for the types it answers, and every one of them gets a
 // reply: undefined when the handler fails (logged), so no sender waits for good.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -151,7 +151,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
   if (type === 'LOGIN_SUBMIT' || type === 'AUTH_FORM') {
-    CJState.ready.then(() => (type === 'LOGIN_SUBMIT' ? CJHolds.onLoginSubmit(sender, msg) : CJHolds.onAuthForm(sender, msg)));
+    CJState.ready
+      .then(() => (type === 'LOGIN_SUBMIT' ? CJHolds.onLoginSubmit(sender, msg) : CJHolds.onAuthForm(sender, msg)))
+      .catch((e) => console.warn('Cookie Jar: sign-in signal failed', type, e));
     return false;
   }
   if (!CJMessages.TYPES.has(type)) return false;

@@ -8,8 +8,9 @@
 // person's "Not signing in?" is session `holdSuppress`, each {regular, incognito}: a tab's
 // signals go to its store's half, so an incognito hold holds incognito pages and cookies only.
 // A new or longer hold takes the engine's styles off the site's pages (spec 5.3); a hold that
-// ends, by Turn back on or by time, has the cookies of the site's open tabs judged again
-// (PC24). Only CookieJarHolds.liveHolds says what is held.
+// ends, by Turn back on or by time, has the site's cookies in its store judged again, its own
+// and those partitioned under it, and the cookies of its open tabs (PC24, B13). Only
+// CookieJarHolds.liveHolds says what is held.
 // Each change is one writer task, queued as its event arrives. The worker keeps the latest
 // value of both keys in memory (the mirror), which reads and changes use: storage is read
 // once per worker, and written by the last change of a burst, which also looks for the
@@ -20,6 +21,8 @@ const CJHolds = (() => {
   const HALVES = ['regular', 'incognito'];
   const KINDS = ['signin', 'live'];
   const KEYS = ['holds', 'holdSuppress'];
+  // At most this many sites suppressed per half; past it, those whose suppression ends soonest go.
+  const MAX_SUPPRESSED = 200;
 
   const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
   const isEmpty = (value) => !isObject(value) || Object.keys(value).length === 0;
@@ -44,25 +47,72 @@ const CJHolds = (() => {
   // The earliest end among the holds last seen in force, and the timer set for it.
   let nextEnd = null;
   let timer = null;
+  // The invariant: seen[half] tells what the half holds at now unless the half is stale or
+  // now >= nextEnd (fresh). Every change marks its halves stale; every look at a half sets
+  // seen[half] and sets nextEnd again (schedule).
 
-  // Reads into the mirror the keys it does not have yet: once per worker.
-  async function ensureLoaded() {
-    await Promise.all(KEYS.filter((key) => latest[key] === undefined).map(async (key) => {
-      const stored = await CJState.get('session', key, undefined);
-      if (latest[key] !== undefined) return;
-      latest[key] = isObject(stored) ? stored : {};
-      written[key] = JSON.stringify(latest[key]);
-    }));
+  // The mirror's first load, shared by every caller; a load that fails is tried again.
+  let loading = null;
+
+  // Whether an incognito window is open; true when Chrome cannot say, so nothing is dropped.
+  async function incognitoOpen() {
+    try {
+      return (await chrome.windows.getAll()).some((win) => win.incognito);
+    } catch (_) {
+      return true;
+    }
+  }
+
+  // Reads both keys into the mirror: once per worker. With no incognito window open, the
+  // incognito halves are what a purge whose write failed left behind: they go, and that is
+  // written, behind whatever the writer is doing.
+  function ensureLoaded() {
+    if (!loading) {
+      loading = (async () => {
+        const [holds, holdSuppress, incognito] = await Promise.all([
+          CJState.get('session', 'holds', undefined), CJState.get('session', 'holdSuppress', undefined), incognitoOpen(),
+        ]);
+        latest.holds = isObject(holds) ? holds : {};
+        latest.holdSuppress = isObject(holdSuppress) ? holdSuppress : {};
+        KEYS.forEach((key) => { written[key] = JSON.stringify(latest[key]); });
+        if (!incognito && KEYS.some((key) => Object.hasOwn(latest[key], 'incognito'))) {
+          KEYS.forEach((key) => {
+            const { incognito: _dropped, ...rest } = latest[key];
+            latest[key] = rest;
+            unsaved.add(key);
+          });
+          CJState.writer.run(flush).catch(() => {});
+        }
+      })();
+      loading.catch(() => { loading = null; });
+    }
+    return loading;
   }
 
   const stateOf = (half) => (isObject(latest.holds[half]) ? latest.holds[half] : H.empty());
 
-  // The suppressions on at now, {[site]: {signin?, live?}}; an ended one is dropped.
+  // The suppressions on at now, {[site]: {signin?, live?}}, MAX_SUPPRESSED sites at most: an
+  // ended one is dropped, and past the cap the sites whose last suppression ends soonest.
   function liveSuppress(map, now) {
     const entries = Object.entries(isObject(map) ? map : {}).map(([site, entry]) => [site, Object.fromEntries(
       KINDS.filter((kind) => isObject(entry) && Number.isFinite(entry[kind]) && entry[kind] > now).map((kind) => [kind, entry[kind]]),
-    )]);
-    return Object.fromEntries(entries.filter(([, kinds]) => !isEmpty(kinds)));
+    )]).filter(([, kinds]) => !isEmpty(kinds));
+    if (entries.length > MAX_SUPPRESSED) {
+      const lastEnd = ([, kinds]) => Math.max(...Object.values(kinds));
+      entries.sort((a, b) => lastEnd(b) - lastEnd(a));
+      entries.length = MAX_SUPPRESSED;
+    }
+    return Object.fromEntries(entries);
+  }
+
+  // holdSuppress as it is written: each half's live suppressions, and no half left empty.
+  function tidySuppress(holdSuppress, now) {
+    const next = {};
+    for (const half of HALVES) {
+      const kept = liveSuppress(holdSuppress[half], now);
+      if (!isEmpty(kept)) next[half] = kept;
+    }
+    return next;
   }
 
   // Writes, in one set, the keys the mirror is ahead of storage on. Runs inside a writer
@@ -86,12 +136,13 @@ const CJHolds = (() => {
   }
 
   // A look at one half at now: the holds in force are remembered, and the sites whose hold
-  // has ended since the last look are returned (released). The worker's first look counts
-  // back HOLD_MS, as long as the state remembers an ended hold: a hold that ended while the
-  // worker was stopped is released then.
+  // has ended since the last look are returned (released). The worker's first look releases
+  // every hold the state still stores that is not in force now (liveHolds since the epoch):
+  // one that ended while the worker was stopped, however long ago. A site released again is
+  // judged again, which changes nothing.
   function look(half, now) {
     const state = stateOf(half);
-    const before = seen[half] || H.liveHolds(state, now - H.HOLD_MS);
+    const before = seen[half] || H.liveHolds(state, 0);
     const live = H.liveHolds(state, now);
     seen[half] = live;
     stale.delete(half);
@@ -129,15 +180,32 @@ const CJHolds = (() => {
       .catch((e) => console.warn('Cookie Jar: could not end a sign-in hold', e));
   }
 
-  // A hold's end (PC24): each open tab of the half's store whose top page is on a released
-  // site has its page's cookies judged again, as a page that has loaded does. Never rejects.
+  // The cookie stores of a half: the regular one, or the incognito one while it is open.
+  async function storesOf(half) {
+    if (half === 'regular') return ['0'];
+    try {
+      return (await chrome.cookies.getAllCookieStores()).map((store) => store.id).filter((id) => id !== '0');
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // A hold's end (PC24, B13): the released sites' cookies in the half's store, their own and
+  // those partitioned under them, are judged again whatever tab shows them, and so are the
+  // cookies of each open tab of the store whose top page is on one of them, as a page that
+  // has loaded has its cookies judged. The rules decide as for any cookie: the floor keeps
+  // sign-in and session cookies, and a site held again, or paused, keeps its own. Never rejects.
   async function reapply(half, sites) {
     if (!sites.length) return;
-    let tabs = [];
-    try { tabs = await chrome.tabs.query({}); } catch (_) { return; }
     const released = new Set(sites);
-    await Promise.all(tabs.filter((tab) => halfOf(Boolean(tab.incognito)) === half && released.has(webSiteOf(tab.url)))
-      .map((tab) => CJCookies.applyPreferences(tab.url, tab.id)));
+    let tabs = [];
+    try { tabs = await chrome.tabs.query({}); } catch (_) { /* no open tab to judge again */ }
+    const stores = await storesOf(half);
+    await Promise.all([
+      ...tabs.filter((tab) => halfOf(Boolean(tab.incognito)) === half && released.has(webSiteOf(tab.url)))
+        .map((tab) => CJCookies.applyPreferences(tab.url, tab.id)),
+      ...stores.flatMap((storeId) => sites.map((site) => CJCookies.applyToSite(site, storeId))),
+    ]);
   }
 
   const reapplyAll = (looked) => Promise.all(looked.map(({ half, released }) => reapply(half, released)));
@@ -174,11 +242,11 @@ const CJHolds = (() => {
             if (Object.hasOwn(latest.holds, half) || ['holds', 'tabs', 'popups'].some((part) => !isEmpty(result.state[part]))) {
               next.holds[half] = result.state;
             }
-            const kept = result.suppress || suppress;
-            if (isEmpty(kept)) delete next.holdSuppress[half];
-            else next.holdSuppress[half] = kept;
+            if (result.suppress) next.holdSuppress[half] = result.suppress;
             results.push({ half, held: result.held || [], released });
           }
+          // Every write drops the suppressions that have ended, and keeps each half to its cap.
+          next.holdSuppress = tidySuppress(next.holdSuppress, now);
           Object.assign(latest, next);
           picked.forEach((half) => stale.add(half));
           KEYS.forEach((key) => unsaved.add(key));
@@ -214,17 +282,20 @@ const CJHolds = (() => {
     const { tabId, url } = details;
     const classified = CookieJarAuth.classifyUrl(url);
     const auth = { ...classified, isAuth: classified.isAuth || CookieJarSigninList.matchPage(url) !== null };
-    const commit = {
-      tabId, site: webSiteOf(url), url, transition: details.transitionType, qualifiers: details.transitionQualifiers, auth,
-    };
+    // The URL itself is not passed on: the rules need its site and what it says, and so
+    // nothing of its path can end up stored.
+    const commit = { tabId, site: webSiteOf(url), transition: details.transitionType, qualifiers: details.transitionQualifiers, auth };
     return change(() => halfOfTab(tabId), ({ state, suppress, now }) => H.onTopCommit(state, commit, now, suppress));
   }
 
-  // A signal from content.js in a top frame; one from a sub-frame holds nothing (PC23). Its
-  // half is the sender's tab's store.
+  // A signal from content.js in the top frame of a page that is shown (documentLifecycle
+  // 'active', or none in an older Chrome), in a tab Chrome still has; one from a sub-frame
+  // (PC23), a prerendering or cached page, or a tab already closed holds nothing and records
+  // nothing. Its half is the store of the sender's tab.
   function fromTopFrame(sender, apply) {
     if (!sender || !sender.tab) return Promise.resolve();
-    const halves = async () => (await CJTabs.isTopFrame(sender) ? [halfOf(Boolean(sender.tab.incognito))] : []);
+    if (sender.documentLifecycle !== undefined && sender.documentLifecycle !== 'active') return Promise.resolve();
+    const halves = async () => (await CJTabs.isTopFrame(sender) ? halfOfTab(sender.tab.id) : []);
     return change(halves, apply);
   }
 
@@ -293,12 +364,13 @@ const CJHolds = (() => {
   }
 
   // The last incognito window closed (CJLifecycle.onWindowRemoved): both incognito halves go.
-  // It runs inside that writer task, so it writes at once.
+  // It runs inside that writer task, so it writes at once. A write that fails is made by the
+  // next change, or at the next worker's first load (ensureLoaded).
   async function purgeIncognito() {
     await ensureLoaded();
     const { incognito: _holds, ...holds } = latest.holds;
     const { incognito: _suppress, ...holdSuppress } = latest.holdSuppress;
-    Object.assign(latest, { holds, holdSuppress });
+    Object.assign(latest, { holds, holdSuppress: tidySuppress(holdSuppress, CJState.now()) });
     KEYS.forEach((key) => unsaved.add(key));
     seen.incognito = {};
     stale.delete('incognito');

@@ -2,8 +2,9 @@
 // against the chrome stub and the fake clock: committed sign-in evidence in a tab's top frame
 // (a sign-in URL, LOGIN_SUBMIT, AUTH_FORM) holds a site; while it is held Cookie Jar keeps the
 // site's own cookies and those partitioned under it, and stands down on its pages; a hold
-// that ends, by "Not signing in?" (TURN_BACK_ON) or by time, lets the site's open tabs' cookies
-// go again (PC24). The state is session `holds` and `holdSuppress`, each {regular, incognito}.
+// that ends, by "Not signing in?" (TURN_BACK_ON) or by time, has the site's cookies in its
+// store judged again, whatever tab shows them, and its open tabs' (PC24, B13). The state is
+// session `holds` and `holdSuppress`, each {regular, incognito}.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadBackground } from './helpers/load.js';
@@ -104,7 +105,12 @@ function setup({ tabs = [{ id: 1, url: APP }], sync = {}, share = null } = {}) {
     // The cookies Chrome still has, as store|domain|name, and |partition when partitioned.
     cookies: () => chrome._.cookies.map((c) => [c.storeId || '0', c.domain, c.name, ...(c.partitionKey ? [c.partitionKey.topLevelSite] : [])].join('|')).sort(),
     // The URLs whose cookies were read to apply the preferences (CJCookies.applyPreferences), in order.
-    applied: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && !('name' in c.args[0])).map((c) => c.args[0].url),
+    applied: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && 'url' in c.args[0] && !('name' in c.args[0]))
+      .map((c) => c.args[0].url),
+    // A site's cookies read to be judged again (CJCookies.applyToSite), as store|domain, and
+    // store|topLevelSite for those partitioned under it; sorted.
+    siteReads: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && !('url' in c.args[0]))
+      .map((c) => `${c.args[0].storeId}|${c.args[0].domain || c.args[0].partitionKey.topLevelSite}`).sort(),
     // Where the engine's styles were taken out (CJPauses.removeEngineStyles), in order.
     styleRemovals: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript' && c.args[0].func.name === 'removeStyleElements')
       .map((c) => ({ ...plain(c.args[0].target), ids: plain(c.args[0].args[0]) })),
@@ -242,6 +248,43 @@ test('LOGIN_SUBMIT and AUTH_FORM from a sub-frame hold nothing (PC23)', async (t
   assert.equal(warn.mock.callCount(), 0);
 });
 
+test('a late LOGIN_SUBMIT or AUTH_FORM from a tab Chrome no longer has records nothing and holds nothing', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: APP }] });
+  await h.navigate(1, APP);
+  await h.navigate(2, APP);
+  const closed = h.sender(1);
+  // Tab 1 closes; the signals its page sent as it closed arrive after.
+  h.chrome._.tabs.delete(1);
+  h.chrome._.frames.delete(1);
+  await h.emit('tabs.onRemoved', 1, { windowId: 1, isWindowClosing: false });
+  await h.message({ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }, closed);
+  await h.message({ type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' }, closed);
+  assert.deepEqual(Object.keys(h.holds().regular.tabs), ['2']);
+  assert.deepEqual(h.holds().regular.holds, {});
+  assert.deepEqual(await h.held('0'), []);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('LOGIN_SUBMIT and AUTH_FORM from a page not shown, prerendering or in the back/forward cache, hold nothing', async () => {
+  const h = setup();
+  await h.navigate(1, APP);
+  const before = h.holds();
+  for (const documentLifecycle of ['prerender', 'cached']) {
+    const hidden = { ...h.sender(1), documentId: `HIDDEN-${documentLifecycle}`, url: 'https://sp.test/login', documentLifecycle };
+    await h.message({ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }, hidden);
+    await h.message({ type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' }, hidden);
+  }
+  assert.deepEqual(h.holds(), before, 'nothing recorded');
+  await h.navigate(1, 'https://sp.test/acs', { transitionType: 'form_submit' });
+  assert.deepEqual(h.holds().regular.holds, {});
+
+  // From the page shown, the same signal holds.
+  await h.navigate(1, APP);
+  await h.message({ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }, { ...h.sender(1), documentLifecycle: 'active' });
+  assert.deepEqual(Object.keys(h.holds().regular.holds), ['app.test']);
+});
+
 test('a hold that ends, turned back on or expired, re-applies preferences to the open tabs of its site', async () => {
   const SETTINGS = 'https://www.app.test/settings';
   const h = setup({
@@ -276,6 +319,72 @@ test('a hold that ends, turned back on or expired, re-applies preferences to the
   assert.deepEqual(h.applied().slice(beforeTurn), [APP_RETURN, SETTINGS]);
   await h.clock.advance(5 * SEC);
   assert.deepEqual(h.cookies(), ['1|.app.test|_fbp']);
+});
+
+// B13: once a hold ends, the site's cookies follow the normal rules again, the ones no open
+// tab's page reaches as well.
+test("a hold that ends, expired or turned back on, judges its site's cookies again in its store, with or without a tab: on any host or path, and partitioned under it", async () => {
+  const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: APP, incognito: true }] });
+  // Tab 1 signs in at idp.test and comes back to app.test: both are held, and no tab shows idp.test.
+  await h.navigate(1, IDP);
+  await h.navigate(1, APP_RETURN);
+  await h.navigate(1, APP_HOME);
+  assert.deepEqual(await h.held('0'), ['app.test', 'idp.test']);
+  // Set while they are held: nothing queued them.
+  await h.clock.advance(10 * SEC);
+  await h.setCookie({ name: '_gcl_au', domain: '.idp.test' });
+  await h.setCookie({ name: '_ga', domain: 'login.app.test' });
+  await h.setCookie({ name: '_fbp', domain: '.app.test', path: '/billing' });
+  await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
+  await h.setCookie({ name: 'sessionid', domain: 'app.test' });
+  // The incognito store has no hold that ends.
+  h.chrome._.cookies.push({ name: '_fbp', domain: '.app.test', path: '/', storeId: '1', secure: false, value: 'v' });
+  const all = ['0|.app.test|_fbp', '0|.idp.test|_gcl_au', '0|.widget.test|_fbp|https://app.test', '0|app.test|sessionid', '0|login.app.test|_ga', '1|.app.test|_fbp'];
+  await h.clock.advance(15 * MIN - 10 * SEC - 1);
+  assert.deepEqual(h.cookies(), all);
+  assert.deepEqual(h.siteReads(), [], 'not before their end');
+
+  // Expired: each site's own cookies, and those partitioned under it, are read in the regular store.
+  await h.clock.advance(1);
+  assert.deepEqual(h.siteReads(), ['0|app.test', '0|http://app.test', '0|http://idp.test', '0|https://app.test', '0|https://idp.test', '0|idp.test']);
+  await h.clock.advance(5 * SEC);
+  assert.deepEqual(h.cookies(), ['0|app.test|sessionid', '1|.app.test|_fbp'], 'the trackers go; the floor keeps the session cookie');
+  const log = plain(h.chrome._.storage.local.blockedLog).map((entry) => entry.domain).sort();
+  assert.deepEqual(log, ['app.test', 'idp.test', 'login.app.test', 'widget.test'], 'logged as any deletion is');
+
+  // Turned back on: the same.
+  await h.navigate(1, APP_RETURN);
+  await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
+  await h.setCookie({ name: '_ga', domain: 'login.app.test' });
+  await h.clock.advance(10 * SEC);
+  assert.deepEqual(h.cookies(), ['0|.widget.test|_fbp|https://app.test', '0|app.test|sessionid', '0|login.app.test|_ga', '1|.app.test|_fbp']);
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'signin-hold' }), { ok: true });
+  await h.clock.advance(5 * SEC);
+  assert.deepEqual(h.cookies(), ['0|app.test|sessionid', '1|.app.test|_fbp']);
+});
+
+test('a site another tab holds again as its hold ends keeps its cookies; they go when the new hold ends', async () => {
+  const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: 'https://other.test/' }] });
+  await h.navigate(1, APP_RETURN);
+  await h.navigate(1, 'https://other.test/x');
+  await h.clock.advance(10 * SEC);
+  await h.setCookie({ name: '_fbp', domain: '.app.test' });
+  await h.setCookie({ name: '_ga', domain: 'login.app.test' });
+  await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
+  const all = ['0|.app.test|_fbp', '0|.widget.test|_fbp|https://app.test', '0|login.app.test|_ga'];
+  // The hold ends, its cookies are judged again, and a second later tab 2 signs in at app.test.
+  await h.clock.advance(15 * MIN - 10 * SEC);
+  assert.equal(h.siteReads().length, 3, 'judged again');
+  await h.clock.advance(SEC);
+  await h.navigate(2, 'https://app.test/cb?code=q&state=r');
+  assert.deepEqual(await h.held('0'), ['app.test']);
+  await h.clock.advance(10 * SEC);
+  assert.deepEqual(h.cookies(), all, 'held again before they were due');
+
+  // The new hold ends: they go.
+  await h.clock.advance(15 * MIN - 10 * SEC);
+  await h.clock.advance(5 * SEC);
+  assert.deepEqual(h.cookies(), []);
 });
 
 test('TURN_BACK_ON signin-hold clears the hold and stops it re-forming for 1 hour; on a listed provider page it is refused', async () => {
@@ -388,6 +497,24 @@ test('a hold that ended while the worker was stopped is released at its first lo
   assert.deepEqual(next.applied().slice(before), [APP_RETURN, APP_HOME]);
 });
 
+test("a hold that ended 20 minutes, or 2 hours, before the worker's first look is released then", async () => {
+  for (const gap of [20 * MIN, 2 * 60 * MIN]) {
+    const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: APP_HOME }] });
+    await h.navigate(1, APP_RETURN);
+    await h.setCookie({ name: '_fbp', domain: '.app.test' });
+    await h.setCookie({ name: '_ga', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
+    // The worker stops; the hold ends 15 minutes later; gap after that, a cookie set on another site wakes a new worker.
+    const next = setup({ share: h });
+    await next.clock.advance(15 * MIN + gap);
+    const before = next.applied().length;
+    await next.setCookie({ name: '_ga', domain: '.other.test' });
+    assert.deepEqual(next.applied().slice(before), [APP_RETURN, APP_HOME], `${gap / MIN} min`);
+    assert.equal(next.siteReads().length, 3, `${gap / MIN} min`);
+    await next.clock.advance(5 * SEC);
+    assert.deepEqual(next.cookies(), [], `${gap / MIN} min: the hold's cookies go`);
+  }
+});
+
 test('a failed session write never drops a hold', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
   const h = setup();
@@ -481,4 +608,66 @@ test('hold state stays bounded: 50 tabs × 200 signals keep session.holds under 
   assert.ok(largest > 64 * 1024 && largest < 128 * 1024, `session.holds peaked at ${largest} bytes`);
   assert.equal(Object.keys(h.holds().regular.tabs).length, 50);
   assert.ok(sets <= 200, `a round of signals that come together is written once: ${sets} writes`);
+});
+
+test("the hold rules get a commit's site and what its URL says, never the URL, so no path is stored", async () => {
+  const h = setup();
+  const rules = h.bg.get('CookieJarHolds');
+  const onTopCommit = rules.onTopCommit;
+  const commits = [];
+  rules.onTopCommit = (state, commit, ...rest) => {
+    commits.push(Object.keys(commit).sort());
+    return onTopCommit(state, commit, ...rest);
+  };
+  await h.navigate(1, APP_RETURN);
+  await h.navigate(1, IDP);
+  assert.deepEqual(commits, [['auth', 'qualifiers', 'site', 'tabId', 'transition'], ['auth', 'qualifiers', 'site', 'tabId', 'transition']]);
+  const stored = JSON.stringify(h.holds());
+  for (const part of ['/cb', 'code=', 'authorize', 'redirect_uri']) assert.equal(stored.includes(part), false, part);
+});
+
+test('holdSuppress stays bounded: 200 sites a store at most, those that end soonest go first, and ended ones go at every write', async () => {
+  const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: APP, incognito: true }] });
+  for (let i = 0; i < 250; i++) {
+    h.chrome._.addTab({ ...h.chrome._.tabs.get(1), url: `https://s${i}.test/` });
+    assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'signin-hold' }), { ok: true });
+    await h.clock.advance(SEC);
+  }
+  const kept = Object.keys(h.suppress().regular).sort();
+  assert.deepEqual(kept, Array.from({ length: 200 }, (_, i) => `s${i + 50}.test`).sort(), 'the 50 that end soonest went');
+  const size = JSON.stringify(h.suppress()).length;
+  assert.ok(size < 10 * 1024, `session.holdSuppress is ${size} bytes`);
+
+  // An hour on they have all ended: a change in the incognito half drops them from the regular one too.
+  await h.clock.advance(60 * MIN);
+  await h.navigate(2, IDP);
+  assert.deepEqual(h.suppress(), {});
+});
+
+test("incognito halves a failed purge left behind go at the next worker's first load, when no incognito window is open", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: APP, incognito: true }, { id: 3, url: APP_HOME, incognito: true }] });
+  await h.navigate(1, APP_RETURN);
+  await h.navigate(2, IDP);
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 3, reason: 'signin-hold' }), { ok: true });
+  assert.deepEqual(Object.keys(h.holds()).sort(), ['incognito', 'regular']);
+  assert.deepEqual(Object.keys(h.suppress()), ['incognito']);
+  // The last incognito window closes, and the purge's write fails.
+  for (const tabId of [2, 3]) {
+    h.chrome._.tabs.delete(tabId);
+    await h.emit('tabs.onRemoved', tabId, { windowId: 2, isWindowClosing: true });
+  }
+  h.chrome._.removeWindow(2);
+  h.chrome._.failNextSet('session', new Error('Resource::kQuotaBytes quota exceeded'));
+  await h.emit('windows.onRemoved', 2);
+  assert.deepEqual(Object.keys(h.holds()).sort(), ['incognito', 'regular'], 'the purge was not written');
+
+  // The worker stops. The next one drops them at its first load, and writes that.
+  const next = setup({ share: h });
+  assert.deepEqual(await next.held('1'), []);
+  await flush();
+  assert.deepEqual(Object.keys(next.holds()), ['regular']);
+  assert.deepEqual(next.suppress(), {});
+  assert.deepEqual(await next.held('0'), ['app.test']);
+  assert.equal(warn.mock.callCount(), 0);
 });

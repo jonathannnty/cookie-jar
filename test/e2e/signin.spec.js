@@ -122,10 +122,12 @@ test('oauth-redirect: a provider no list knows keeps the cookie its way back nee
   assert.equal(await hasCookie(page, '_fbp'), true, "a.test's own tracker is kept while a.test is held");
 
   // 16 minutes on, both holds have ended. The next read of the holds sees it, and re-applies
-  // the preferences to the app's tab: its tracker goes (PC24).
+  // the preferences to the app's tab: its tracker goes (PC24). So does the provider's, though
+  // no tab shows idp.test: each site whose hold ends has its cookies judged again (B13).
   await shiftClock(ctx.sw, 16 * 60 * SEC);
   assert.deepEqual(await heldSites(ctx), []);
   await gone(page, '_fbp', 10 * SEC);
+  await goneFrom(ctx, 'idp.test', '_gcl_au', 10 * SEC);
 });
 
 test('saml-post: a SAML sign-in that posts back with form.submit() keeps the IdP cookie and holds the service provider', { timeout: 120000 }, async (t) => {
