@@ -136,6 +136,7 @@ test('snooze: 1 hour from the popup stands Cookie Jar down in every tab, and [Re
   assert.ok(Math.abs(until - (chosenAt + HOUR)) < 60000, `the snooze ends in an hour, not in ${until - chosenAt} ms`);
   await hidden.waitForFunction(() => !document.querySelector('style#autoconsent-css-rules'), null, { timeout: 5000 });
   assert.equal(await hidden.locator('#cwarn-box').isVisible(), true, 'the banner hidden before the snooze shows');
+  await popup.waitForFunction(() => document.getElementById('btnSnooze').textContent !== 'Snooze…');
   assert.match(await snoozeText(popup), new RegExp(`^Snoozed until ${endPattern(until)}$`));
 
   // 2. Pages opened while snoozed: each engine is told enabled: false at start (spec 5.4;

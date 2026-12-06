@@ -260,7 +260,8 @@ const CJPauses = (() => {
   }
 
   // A snooze (CJSnooze): the engine's style elements leave every frame of every open
-  // tab, regular and incognito. A tab that cannot be scripted is skipped.
+  // tab, regular and incognito. A tab that cannot be scripted is skipped. Chrome runs
+  // each tab's removal once its document is idle, so a tab still loading holds this.
   async function removeEngineStylesEverywhere() {
     await Promise.all((await openTabs()).map((tab) => removeEngineStyles(tab.id, 'all')));
   }

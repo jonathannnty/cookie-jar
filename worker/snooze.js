@@ -13,13 +13,17 @@ const CJSnooze = (() => {
     return CookieJarSnooze.activeUntil(await CJState.get('local', 'snoozeUntil', null), CJState.now());
   }
 
-  // SNOOZE: {ok: true, until}, or {ok: false} for an end outside (now, now + 30 h]. The
-  // write is queued on the writer as soon as this is called; then the engine's styles
-  // leave every frame of every open tab.
+  // SNOOZE: {ok: true, until} once the record is stored, or {ok: false} for an end outside
+  // (now, now + 30 h]. The write is queued on the writer as soon as this is called. Then
+  // the engine's styles leave every frame of every open tab, and the reply does not wait
+  // for that: Chrome runs each tab's removal once its document is idle, so that a style
+  // the engine adds while the page loads goes too, and a tab still loading must not hold
+  // the popup's answer.
   async function snooze(value) {
     if (CookieJarSnooze.activeUntil(value, CJState.now()) === null) return { ok: false };
     await CJState.update('local', 'snoozeUntil', () => value);
-    await CJPauses.removeEngineStylesEverywhere();
+    CJPauses.removeEngineStylesEverywhere()
+      .catch((e) => console.warn('Cookie Jar: could not remove the engine styles for a snooze', e));
     return { ok: true, until: value };
   }
 

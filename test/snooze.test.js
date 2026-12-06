@@ -99,6 +99,15 @@ function setup({ tabs = [{ id: 1, url: SHOP }], sync = {}, session = {} } = {}) 
   };
 }
 
+// msg from the popup: its reply, with local `snoozeUntil` as it stood when the reply came;
+// or 'no reply' if none has come within 1 s.
+function replyWithin(h, msg) {
+  const replied = h.chrome._.emit('runtime.onMessage', msg, {})
+    .then((reply) => ({ reply: plain(reply), stored: h.chrome._.storage.local.snoozeUntil }));
+  const none = new Promise((resolve) => { setTimeout(resolve, 1000, 'no reply').unref(); });
+  return Promise.race([replied, none]);
+}
+
 test('untilFor: 1 h and 3 h ahead; tomorrow is the next local 06:00 at least 1 h away', () => {
   const now = at(2026, 12, 5, 14, 32);
   assert.equal(S.untilFor('1h', now), now + HOUR);
@@ -177,6 +186,45 @@ test('SNOOZE refuses an until in the past or more than 30 h ahead', async () => 
   assert.deepEqual(await h.message({ type: 'SNOOZE', until: now + 30 * HOUR }), { ok: true, until: now + 30 * HOUR });
   assert.deepEqual(await h.message({ type: 'SNOOZE', until: now - 1 }), { ok: false });
   assert.equal(h.chrome._.storage.local.snoozeUntil, now + 30 * HOUR);
+});
+
+test('SNOOZE replies once the record is stored, while a tab still loading holds its style removal', async () => {
+  const h = setup({ tabs: [{ id: 1, url: SHOP }, { id: 2, url: 'https://loading.example/' }] });
+  await h.ready();
+  // Chrome runs an executeScript once its tab's document is idle: tab 2's never settles.
+  h.chrome._.onExecuteScript(({ target }) => (target.tabId === 2 ? new Promise(() => {}) : undefined));
+  // The writer is busy as SNOOZE comes, so its write waits: no reply comes before it lands.
+  let release;
+  h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; }));
+  const until = h.clock.now() + HOUR;
+  let replied = false;
+  const reply = replyWithin(h, { type: 'SNOOZE', until });
+  reply.then(() => { replied = true; });
+  await flush();
+  assert.equal(replied, false, 'no reply while the write waits');
+  release();
+  assert.deepEqual(await reply, { reply: { ok: true, until }, stored: until });
+  await flush();
+  assert.deepEqual(h.scriptRuns().map((injection) => injection.target.tabId), [1, 2], 'each tab\'s removal has started');
+});
+
+test('a style removal that fails after a snooze is caught and warned of once; the snooze stands', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  const h = setup();
+  await h.ready();
+  // Each tab's refusal is caught inside the removal, so its failure is made here.
+  h.CJPauses.removeEngineStylesEverywhere = () => Promise.reject(new Error('the removal failed'));
+  const until = h.clock.now() + HOUR;
+  assert.deepEqual(await replyWithin(h, { type: 'SNOOZE', until }), { reply: { ok: true, until }, stored: until });
+  await flush();
+  assert.deepEqual(unhandled, []);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0].arguments[0]), /^Cookie Jar: could not remove the engine styles for a snooze$/);
+  assert.equal((await h.CJPolicy.forTab(1)).mode, 'stand-down', 'snoozed');
 });
 
 test('while snoozed every cookie is held; after until, deletion resumes with no write', async () => {
