@@ -63,19 +63,26 @@ const CJLifecycle = (() => {
   }
 
   // The page scripts into the frames the manifest reaches (documentsOf), then the cleanup
-  // there. A frame that cannot be scripted is no error. When no frame can take them (the
-  // frames cannot be read, or none is one Cookie Jar runs in), or Chrome refuses the tab
-  // (the Chrome Web Store, an https error page), no CONTENT_READY can come, so the tab is
-  // not left unknown about its page (CJTabs.dropUnknown).
+  // where they went. A frame that cannot be scripted is no error, but a document gone since
+  // the frames were read fails the whole call: the frames are read again, and the scripts
+  // tried once more. When no frame can take them (the frames cannot be read, or none is one
+  // Cookie Jar runs in), or Chrome refuses the tab both times (the Chrome Web Store, an
+  // https error page), no CONTENT_READY can come, so the tab is not left unknown about its
+  // page (CJTabs.dropUnknown).
   async function inject(tabId, page) {
-    const documentIds = await documentsOf(tabId);
-    let injected = Boolean(documentIds && documentIds.length);
-    if (injected) {
+    for (let tries = 0; tries < 2; tries++) {
+      const documentIds = await documentsOf(tabId);
+      if (!documentIds || !documentIds.length) break;
       const target = { tabId, documentIds };
-      try { await chrome.scripting.executeScript({ target, files: CONTENT_FILES }); } catch (_) { injected = false; }
+      try {
+        await chrome.scripting.executeScript({ target, files: CONTENT_FILES });
+      } catch (_) {
+        continue;
+      }
       try { await chrome.scripting.executeScript({ target, func: removeLeftStyles }); } catch (_) { /* not scriptable */ }
+      return;
     }
-    if (!injected) await CJTabs.dropUnknown(tabId, page ? page.documentId : null);
+    await CJTabs.dropUnknown(tabId, page ? page.documentId : null);
   }
 
   // The page in the tab's main frame (frame 0): {documentId, url, incognito}, or null

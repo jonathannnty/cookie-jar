@@ -158,7 +158,13 @@ test('no record and executeScript works: tab-unknown and content.js injected', a
   assert.equal(status.mode, 'stand-down');
   const scripts = h.scripts();
   assert.deepEqual(plain(scripts[0].target), { tabId: 1 }, 'the probe');
-  assert.ok(scripts.slice(1).some((s) => Array.isArray(s.files) && s.files.includes('content.js')), 'then content.js (CJLifecycle.reinjectTab)');
+  // Then CJLifecycle.reinjectTab: its own probe of the page, the page scripts, and the cleanup.
+  const X = { tabId: 1, documentIds: ['X'] };
+  assert.deepEqual(scripts.slice(1).map((s) => [plain(s.target), s.files ? plain(s.files) : typeof s.func]), [
+    [X, 'function'],
+    [X, ['utils/page-check.js', 'utils/login-signals.js', 'content.js']],
+    [X, 'function'],
+  ]);
   assert.equal((await h.record(1)).unknown, true);
 });
 

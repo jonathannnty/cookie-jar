@@ -167,7 +167,10 @@ test('a tab that cannot be scripted is not left unknown (no CONTENT_READY can co
   // Chrome forbids scripting the page (the Chrome Web Store, an https error page).
   const h = setup({ prepare: (chrome) => chrome._.onExecuteScript(() => { throw new Error('Cannot access contents of the page.'); }) });
   await h.start();
-  assert.equal(h.injections().length, 3, 'the probe and both injections were tried');
+  const [probe, ...injections] = h.injections();
+  assert.ok(isProbe(probe));
+  assert.deepEqual(injections.map((i) => plain(i.files)), [CONTENT_FILES, CONTENT_FILES],
+    'the page scripts, tried once more with the frames read again, and no cleanup where they could not go');
   const record = await h.record();
   assert.deepEqual([record.topDocumentId, ...flagsOf(record)], ['TOP', false, false, null]);
   assert.equal(warn.mock.callCount(), 0);
@@ -182,11 +185,13 @@ test('a tab that cannot be scripted is not left unknown (no CONTENT_READY can co
 
 test('a failed injection leaves alone a tab whose record shows another page by then', async () => {
   const NEXT_URL = 'https://a.test/next';
+  // The page scripts fail when fail() is called: the first try, and the try again.
   let fail;
+  const failed = new Promise((_resolve, reject) => { fail = reject; });
   const h = setup({
     prepare: (chrome) => chrome._.onExecuteScript((injection) => {
       if (isProbe(injection)) return [{ frameId: 0, documentId: injection.target.documentIds[0], result: false }];
-      if (injection.files) return new Promise((_resolve, reject) => { fail = reject; });
+      if (injection.files) return failed;
       return undefined;
     }),
   });
@@ -197,6 +202,7 @@ test('a failed injection leaves alone a tab whose record shows another page by t
   await h.CJTabs.updateTab(1, (tab) => Object.assign(tab, { unknown: true }));
   fail(new Error('Frame with ID 0 was removed.'));
   await flush();
+  assert.equal(h.injections().filter((i) => i.files).length, 2, 'tried once more before the tab is dropped');
   const record = await h.record();
   assert.deepEqual([record.topDocumentId, record.unknown], ['NEXT', true]);
 });
@@ -748,6 +754,42 @@ test('a tab whose frames cannot be read gets no injection and is not left unknow
   await moved.start();
   assert.deepEqual(moved.injections().map((i) => plain(i.target)), [{ tabId: 1, documentIds: ['IDP'] }], 'the probe only');
   assert.deepEqual(flagsOf(await moved.record()), [false, false, null]);
+});
+
+test('an injection that fails is tried once more with the frames read again, and the cleanup goes where the page scripts went; a second failure drops the tab', async () => {
+  // Chrome refuses the whole call when one of its documents has gone: here the ad frame
+  // navigates between the read of the frames and the injection.
+  const STALE = { tabId: 1, documentIds: ['TOP', 'SUB'] };
+  const FRESH = { tabId: 1, documentIds: ['TOP', 'SUB-2'] };
+  const adNavigatesOnce = (chrome) => chrome._.onExecuteScript((injection) => {
+    if (isProbe(injection)) return [{ frameId: 0, documentId: 'TOP', result: false }];
+    if (!injection.target.documentIds.includes('SUB')) return undefined;
+    chrome._.setFrames(1, [frameOf(TOP, -1), frame(4, 0, 'SUB-2', 'https://ads.test/next')]);
+    throw new Error('No document with id SUB in tab with id 1');
+  });
+  const what = (injection) => [plain(injection.target), injection.files ? plain(injection.files) : typeof injection.func];
+
+  const h = setup({ prepare: adNavigatesOnce });
+  await h.start();
+  assert.deepEqual(h.injections().slice(1).map(what), [[STALE, CONTENT_FILES], [FRESH, CONTENT_FILES], [FRESH, 'function']]);
+  assert.deepEqual(flagsOf(await h.record()), [true, false, null], 'not dropped: unknown until its content.js reports');
+
+  // Both tries refused: the tab is handled as refused, as Chrome's refusal of the whole tab is.
+  const refused = setup({
+    prepare: (chrome) => chrome._.onExecuteScript((injection) => {
+      if (isProbe(injection)) return [{ frameId: 0, documentId: 'TOP', result: false }];
+      throw new Error('No document with id SUB in tab with id 1');
+    }),
+  });
+  await refused.start();
+  assert.deepEqual(refused.injections().slice(1).map(what), [[STALE, CONTENT_FILES], [STALE, CONTENT_FILES]]);
+  assert.deepEqual(flagsOf(await refused.record()), [false, false, null]);
+
+  // Frames that cannot be read again: no try again, and the tab is dropped.
+  const unread = setup({ prepare: adNavigatesOnce, wrap: framesUnreadableAfter(2) });
+  await unread.start();
+  assert.deepEqual(unread.injections().slice(1).map(what), [[STALE, CONTENT_FILES]]);
+  assert.deepEqual(flagsOf(await unread.record()), [false, false, null]);
 });
 
 test('a re-injection leaves alone a page whose content.js has reported: it is not flagged unknown, and nothing is injected', async () => {
