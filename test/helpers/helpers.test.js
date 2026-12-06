@@ -116,6 +116,20 @@ test('tabs: get, query, sendMessage through onTabMessage', async () => {
   await assert.rejects(chrome.tabs.sendMessage(1, {}), /boom/);
 });
 
+test('the stub: windows.get returns a stored window and rejects an unknown id', async () => {
+  const chrome = createChrome({ clock: createClock() });
+  chrome._.addWindow({ id: 1, incognito: false, type: 'normal' });
+  chrome._.addWindow({ id: 2, incognito: false, type: 'popup' });
+  assert.deepEqual(await chrome.windows.get(2), { id: 2, incognito: false, type: 'popup' });
+  const win = await chrome.windows.get(1);
+  win.type = 'popup';
+  assert.equal((await chrome.windows.get(1)).type, 'normal', 'a copy');
+  await assert.rejects(chrome.windows.get(3), { message: 'No window with id: 3.' });
+  chrome._.removeWindow(2);
+  await assert.rejects(chrome.windows.get(2), { message: 'No window with id: 2.' });
+  assert.deepEqual(chrome._.calls.filter((c) => c.api === 'windows.get').map((c) => c.args), [[2], [1], [1], [3], [2]]);
+});
+
 test('scripting.executeScript answers through onExecuteScript', async () => {
   const chrome = createChrome({ clock: createClock() });
   assert.equal(await chrome.scripting.executeScript({ target: { tabId: 1 }, func: () => 1 }), undefined);

@@ -3,14 +3,16 @@
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Sign-in holds (spec 5.6): while someone signs in, Cookie Jar holds still on that site. The
 // rules are CookieJarHolds's (utils/auth-holds.js); this feeds them the committed evidence:
-// a sign-in URL committed in a tab's top frame, and content.js's LOGIN_SUBMIT and AUTH_FORM
-// from a top frame (never a sub-frame's, PC23). Their state is session `holds`, and the
-// person's "Not signing in?" is session `holdSuppress`, each {regular, incognito}: a tab's
-// signals go to its store's half, so an incognito hold holds incognito pages and cookies only.
+// a sign-in URL committed in a tab's top frame, content.js's LOGIN_SUBMIT and AUTH_FORM from
+// a top frame (never a sub-frame's, PC23), and the sign-in popups: a tab a page opened in a
+// popup window (webNavigation.onCreatedNavigationTarget), and the POPUP_EVIDENCE of its top
+// frame (PC8). Their state is session `holds`, and the person's "Not signing in?" is session
+// `holdSuppress`, each {regular, incognito}: a tab's signals go to its store's half, so an
+// incognito hold holds incognito pages and cookies only.
 // A new or longer hold takes the engine's styles off the site's pages (spec 5.3); a hold that
-// ends, by Turn back on or by time, has the site's cookies in its store judged again, its own
-// and those partitioned under it, and the cookies of its open tabs (PC24, B13). Only
-// CookieJarHolds.liveHolds says what is held.
+// ends, by Turn back on or by time (a popup's at its cap too), has the site's cookies in its
+// store judged again, its own and those partitioned under it, and the cookies of its open
+// tabs (PC24, B13). Only CookieJarHolds.liveHolds says what is held.
 // Each change is one writer task, queued as its event arrives. The worker keeps the latest
 // value of both keys in memory (the mirror), which reads and changes use: storage is read
 // once per worker, and written by the last change of a burst, which also looks for the
@@ -273,13 +275,19 @@ const CJHolds = (() => {
     ])))).then(() => {}, (e) => console.warn('Cookie Jar: could not record a sign-in signal', e));
   }
 
+  // The tab Chrome has with that id; null when it has none (the tab is gone).
+  async function tabOrNull(tabId) {
+    try {
+      return await chrome.tabs.get(tabId);
+    } catch (_) {
+      return null;
+    }
+  }
+
   // The half of a tab's store; none when Chrome cannot say (the tab is gone).
   async function halfOfTab(tabId) {
-    try {
-      return [halfOf(Boolean((await chrome.tabs.get(tabId)).incognito))];
-    } catch (_) {
-      return [];
-    }
+    const tab = await tabOrNull(tabId);
+    return tab ? [halfOf(Boolean(tab.incognito))] : [];
   }
 
   // webNavigation.onCommitted: a commit in a tab's top frame, not a prerendering page's. A
@@ -294,6 +302,44 @@ const CJHolds = (() => {
     // nothing of its path can end up stored.
     const commit = { tabId, site: webSiteOf(url), transition: details.transitionType, qualifiers: details.transitionQualifiers, auth };
     return change(() => halfOfTab(tabId), ({ state, suppress, now }) => H.onTopCommit(state, commit, now, suppress));
+  }
+
+  // What a tab a page opened is (spec 5.6): a sign-in popup when its window is a popup window,
+  // as window.open with window features makes one; then {half, signal}, the signal naming the
+  // tab that opened it and that tab's top site. null for a tab in a normal window, as a link
+  // opened in a new tab (target=_blank, Ctrl-click, middle-click) or window.open without
+  // features gives ("Tabs are not popups"), and when Chrome cannot say: the tab or its window
+  // is gone. Never rejects.
+  async function popupOf({ tabId, sourceTabId }) {
+    const [tab, source] = await Promise.all([tabOrNull(tabId), tabOrNull(sourceTabId)]);
+    let type = null;
+    try {
+      if (tab) type = (await chrome.windows.get(tab.windowId)).type;
+    } catch (_) { /* its window is gone */ }
+    if (type !== 'popup') return null;
+    return {
+      half: halfOf(Boolean(tab.incognito)),
+      signal: { tabId, sourceTabId, sourceSite: source ? webSiteOf(source.url) : null },
+    };
+  }
+
+  // webNavigation.onCreatedNavigationTarget: a page opened a tab. A popup is recorded
+  // (CookieJarHolds.onPopupCreated), to be judged at its first web page; a tab in a normal
+  // window is not. Chrome's answers (popupOf) can come after the tab's first commit, so the
+  // judgement starts here and its change is queued here, before any await. The writer runs
+  // its tasks in order: every task queued after this one (the change for that commit, the
+  // tab's page signals and its removal, and the policy's reads for its page among them) runs
+  // once the tab is recorded or found to be no popup, the writer waiting meanwhile for
+  // Chrome's answers (tens of milliseconds). A judgement that fails records nothing, and the
+  // commits behind it count as any tab's.
+  function onCreatedNavigationTarget(details) {
+    if (!details || details.tabId == null) return Promise.resolve();
+    const judging = popupOf(details);
+    let popup = null;
+    return change(async () => {
+      popup = await judging;
+      return popup ? [popup.half] : [];
+    }, ({ state, now }) => H.onPopupCreated(state, popup.signal, now));
   }
 
   // A signal from content.js in the top frame of a page that is shown (documentLifecycle
@@ -322,6 +368,15 @@ const CJHolds = (() => {
     const actionSite = msg && typeof msg.actionSite === 'string' ? CookieJarSite.siteOf(msg.actionSite) : null;
     const signal = { tabId: sender && sender.tab ? sender.tab.id : null, site: actionSite };
     return fromTopFrame(sender, ({ state, now }) => H.onAuthForm(state, signal, now));
+  }
+
+  // POPUP_EVIDENCE {kind}: a sign-in field ('auth-field') or the person's click or key
+  // ('activation') in a tab's top page; either kind is evidence. Any top frame sends it, once
+  // per document and kind; only a popup the worker recorded counts it (PC8), and in any other
+  // tab it holds nothing.
+  function onPopupEvidence(sender) {
+    const signal = { tabId: sender && sender.tab ? sender.tab.id : null };
+    return fromTopFrame(sender, ({ state, suppress, now }) => H.onPopupEvidence(state, signal, now, suppress));
   }
 
   // A closed tab, or one Chrome replaced: its sign-in record goes; the holds it made stay.
@@ -390,6 +445,7 @@ const CJHolds = (() => {
   }
 
   return {
-    onCommitted, onLoginSubmit, onAuthForm, onTabRemoved, current, heldSites, structuralSignin, turnBackOn, purgeIncognito,
+    onCommitted, onCreatedNavigationTarget, onLoginSubmit, onAuthForm, onPopupEvidence, onTabRemoved,
+    current, heldSites, structuralSignin, turnBackOn, purgeIncognito,
   };
 })();

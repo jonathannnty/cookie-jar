@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Reading list</title>
+<!-- new-tab-links (story B1): each kind of new tab a page can open, from a.test to an
+     ordinary page on b.test (this page at ?view=target&k=<kind>): a link with
+     target=_blank (#blank), links to open with Ctrl-click (#ctrl) and with a middle click
+     (#middle), and a button that calls window.open with no window features (#open). None
+     is a popup window. The target page sets _fbp, a tracking cookie, as it loads
+     (window.__setAt: when), and shows a Truyo-shaped consent banner, which the engine's
+     "truyo" rule recognises. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main id="list" hidden>
+  <h1>Reading list</h1>
+  <ul>
+    <li><a id="blank" target="_blank">A story, in a new tab</a></li>
+    <li><a id="ctrl">A story to Ctrl-click</a></li>
+    <li><a id="middle">A story to middle-click</a></li>
+    <li><button id="open" type="button">Open a story</button></li>
+  </ul>
+</main>
+<main id="target" hidden>
+  <h1>A story</h1>
+  <p>Read on.</p>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  const params = new URLSearchParams(location.search);
+  const target = (kind) => `http://b.test:${location.port}/signin/links.html?view=target&k=${kind}`;
+
+  if (params.get('view') === 'target') {
+    document.getElementById('target').hidden = false;
+    document.cookie = `_fbp=fb.1.1700000000000.555; path=/; max-age=${60 * 60 * 24 * 365}`;
+    window.__setAt = Date.now();
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  } else {
+    document.getElementById('list').hidden = false;
+    for (const kind of ['blank', 'ctrl', 'middle']) document.getElementById(kind).href = target(kind);
+    document.getElementById('open').addEventListener('click', () => window.open(target('open')));
+  }
+</script>
+</body>
+</html>

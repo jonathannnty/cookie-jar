@@ -76,6 +76,10 @@ function createHandlers(ctl, fire) {
       if (!ctl.tabs.has(tabId)) throw new Error(`No tab with id: ${tabId}.`);
     },
 
+    'windows.get': (windowId) => {
+      if (!ctl.windows.has(windowId)) throw new Error(`No window with id: ${windowId}.`);
+      return clone(ctl.windows.get(windowId));
+    },
     'windows.getAll': () => [...ctl.windows.values()].map(clone),
 
     'scripting.executeScript': (injection) => (ctl.scriptHandler ? ctl.scriptHandler(injection) : undefined),

@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Daily quiz</title>
+<!-- hostile-login (story B13): a site that fakes a login to land its trackers inside the
+     sign-in hold. Signed out, a password form, filled in already; a click on Sign in posts
+     it to /_/post, which lets anything in, to ?view=home. As the signed-in page loads, its
+     tags set 8 tracker-named cookies, advertising and tracking ones only, never analytics
+     (window.__setAt: when). Each load of ?view=home sets them again. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  label { display: block; margin: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Sign in to play</h1>
+  <form id="login" method="post" hidden>
+    <label>Email <input name="email" autocomplete="username" value="maya@example.test"></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" value="correct horse"></label>
+    <button id="signin" type="submit">Sign in</button>
+  </form>
+</main>
+<script>
+  const TAGS = [
+    ['_gcl_au', '1.1.quiz'], ['_gcl_aw', 'GCL.1.quiz'], ['IDE', 'quiz-ide'], ['__gads', 'ID=quiz'], ['_ttp', 'quiz-ttp'],
+    ['_fbp', 'fb.1.1700000000000.666'], ['_fbc', 'fb.1.1700000000000.quiz'], ['_uetvid', 'quiz-uet'],
+  ];
+  if (new URLSearchParams(location.search).get('view') === 'home') {
+    document.getElementById('state').textContent = 'Signed in';
+    for (const [name, value] of TAGS) document.cookie = `${name}=${value}; path=/; max-age=${60 * 60 * 24 * 365}`;
+    window.__setAt = Date.now();
+  } else {
+    const form = document.getElementById('login');
+    form.action = `/_/post?status=303&to=${encodeURIComponent('/signin/hostile-login.html?view=home')}`;
+    form.hidden = false;
+  }
+</script>
+</body>
+</html>

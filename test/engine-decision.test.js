@@ -497,9 +497,9 @@ test('a sender without a documentId gets no reply and leaves no record', async (
   assert.equal(h.chrome._.storage.session.tabs, undefined);
 });
 
-// content.js's sign-in signals: LOGIN_SUBMIT and AUTH_FORM go to CJHolds (test/holds-wiring.test.js),
-// and POPUP_EVIDENCE is not routed yet. Each is taken quietly: no reply, no warning, and the
-// tab record is unchanged.
+// content.js's sign-in signals: LOGIN_SUBMIT, AUTH_FORM and POPUP_EVIDENCE go to CJHolds
+// (test/holds-wiring.test.js). Each is taken quietly: no reply, no warning, and the tab
+// record is unchanged.
 test('LOGIN_SUBMIT, AUTH_FORM and POPUP_EVIDENCE are taken quietly: no reply, no warning, and the tab record is unchanged', async (t) => {
   const warn = t.mock.method(console, 'warn', () => {});
   const error = t.mock.method(console, 'error', () => {});

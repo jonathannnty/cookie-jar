@@ -25,6 +25,8 @@ const APP_HOME = 'https://app.test/home';
 const APP_RETURN = 'https://app.test/cb?code=z&state=y';
 // A provider's authorize URL, which names app.test as the site it returns to.
 const IDP = 'https://idp.test/authorize?response_type=code&client_id=x&state=y&redirect_uri=https%3A%2F%2Fapp.test%2Fcb';
+// A provider's page in a popup, at a URL that is no sign-in URL: a popup is told by its window.
+const IDP_PAGE = 'https://idp.test/consent';
 const ENGINE_STYLE_IDS = ['autoconsent-css-rules', 'autoconsent-prehide'];
 
 // A frame as webNavigation.getAllFrames lists it.
@@ -68,8 +70,8 @@ function setup({ tabs = [{ id: 1, url: APP }], sync = {}, share = null, wrap = n
   } else {
     Object.assign(chrome._.storage.sync, plain(sync));
     chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
-    chrome._.addWindow({ id: 1, incognito: false });
-    if (tabs.some((t) => t.incognito)) chrome._.addWindow({ id: 2, incognito: true });
+    chrome._.addWindow({ id: 1, incognito: false, type: 'normal' });
+    if (tabs.some((t) => t.incognito)) chrome._.addWindow({ id: 2, incognito: true, type: 'normal' });
     for (const t of tabs) {
       chrome._.addTab({ id: t.id, windowId: t.incognito ? 2 : 1, active: false, incognito: Boolean(t.incognito), url: t.url });
       if (t.frames) chrome._.setFrames(t.id, t.frames);
@@ -109,6 +111,20 @@ function setup({ tabs = [{ id: 1, url: APP }], sync = {}, share = null, wrap = n
       });
       if (ready) await h.message({ type: 'CONTENT_READY', legacyTraces: false }, h.sender(tabId));
       return documentId;
+    },
+    // A page in tab `from` opens tab tabId (webNavigation.onCreatedNavigationTarget): in a
+    // popup window of its own, window 100 + tabId (window.open with window features), or with
+    // popup false in the opener's normal window (a link opened in a new tab, window.open
+    // without features). Its first page is still to come. Resolves once the worker has judged it.
+    open(tabId, { from = 1, popup = true, url = 'about:blank' } = {}) {
+      const opener = chrome._.tabs.get(from);
+      const windowId = popup ? 100 + tabId : opener.windowId;
+      const incognito = Boolean(opener.incognito);
+      if (popup) chrome._.addWindow({ id: windowId, incognito, type: 'popup' });
+      chrome._.addTab({ id: tabId, windowId, active: true, incognito, url: '' });
+      return h.emit('webNavigation.onCreatedNavigationTarget', {
+        sourceTabId: from, sourceProcessId: 1, sourceFrameId: 0, tabId, url, timeStamp: clock.now(),
+      });
     },
     // content.js in the tab's top document, as a message's sender.
     sender(tabId) {
@@ -786,5 +802,298 @@ test("incognito halves a failed purge left behind go at the next worker's first 
   assert.deepEqual(Object.keys(next.holds()), ['regular']);
   assert.deepEqual(next.suppress(), {});
   assert.deepEqual(await next.held('0'), ['app.test']);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+// Sign-in popups (spec 5.6, B1, C2, B12): a tab a page opens in a popup window is recorded
+// (webNavigation.onCreatedNavigationTarget) and judged at its first web page: on another site
+// than its opener's it holds that site 2 minutes. Evidence in it (content.js's POPUP_EVIDENCE,
+// or an activated login submit) holds it 15 minutes and adds the opener's site; no popup hold
+// outlasts 30 minutes from the popup's opening.
+
+test('B1: a popup window judged at its first http(s) commit on another site holds it 2 min; evidence extends it to 15 min and adds the opener', async () => {
+  const h = setup();
+  await h.navigate(1, APP);
+  const openedAt = h.clock.now();
+  await h.open(5);
+  assert.deepEqual(h.holds().regular.popups, { 5: { sourceTabId: 1, sourceSite: 'app.test', openedAt, site: null, evidence: false } });
+  // about:blank first, then the provider: the popup is judged at its first web page.
+  await h.navigate(5, 'about:blank', { ready: false });
+  assert.deepEqual(h.holds().regular.holds, {});
+  await h.clock.advance(SEC);
+  const at = h.clock.now();
+  await h.navigate(5, IDP_PAGE);
+  assert.deepEqual(h.holds().regular.holds, { 'idp.test': { kind: 'popup', since: at, until: at + 2 * MIN, cap: openedAt + 30 * MIN } });
+  assert.deepEqual(names(await h.forTab(5)), ['signin-hold']);
+  assert.deepEqual(names(await h.forTab(1)), [], 'without evidence the opener is not held');
+
+  // A minute on, the page shows a password field: 15 minutes, for its site and the opener's.
+  await h.clock.advance(MIN);
+  const evidence = h.clock.now();
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'auth-field' }, h.sender(5));
+  assert.deepEqual(h.holds().regular.holds, {
+    'idp.test': { kind: 'popup', since: at, until: evidence + 15 * MIN, cap: openedAt + 30 * MIN },
+    'app.test': { kind: 'popup', since: evidence, until: evidence + 15 * MIN, cap: openedAt + 30 * MIN },
+  });
+  assert.deepEqual(await h.held('0'), ['app.test', 'idp.test']);
+  assert.deepEqual(names(await h.forTab(1)), ['signin-hold']);
+});
+
+test('C2: about:blank, then pay.test/checkoutnow?token=EC-1, then a click (POPUP_EVIDENCE activation) holds pay.test and the shop', async () => {
+  const SHOP = 'https://shop.test/cart';
+  const h = setup({ tabs: [{ id: 1, url: SHOP }] });
+  await h.navigate(1, SHOP);
+  const openedAt = h.clock.now();
+  await h.open(6);
+  await h.navigate(6, 'about:blank', { ready: false });
+  await h.clock.advance(2 * SEC);
+  const at = h.clock.now();
+  await h.navigate(6, 'https://pay.test/checkoutnow?token=EC-1');
+  // A checkout URL carries no sign-in parameters: 2 minutes for the popup's site, none for the shop.
+  assert.deepEqual(h.holds().regular.holds, { 'pay.test': { kind: 'popup', since: at, until: at + 2 * MIN, cap: openedAt + 30 * MIN } });
+
+  // The person clicks Pay.
+  await h.clock.advance(30 * SEC);
+  const click = h.clock.now();
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'activation' }, h.sender(6));
+  assert.deepEqual(h.holds().regular.holds, {
+    'pay.test': { kind: 'popup', since: at, until: click + 15 * MIN, cap: openedAt + 30 * MIN },
+    'shop.test': { kind: 'popup', since: click, until: click + 15 * MIN, cap: openedAt + 30 * MIN },
+  });
+
+  // The popup closes as the payment completes: closing it ends neither hold.
+  h.chrome._.tabs.delete(6);
+  h.chrome._.removeWindow(106);
+  await h.emit('tabs.onRemoved', 6, { windowId: 106, isWindowClosing: true });
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(await h.held('0'), ['pay.test', 'shop.test']);
+  assert.deepEqual(names(await h.forTab(1)), ['signin-hold']);
+});
+
+// To Chrome these differ from a popup by their window only: each opens in the opener's normal
+// window. The e2e new-tab-links opens each kind for real.
+test('a tab opened by target=_blank, Ctrl-click or window.open without features is not a popup', async () => {
+  const h = setup();
+  await h.navigate(1, APP);
+  for (const tabId of [5, 6, 7]) {
+    await h.open(tabId, { popup: false });
+    await h.navigate(tabId, 'https://b.test/');
+    for (const kind of ['auth-field', 'activation']) await h.message({ type: 'POPUP_EVIDENCE', kind }, h.sender(tabId));
+  }
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(h.holds().regular.holds, {});
+  for (const tabId of [1, 5, 6, 7]) assert.deepEqual(names(await h.forTab(tabId)), [], `tab ${tabId}`);
+
+  // A new tab on a sign-in URL is held as any tab is: 15 minutes, within 60.
+  await h.open(8, { popup: false });
+  const at = h.clock.now();
+  await h.navigate(8, IDP);
+  assert.deepEqual(h.holds().regular.holds, { 'idp.test': { kind: 'signin', since: at, until: at + 15 * MIN, cap: at + 60 * MIN } });
+});
+
+test('a popup that never commits (a 204) holds nothing', async () => {
+  const h = setup();
+  await h.navigate(1, APP);
+  const PROVIDER = 'https://provider.test/204';
+  await h.open(5, { url: PROVIDER });
+  // The provider answers 204: the navigation starts and ends, and no page commits.
+  const nav = { tabId: 5, frameId: 0, parentFrameId: -1, url: PROVIDER, documentLifecycle: 'active', frameType: 'outermost_frame', timeStamp: 0 };
+  await h.emit('webNavigation.onBeforeNavigate', nav);
+  await h.emit('webNavigation.onErrorOccurred', { ...nav, error: 'net::ERR_ABORTED' });
+  assert.equal(h.holds().regular.popups['5'].site, null, 'never judged');
+  assert.deepEqual(h.holds().regular.holds, {});
+  assert.deepEqual(await h.held('0'), []);
+  assert.deepEqual(names(await h.forTab(1)), []);
+  // The opener's trackers, and the provider's, go as ever.
+  await h.setCookie({ name: '_fbp', domain: '.app.test' });
+  await h.setCookie({ name: '_fbp', domain: '.provider.test' });
+  await h.clock.advance(6 * SEC);
+  assert.deepEqual(h.cookies(), []);
+  // Past the popup's cap the next signal drops its record.
+  await h.clock.advance(30 * MIN);
+  await h.navigate(1, APP_HOME);
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(h.holds().regular.holds, {});
+});
+
+test('POPUP_EVIDENCE from a tab that is not a recorded popup, or from a sub-frame, is ignored', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const NEWS = 'https://news.test/';
+  const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: NEWS }] });
+  await h.navigate(1, APP);
+  await h.navigate(2, NEWS);
+  await h.open(5);
+  const top = await h.navigate(5, IDP_PAGE);
+  const provisional = h.holds().regular.holds;
+  assert.deepEqual(Object.keys(provisional), ['idp.test']);
+  // The opener, and a tab no page opened.
+  for (const tabId of [1, 2]) {
+    for (const kind of ['auth-field', 'activation']) await h.message({ type: 'POPUP_EVIDENCE', kind }, h.sender(tabId));
+  }
+  // A frame inside the popup, on another site.
+  const sub = { tab: plain(h.chrome._.tabs.get(5)), frameId: 4, documentId: 'SUB', url: 'https://widget.test/login' };
+  h.chrome._.setFrames(5, [frame(0, -1, top, IDP_PAGE), frame(4, 0, 'SUB', sub.url)]);
+  for (const kind of ['auth-field', 'activation']) {
+    assert.equal(await h.message({ type: 'POPUP_EVIDENCE', kind }, sub), undefined, 'no reply');
+  }
+  assert.deepEqual(h.holds().regular.holds, provisional, 'still the 2 minutes, and not the opener');
+  assert.equal(h.holds().regular.popups['5'].evidence, false);
+  assert.deepEqual(await h.held('0'), ['idp.test']);
+
+  // From the popup's top frame it counts.
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'auth-field' }, h.sender(5));
+  assert.equal(h.holds().regular.popups['5'].evidence, true);
+  assert.deepEqual(await h.held('0'), ['app.test', 'idp.test']);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+// Page signals have one way in (fromTopFrame): POPUP_EVIDENCE is taken as LOGIN_SUBMIT and AUTH_FORM are.
+test('POPUP_EVIDENCE from a popup Chrome no longer has, or from its page not shown (prerendering, cached), records nothing and holds nothing', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup();
+  await h.navigate(1, APP);
+  await h.open(5);
+  await h.navigate(5, IDP_PAGE);
+  const before = h.holds();
+  assert.deepEqual(Object.keys(before.regular.holds), ['idp.test'], 'the popup is recorded, and held 2 minutes');
+  for (const documentLifecycle of ['prerender', 'cached']) {
+    const hidden = { ...h.sender(5), documentId: `HIDDEN-${documentLifecycle}`, documentLifecycle };
+    for (const kind of ['auth-field', 'activation']) await h.message({ type: 'POPUP_EVIDENCE', kind }, hidden);
+  }
+  assert.deepEqual(h.holds(), before, 'nothing recorded');
+
+  // The popup closes; the evidence its page sent as it closed arrives after.
+  const closed = h.sender(5);
+  h.chrome._.tabs.delete(5);
+  h.chrome._.frames.delete(5);
+  h.chrome._.removeWindow(105);
+  await h.emit('tabs.onRemoved', 5, { windowId: 105, isWindowClosing: true });
+  for (const kind of ['auth-field', 'activation']) await h.message({ type: 'POPUP_EVIDENCE', kind }, closed);
+  assert.deepEqual(h.holds().regular.holds, before.regular.holds, 'the 2 minutes it had, and not the opener');
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(Object.keys(h.holds().regular.tabs), ['1']);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('a popup hold ends at its 30-minute cap even with the popup still open', async () => {
+  const h = setup();
+  await h.navigate(1, APP);
+  const openedAt = h.clock.now();
+  const cap = openedAt + 30 * MIN;
+  await h.open(5);
+  await h.navigate(5, IDP_PAGE);
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'auth-field' }, h.sender(5));
+  await h.setCookie({ name: '_fbp', domain: '.idp.test' });
+  await h.setCookie({ name: '_fbp', domain: '.app.test' });
+  // Every 10 minutes the page loads itself again, and each new page shows its password field again.
+  for (let i = 0; i < 2; i++) {
+    await h.clock.advance(10 * MIN);
+    await h.navigate(5, IDP_PAGE);
+    await h.message({ type: 'POPUP_EVIDENCE', kind: 'auth-field' }, h.sender(5));
+  }
+  assert.deepEqual(h.holds().regular.holds, {
+    'idp.test': { kind: 'popup', since: openedAt, until: cap, cap },
+    'app.test': { kind: 'popup', since: openedAt, until: cap, cap },
+  });
+  assert.deepEqual(h.cookies(), ['0|.app.test|_fbp', '0|.idp.test|_fbp']);
+
+  // At the cap both end, the popup still open: the sites' cookies are judged again, and go.
+  await h.clock.advance(cap - h.clock.now() - 1);
+  assert.deepEqual(await h.held('0'), ['app.test', 'idp.test']);
+  await h.clock.advance(1);
+  assert.deepEqual(await h.held('0'), []);
+  assert.deepEqual(h.siteReads(), ['0|app.test', '0|http://app.test', '0|http://idp.test', '0|https://app.test', '0|https://idp.test', '0|idp.test']);
+  await h.clock.advance(5 * SEC);
+  assert.deepEqual(h.cookies(), []);
+
+  // Past its cap, the page that loads itself again and shows its field holds nothing.
+  await h.navigate(5, IDP_PAGE);
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'auth-field' }, h.sender(5));
+  assert.deepEqual(await h.held('0'), []);
+  assert.deepEqual(names(await h.forTab(5)), []);
+});
+
+// The worker takes a popup and its opener from Chrome (onCreatedNavigationTarget and the
+// window's type), never from the page: a page whose Cross-Origin-Opener-Policy cuts
+// window.opener, or one opened with noopener, sends its evidence like any other: content.js
+// sends it from every top frame.
+test('a popup whose page has no window.opener (COOP) still sends its evidence and is held', async () => {
+  const h = setup();
+  await h.navigate(1, APP);
+  const openedAt = h.clock.now();
+  await h.open(5, { url: IDP_PAGE });
+  await h.navigate(5, IDP_PAGE);
+  await h.clock.advance(20 * SEC);
+  const click = h.clock.now();
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'activation' }, h.sender(5));
+  assert.deepEqual(h.holds().regular.holds, {
+    'idp.test': { kind: 'popup', since: openedAt, until: click + 15 * MIN, cap: openedAt + 30 * MIN },
+    'app.test': { kind: 'popup', since: click, until: click + 15 * MIN, cap: openedAt + 30 * MIN },
+  });
+  assert.deepEqual(names(await h.forTab(5)), ['signin-hold']);
+  assert.deepEqual(names(await h.forTab(1)), ['signin-hold']);
+});
+
+// Judging a new tab takes Chrome's answers (tabs.get, then windows.get), and its first commit
+// can come before them: the tab is recorded before that commit is judged.
+test('a popup whose first page commits before windows.get has answered is held all the same: 2 minutes', async () => {
+  const slow = holdBack('windows', 'get');
+  const h = setup({ wrap: slow.wrap });
+  await h.navigate(1, APP);
+  const openedAt = h.clock.now();
+  const opening = h.open(5);
+  const committing = h.navigate(5, IDP_PAGE);
+  await flush();
+  assert.equal(slow.waiting(), 1, 'windows.get has not answered');
+  assert.equal(h.holds().regular.tabs['5'], undefined, 'the commit waits for the judgement');
+  slow.release();
+  await Promise.all([opening, committing]);
+  assert.deepEqual(h.holds().regular.holds, { 'idp.test': { kind: 'popup', since: openedAt, until: openedAt + 2 * MIN, cap: openedAt + 30 * MIN } });
+  assert.equal(h.holds().regular.popups['5'].site, 'idp.test');
+});
+
+test('a tab in a normal window is delayed no longer than its judgement: its commit counts as soon as windows.get answers', async () => {
+  const slow = holdBack('windows', 'get');
+  const h = setup({ wrap: slow.wrap });
+  await h.navigate(1, APP);
+  const opening = h.open(5, { popup: false });
+  const at = h.clock.now();
+  const committing = h.navigate(5, IDP);
+  await flush();
+  assert.equal(h.holds().regular.tabs['5'], undefined, 'the commit waits for the judgement');
+  // windows.get answers, and nothing else is waited for: the clock does not move.
+  slow.release();
+  await Promise.all([opening, committing]);
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(h.holds().regular.holds, { 'idp.test': { kind: 'signin', since: at, until: at + 15 * MIN, cap: at + 60 * MIN } });
+  assert.equal(h.holds().regular.tabs['5'].lastSite, 'idp.test');
+});
+
+test('a judgement that fails, the window or the tab gone, lets the commit that waited count as an ordinary one', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const slow = holdBack('windows', 'get');
+  const h = setup({ wrap: slow.wrap });
+  await h.navigate(1, APP);
+  // The popup's window is gone before windows.get answers: no popup, and its sign-in URL holds as any tab's.
+  const opening = h.open(5);
+  const at = h.clock.now();
+  const committing = h.navigate(5, IDP);
+  await flush();
+  h.chrome._.removeWindow(105);
+  slow.release();
+  await Promise.all([opening, committing]);
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(h.holds().regular.holds, { 'idp.test': { kind: 'signin', since: at, until: at + 15 * MIN, cap: at + 60 * MIN } });
+
+  // The tab is gone too: its commit records nothing, and nothing waits for good.
+  const reopening = h.open(6);
+  const recommitting = h.navigate(6, 'https://b.test/', { ready: false });
+  await flush();
+  h.chrome._.tabs.delete(6);
+  h.chrome._.removeWindow(106);
+  slow.release();
+  await Promise.all([reopening, recommitting]);
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.equal(h.holds().regular.tabs['6'], undefined);
   assert.equal(warn.mock.callCount(), 0);
 });

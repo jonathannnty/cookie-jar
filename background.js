@@ -92,6 +92,14 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   await holding;
 });
 
+// A page opened a tab: one in a popup window is a sign-in popup to judge at its first web page
+// (CJHolds); a tab in a normal window never is. Its listener is called before the tab's first
+// commit's, so the judgement is queued ahead of that commit.
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
+  await CJState.ready;
+  await CJHolds.onCreatedNavigationTarget(details);
+});
+
 // A top-level navigation that failed has ended too, if it is the one in flight (CJCookies).
 chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
   await CJState.ready;
@@ -124,12 +132,15 @@ chrome.cookies.onChanged.addListener(async (info) => {
 });
 
 // ── Messages ───────────────────────────────────────────────────────────────
+// content.js's sign-in signals, each to its handler in CJHolds.
+const SIGNIN_SIGNALS = { LOGIN_SUBMIT: 'onLoginSubmit', AUTH_FORM: 'onAuthForm', POPUP_EVIDENCE: 'onPopupEvidence' };
+
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
 // they get no response here; nor do content.js's reports (CONTENT_READY, to
-// CJLifecycle), page events, and sign-in signals (LOGIN_SUBMIT and AUTH_FORM, to
-// CJHolds). A failure there is logged. All others go to CJMessages; the channel stays
-// open (return true) only for the types it answers, and every one of them gets a
-// reply: undefined when the handler fails (logged), so no sender waits for good.
+// CJLifecycle), page events, and sign-in signals (LOGIN_SUBMIT, AUTH_FORM and
+// POPUP_EVIDENCE, to CJHolds). A failure there is logged. All others go to CJMessages;
+// the channel stays open (return true) only for the types it answers, and every one of
+// them gets a reply: undefined when the handler fails (logged), so no sender waits for good.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const type = msg && msg.type;
   if (CJEngine.TYPES.has(type)) {
@@ -150,9 +161,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => console.warn('Cookie Jar: page event failed', msg.kind, e));
     return false;
   }
-  if (type === 'LOGIN_SUBMIT' || type === 'AUTH_FORM') {
+  if (Object.hasOwn(SIGNIN_SIGNALS, type)) {
     CJState.ready
-      .then(() => (type === 'LOGIN_SUBMIT' ? CJHolds.onLoginSubmit(sender, msg) : CJHolds.onAuthForm(sender, msg)))
+      .then(() => CJHolds[SIGNIN_SIGNALS[type]](sender, msg))
       .catch((e) => console.warn('Cookie Jar: sign-in signal failed', type, e));
     return false;
   }
