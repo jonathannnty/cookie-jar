@@ -1,0 +1,99 @@
+name: Refresh the sign-in provider list
+
+# Every week this reads the sources that data/auth-providers.json names and regenerates the
+# sign-in provider list. A change is proposed on a bot branch for the owner to review. Nothing
+# is merged here: the owner merges every change.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+# Nothing by default: each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: refresh-auth-list
+  cancel-in-progress: false
+
+jobs:
+  # Reads the network and runs third-party code (npm ci, the tests), so it can only read the
+  # repository. What it made leaves it as an artifact.
+  generate:
+    if: github.repository == 'jonathannnty/cookie-jar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Every branch: last week's health file is on origin/bot/auth-health, and the update
+          # scenario builds the 1.1.2 release from git.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Last week's health file
+        run: |
+          mkdir -p .cache out
+          if git rev-parse --verify --quiet origin/bot/auth-health >/dev/null; then
+            git show origin/bot/auth-health:auth-health.json > .cache/auth-health.json
+          else
+            echo '{"format":1}' > .cache/auth-health.json
+          fi
+      - name: The Public Suffix List
+        run: curl -fsS --max-time 15 -A "CookieJar-auth-list-bot (+https://github.com/jonathannnty/cookie-jar)" -o .cache/psl.dat https://publicsuffix.org/list/public_suffix_list.dat
+      - name: Generate the list
+        run: node scripts/gen-auth-hosts.mjs --live --psl .cache/psl.dat --previous data/auth-hosts.generated.json --health .cache/auth-health.json --health-out out/auth-health.json --summary out/summary.md --crossed out/crossed.json --removals-out out/removals --write
+      - run: npm test
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Copy the tested list
+        run: |
+          mkdir -p out/list/data out/list/utils
+          cp data/auth-hosts.generated.json out/list/data/
+          cp utils/auth-hosts.generated.js out/list/utils/
+          cp manifest.json out/list/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: auth-list
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+
+  # Can push, so it runs nothing the other job installed: no npm ci and nothing from
+  # node_modules, only Node's built-ins, git and gh. The artifact is data, and the publish
+  # script checks it before it runs a command.
+  publish:
+    if: github.repository == 'jonathannnty/cookie-jar'
+    needs: generate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: auth-list
+          path: out
+      # The token stays in the environment: git reads it through gh's credential helper.
+      - name: Let git push through gh
+        run: gh auth setup-git
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Publish
+        run: node scripts/auth-list-publish.mjs --artifact out
+        env:
+          GH_TOKEN: ${{ github.token }}
