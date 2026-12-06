@@ -27,6 +27,9 @@ const REMOVAL_WEEKS = 8;
 const CAPS = { hosts: 400, suffixes: 100, pathRules: 100 };
 const CAP_NAMES = { hosts: 'hosts', suffixes: 'suffixes', pathRules: 'path rules' };
 const MAX_FEDCM_CONFIGS = 5;
+// What one source may give in a run, and what the health file keeps of it.
+const MAX_CANDIDATES = 200;
+const MAX_CANDIDATE_LENGTH = 2048;
 // Microsoft's endpoint service wants one GUID per client. A fixed one keeps the URL, and
 // so the stored ETag and last good copy, the same from week to week.
 const M365_CLIENT_ID = 'a909577e-1bfa-4dfd-9213-9c26ebd2b2eb';
@@ -94,12 +97,15 @@ export function bundledPsl() {
 
 // ── Admission ───────────────────────────────────────────────────────────────
 
-// A candidate is a URL, a bare hostname, or ".name" to ask for a suffix entry.
-function parseCandidate(candidate) {
+// What a source may give is its form: 'url' (a scheme is required), 'host' (the bare
+// name) or 'suffix' (the bare name, to be listed as a suffix; only the data file and the
+// seed ask). Without a form, a candidate with a scheme is read as a URL and any other as
+// a host. A leading dot is never read as anything: it fails isHostname.
+function parseCandidate(candidate, form) {
   if (!isString(candidate)) return { host: null, path: null };
   const url = /^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)/i.exec(candidate);
-  if (url) return { scheme: url[1].toLowerCase(), host: url[2], path: url[3] || '/' };
-  if (candidate.startsWith('.')) return { host: candidate.slice(1), path: null, wantsSuffix: true };
+  if (form === 'url' && !url) return { scheme: '', host: candidate.split(/[/?#]/)[0], path: null };
+  if (url && (form === 'url' || form === undefined)) return { scheme: url[1].toLowerCase(), host: url[2], path: url[3] || '/' };
   return { host: candidate, path: null };
 }
 
@@ -117,11 +123,12 @@ const prefixesFor = (provider, scope, name) => (
 const NO_SUFFIXES = new Set();
 
 // Decides what one candidate may become. Nothing is listed that did not pass here.
-export function admit(candidate, provider, psl, coveredSuffixes) {
+export function admit(candidate, provider, psl, coveredSuffixes, form) {
   const review = (why) => ({ kind: 'review', why });
-  const { scheme, host, path: urlPath, wantsSuffix } = parseCandidate(candidate);
+  const { scheme, host, path: urlPath } = parseCandidate(candidate, form);
+  const wantsSuffix = form === 'suffix';
   if (!isHostname(host)) return review('not a hostname');
-  if (scheme && scheme !== 'https') return review('not https');
+  if (scheme !== undefined && scheme !== 'https') return review('not https');
   if (!wantsSuffix && (provider.hostSuffixes || []).includes(host)) {
     // Curated, and often a public suffix (web.app): a path rule with the data file's prefixes only.
     return { kind: 'path', entry: { suffix: host, prefixes: prefixesFor(provider, 'hostSuffixes', host) } };
@@ -225,6 +232,7 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
   const paths = new Map(); // 'host <name>' | 'suffix <name>' -> { rule, prefixes, regexes, providers }
   const covered = new Set(carriedSuffixes);
   const produced = new Set(); // itemsOf() names that a source gave this run
+  const curated = new Set(); // listed hosts that the data file's staticHosts name
   const unread = new Set(); // providers with a source that gave nothing, not even a last good copy
   const review = [];
   const problems = [];
@@ -247,9 +255,9 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
   };
 
   // Every candidate, from every source, comes through here.
-  function offer(candidate, provider, source) {
-    const { kind, entry, why } = admit(candidate, provider, psl, covered);
-    if (kind === 'review') flag(provider.id, candidate, why, source);
+  function offer(candidate, provider, source, form, shown = candidate) {
+    const { kind, entry, why } = admit(candidate, provider, psl, covered, form);
+    if (kind === 'review') flag(provider.id, shown, why, source);
     if (kind === 'host') {
       produced.add(entry);
       if (!carriedHosts.has(entry)) addTo(hosts, entry, [provider.id]);
@@ -269,7 +277,7 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
 
   // The data file's own path rules. This is the only place a regex comes from.
   function offerRuleTarget(provider, scope, name) {
-    if (offer(name, provider, 'data') !== 'path') return;
+    if (offer(name, provider, 'data', 'host') !== 'path') return;
     const rule = scope === 'hosts' ? { host: name } : { suffix: name };
     for (const { regex } of rulesFor(provider, scope, name)) {
       if (regex === undefined) continue;
@@ -280,9 +288,16 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
 
   // Reads one JSON source. Anything but a fresh, well-formed answer is inconclusive: the
   // last good copy is used, and the problem is listed.
-  async function readSource(provider, url, extract) {
+  // What it returns is offered; what it stores is only what names a host. A refused name
+  // is shown for review in the run that fetched it, and written nowhere.
+  async function readSource(provider, url, form, source, extract) {
+    const storable = (candidate) => candidate.length <= MAX_CANDIDATE_LENGTH && isHostname(parseCandidate(candidate, form).host);
     const stored = isObject(storedSources[url]) && Array.isArray(storedSources[url].lastGood)
-      ? { etag: storedSources[url].etag ?? null, lastModified: storedSources[url].lastModified ?? null, lastGood: strings(storedSources[url].lastGood) }
+      ? {
+        etag: isString(storedSources[url].etag) ? storedSources[url].etag : null,
+        lastModified: isString(storedSources[url].lastModified) ? storedSources[url].lastModified : null,
+        lastGood: strings(storedSources[url].lastGood).filter(storable).slice(0, MAX_CANDIDATES),
+      }
       : null;
     const conditional = {};
     if (stored?.etag) conditional.etag = stored.etag;
@@ -295,10 +310,17 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
     }
     let what = describe(answer);
     if (answer.status === 200) {
-      const lastGood = answer.body === undefined ? null : extract(answer.body);
-      if (lastGood) {
-        sources[url] = { etag: answer.etag ?? null, lastModified: answer.lastModified ?? null, lastGood };
-        return lastGood;
+      const found = answer.body === undefined ? null : extract(answer.body);
+      if (found) {
+        if (found.length > MAX_CANDIDATES) {
+          problems.push({ provider: provider.id, url, what: `listed ${found.length} names: only the first ${MAX_CANDIDATES} were read`, usedLastGood: false });
+        }
+        const read = found.slice(0, MAX_CANDIDATES);
+        for (const candidate of read) {
+          if (candidate.length > MAX_CANDIDATE_LENGTH) flag(provider.id, `${candidate.slice(0, 80)}...`, 'too long', source);
+        }
+        sources[url] = { etag: answer.etag ?? null, lastModified: answer.lastModified ?? null, lastGood: read.filter(storable) };
+        return read.filter((candidate) => candidate.length <= MAX_CANDIDATE_LENGTH);
       }
       what = 'answered 200 without the expected JSON';
     } else if (answer.status === 304 && stored) {
@@ -315,49 +337,50 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
   }
 
   async function readDiscovery(provider, url) {
-    const endpoints = await readSource(provider, url, (doc) => {
+    const endpoints = await readSource(provider, url, 'url', 'discovery', (doc) => {
       if (!isObject(doc)) return null;
       // OIDC Discovery 4.3: the issuer is on the discovery document's own site. Reported, not blocked.
-      const issuer = parseCandidate(doc.issuer).host;
-      if (isHostname(issuer) && psl.registrable(issuer) !== psl.registrable(parseCandidate(url).host)) {
+      const issuer = parseCandidate(doc.issuer, 'url').host;
+      if (isHostname(issuer) && psl.registrable(issuer) !== psl.registrable(parseCandidate(url, 'url').host)) {
         flag(provider.id, doc.issuer, 'issuer differs from the discovery host', 'discovery');
       }
       // Browser-facing endpoints only; a templated value ({tenantid}) names no host.
       return ['authorization_endpoint', 'end_session_endpoint', 'check_session_iframe']
         .map((key) => doc[key]).filter((value) => isString(value) && !value.includes('{'));
     });
-    for (const endpoint of endpoints) offer(endpoint, provider, 'discovery');
+    for (const endpoint of endpoints) offer(endpoint, provider, 'discovery', 'url');
   }
 
   async function readFedcm(provider, domain) {
-    const configs = await readSource(provider, `https://${domain}/.well-known/web-identity`, (doc) => (
+    const configs = await readSource(provider, `https://${domain}/.well-known/web-identity`, 'url', 'fedcm:provider_urls', (doc) => (
       isObject(doc) ? strings(doc.provider_urls).slice(0, MAX_FEDCM_CONFIGS) : null
     ));
     for (const config of configs) {
       // The config file is the one URL a fetched file names. It is read only when it would
-      // itself be admitted: https, inside the provider's entity domains.
-      const verdict = admit(config, provider, psl, NO_SUFFIXES);
+      // itself be admitted as a URL: https, inside the provider's entity domains.
+      const verdict = admit(config, provider, psl, NO_SUFFIXES, 'url');
       if (verdict.kind === 'review') {
         flag(provider.id, config, verdict.why, 'fedcm:provider_urls');
         continue;
       }
-      const origin = `https://${parseCandidate(config).host}`;
-      const logins = await readSource(provider, config, (doc) => (
+      const origin = `https://${parseCandidate(config, 'url').host}`;
+      const logins = await readSource(provider, config, 'url', 'fedcm', (doc) => (
         isObject(doc) ? strings([doc.login_url]).map((url) => (/^\/(?!\/)/.test(url) ? origin + url : url)) : null
       ));
-      for (const login of logins) offer(login, provider, 'fedcm');
+      for (const login of logins) offer(login, provider, 'fedcm', 'url');
     }
   }
 
   async function readM365(provider, instance) {
     const ids = provider.m365.endpointSetIds[instance];
     // Endpoint sets are chosen by this instance's ids, never by what their names look like.
-    const names = await readSource(provider, m365Url(instance), (sets) => (
+    // Its `urls` are bare hosts and wildcards, never URLs.
+    const names = await readSource(provider, m365Url(instance), 'host', `m365:${instance}`, (sets) => (
       Array.isArray(sets)
         ? sets.filter((set) => isObject(set) && ids.includes(set.id)).flatMap((set) => strings(set.urls))
         : null
     ));
-    for (const name of names) offer(name, provider, `m365:${instance}`);
+    for (const name of names) offer(name, provider, `m365:${instance}`, 'host');
   }
 
   async function readCanary(provider, url) {
@@ -397,17 +420,20 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
     return providerById.get(id);
   };
   for (const provider of data.providers) {
-    for (const suffix of provider.suffixes || []) offer(`.${suffix}`, provider, 'data');
+    for (const suffix of provider.suffixes || []) offer(suffix, provider, 'data', 'suffix');
   }
   for (const { suffix, provider: id } of seed?.suffixes || []) {
     if (isString(suffix) && carriedSuffixes.has(suffix.replace(/^\./, ''))) continue;
     const provider = seedProvider(id, suffix);
-    if (provider) offer(isString(suffix) && !suffix.startsWith('.') ? `.${suffix}` : suffix, provider, 'seed');
+    // The prototype wrote its suffixes with a leading dot.
+    if (provider) offer(isString(suffix) ? suffix.replace(/^\./, '') : suffix, provider, 'seed', 'suffix', suffix);
   }
 
   // 3. Hosts and path rules: the data file, then what its sources say, then the seed.
   for (const provider of data.providers) {
-    for (const host of provider.staticHosts || []) offer(host, provider, 'data');
+    for (const host of provider.staticHosts || []) {
+      if (offer(host, provider, 'data', 'host') === 'host' && !carriedHosts.has(host)) curated.add(host);
+    }
     for (const host of provider.productHosts || []) offerRuleTarget(provider, 'hosts', host);
     for (const suffix of provider.hostSuffixes || []) offerRuleTarget(provider, 'hostSuffixes', suffix);
     if (!fetchers) continue;
@@ -420,15 +446,15 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
     if (carriedHosts.has(host)) continue;
     for (const id of strings(providers)) {
       const provider = seedProvider(id, host);
-      if (provider) offer(host, provider, 'seed');
+      if (provider) offer(host, provider, 'seed', 'host');
     }
   }
   for (const rule of seed?.pathRules || []) {
     const provider = seedProvider(rule.provider, JSON.stringify(rule.hosts || rule.hostSuffixes));
     if (!provider) continue;
     // A seeded prefix reaches a product host only. A host suffix takes the data file's prefixes.
-    for (const host of strings(rule.hosts)) for (const prefix of strings(rule.pathPrefixes)) offer(`https://${host}${prefix}`, provider, 'seed');
-    for (const suffix of strings(rule.hostSuffixes)) offer(suffix.replace(/^\./, ''), provider, 'seed');
+    for (const host of strings(rule.hosts)) for (const prefix of strings(rule.pathPrefixes)) offer(`https://${host}${prefix}`, provider, 'seed', 'url');
+    for (const suffix of strings(rule.hostSuffixes)) offer(suffix.replace(/^\./, ''), provider, 'seed', 'host', suffix);
   }
 
   // 4. The list.
@@ -465,6 +491,7 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
   const proposals = [];
   const crossed = [];
   const carriedNx = [];
+  const curatedNx = [];
   for (const host of sorted(new Set([...carriedHosts, ...hosts.keys()]))) {
     const before = isObject(health?.hosts?.[host]) ? health.hosts[host] : {};
     const entry = {
@@ -494,6 +521,8 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
       }
       if (!stands) entry.proposedAt = null;
       if (stands) proposals.push({ host, nx: entry.nx, lastOk: entry.lastOk });
+      // The data file lists it, so it is never proposed: only the owner can take it out of there.
+      if (curated.has(host) && entry.nx > 0) curatedNx.push({ host, nx: entry.nx });
     }
     hostHealth[host] = entry;
   }
@@ -519,6 +548,7 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
       review: uniqueReview.sort((a, b) => byCodeUnit(reviewKey(a), reviewKey(b))),
       problems: problems.sort((a, b) => byCodeUnit(`${a.provider}\n${a.url}`, `${b.provider}\n${b.url}`)),
       carriedNx,
+      curatedNx,
     },
   };
 }
@@ -552,6 +582,7 @@ export function renderSummary(summary, list) {
       `- ${provider}: ${code(url)} ${what}${usedLastGood ? '; its last good copy was used' : ''}`
     ))),
     ...section('Carried-over hosts that fail DNS (kept)', summary.carriedNx.map(({ host, nx }) => `- ${code(host)}: ${weeks(nx)}`)),
+    ...section('Curated hosts that fail DNS (kept)', summary.curatedNx.map(({ host, nx }) => `- ${code(host)}: ${weeks(nx)}`)),
   ].join('\n');
 }
 

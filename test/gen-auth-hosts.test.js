@@ -108,14 +108,26 @@ test('admit: https only; a public suffix or a host outside entityDomains goes to
   assert.deepEqual(admit('web.app', firebase, realPsl, NONE),
     { kind: 'path', entry: { suffix: 'web.app', prefixes: ['/__/auth/'] } });
 
-  // A leading dot asks for a suffix entry. Only the data file and the seed ask.
+  // A suffix entry must be asked for. Only the data file and the seed ask.
   const microsoft = { id: 'microsoft', entityDomains: ['b2clogin.com', 'microsoft.com'] };
-  assert.deepEqual(admit('.b2clogin.com', microsoft, realPsl, NONE), { kind: 'suffix', entry: 'b2clogin.com' });
-  assert.deepEqual(admit('.auth.microsoft.com', microsoft, realPsl, NONE), { kind: 'suffix', entry: 'auth.microsoft.com' });
-  assert.deepEqual(admit('.msauth.net', microsoft, realPsl, NONE), { kind: 'review', why: 'outside entity domains' });
-  assert.deepEqual(admit('.co.uk', microsoft, realPsl, NONE), { kind: 'review', why: 'public suffix' });
-  assert.deepEqual(admit('.t.b2clogin.com', microsoft, realPsl, new Set(['b2clogin.com'])),
+  assert.deepEqual(admit('b2clogin.com', microsoft, realPsl, NONE, 'suffix'), { kind: 'suffix', entry: 'b2clogin.com' });
+  assert.deepEqual(admit('auth.microsoft.com', microsoft, realPsl, NONE, 'suffix'), { kind: 'suffix', entry: 'auth.microsoft.com' });
+  assert.deepEqual(admit('msauth.net', microsoft, realPsl, NONE, 'suffix'), { kind: 'review', why: 'outside entity domains' });
+  assert.deepEqual(admit('co.uk', microsoft, realPsl, NONE, 'suffix'), { kind: 'review', why: 'public suffix' });
+  assert.deepEqual(admit('t.b2clogin.com', microsoft, realPsl, new Set(['b2clogin.com']), 'suffix'),
     { kind: 'dropped', why: 'under suffix b2clogin.com' });
+  // A leading dot asks for nothing: it is no hostname, in any form.
+  for (const form of [undefined, 'url', 'host', 'suffix']) {
+    assert.deepEqual(admit('.b2clogin.com', microsoft, realPsl, NONE, form), { kind: 'review', why: 'not a hostname' }, String(form));
+  }
+
+  // A source says what it may give. A URL field needs a scheme, and a host field takes none.
+  assert.deepEqual(admit('https://login.x.test/authorize', x, psl, NONE, 'url'), { kind: 'host', entry: 'login.x.test' });
+  assert.deepEqual(admit('login.x.test', x, psl, NONE, 'url'), { kind: 'review', why: 'not https' });
+  assert.deepEqual(admit('login.x.test/authorize', x, psl, NONE, 'url'), { kind: 'review', why: 'not https' });
+  assert.deepEqual(admit('login.x.test', x, psl, NONE, 'host'), { kind: 'host', entry: 'login.x.test' });
+  assert.deepEqual(admit('https://login.x.test/authorize', x, psl, NONE, 'host'), { kind: 'review', why: 'not a hostname' });
+  assert.deepEqual(admit('https://login.x.test/authorize', x, psl, NONE, 'suffix'), { kind: 'review', why: 'not a hostname' });
 });
 
 test('isHostname: *.evil.test, a.okta.com/*, okta.com:443, a name with a quote, upper case and raw Unicode are refused before anything is written', async () => {
@@ -130,10 +142,12 @@ test('isHostname: *.evil.test, a.okta.com/*, okta.com:443, a name with a quote, 
 
   const alpha = { id: 'alpha', entityDomains: ['alpha.test', 'evil.test', 'okta.com'] };
   for (const name of refused) {
-    // A bare name, a suffix request and a URL. (A name with a leading dot already is a suffix request.)
-    const forms = [...(name.startsWith('.') ? [] : [name]), `.${name}`, ...(name.includes('/') ? [] : [`https://${name}/authorize`])];
+    const forms = [name, `.${name}`, ...(name.includes('/') ? [] : [`https://${name}/authorize`])];
     for (const candidate of forms) {
       assert.deepEqual(admit(candidate, alpha, psl, NONE), { kind: 'review', why: 'not a hostname' }, candidate);
+    }
+    for (const form of ['host', 'suffix']) {
+      assert.deepEqual(admit(name, alpha, psl, NONE, form), { kind: 'review', why: 'not a hostname' }, `${form} ${name}`);
     }
   }
 
@@ -152,11 +166,15 @@ test('isHostname: *.evil.test, a.okta.com/*, okta.com:443, a name with a quote, 
     seed: { hosts: [{ host: 'a b.test', providers: ['alpha'] }], suffixes: [{ suffix: '.a`b.test', provider: 'alpha' }], pathRules: [] },
   });
   assert.deepEqual([list.hosts, list.suffixes, list.pathRules, removals], [[], [], [], null]);
-  assert.deepEqual(Object.keys(health.hosts), []);
+  // Not in the health file either: no host, and no last good copy of a refused name.
+  assert.deepEqual(health, { format: 1, hosts: {}, sources: { [discovery]: { etag: null, lastModified: null, lastGood: [] } } });
+  const fixtureHealth = JSON.stringify((await fixtureRun()).health);
+  for (const name of ['*.evil.test', 'a.okta.com/*', 'okta.com:443', 'x\\".alpha.test']) assert.ok(!fixtureHealth.includes(name), name);
+  assert.ok(fixtureHealth.includes('login.alpha.test'));
   assert.deepEqual(summary.review.map((r) => [r.candidate, r.why]).sort(), [
-    ['*.evil.test', 'not a hostname'], ['.a`b.test', 'not a hostname'], ['.okta.com:443', 'not a hostname'],
+    ['*.evil.test', 'not a hostname'], ['.a`b.test', 'not a hostname'],
     ['Login.Alpha.test', 'not a hostname'], ['a b.test', 'not a hostname'], ['a.okta.com/*', 'not a hostname'],
-    ['bücher.test', 'not a hostname'], [`https://${bad}/authorize`, 'not a hostname'],
+    ['bücher.test', 'not a hostname'], [`https://${bad}/authorize`, 'not a hostname'], ['okta.com:443', 'not a hostname'],
   ]);
   // The summary shows a candidate as inline code, without any backtick of its own.
   assert.match(renderSummary(summary, list), /^- `\.ab\.test`: not a hostname \(alpha, from seed\)$/m);
@@ -530,6 +548,117 @@ test('Microsoft endpoint sets are read by id only: a CDN suffix from another set
   await assert.rejects(withIds({ instances: ['Worldwide'], endpointSetIds: { Worldwide: [56.5] } }), /data file: provider microsoft .*Worldwide/);
   await assert.rejects(withIds({ instances: ['Worldwide'], endpointSetIds: { Worldwide: 56 } }), /data file: provider microsoft .*Worldwide/);
   await assert.rejects(withIds({ instances: ['Worldwide'] }), /data file: provider microsoft .*endpointSetIds/);
+});
+
+test('a fetched name with a leading dot, or a URL field without a scheme, goes to review: nothing fetched becomes a suffix, and no such config file is fetched', async () => {
+  const discovery = 'https://www.facebook.test/.well-known/openid-configuration';
+  const wellKnown = 'https://facebook.test/.well-known/web-identity';
+  const config = 'https://id.facebook.test/fedcm.json';
+  const endpoints = 'https://endpoints.office.com/endpoints/Worldwide?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb';
+  const facebook = {
+    id: 'facebook', entityDomains: ['facebook.test'], productHosts: ['www.facebook.test'], pathRules: [{ prefixes: ['/login'] }],
+    discovery: [discovery], fedcm: ['facebook.test'],
+  };
+  const microsoft = { id: 'microsoft', entityDomains: ['microsoft.test'], m365: { instances: ['Worldwide'], endpointSetIds: { Worldwide: [56] } } };
+  const fetchers = stubFetchers({
+    urls: {
+      [discovery]: { status: 200, body: { authorization_endpoint: '.facebook.test', end_session_endpoint: 'login.facebook.test/logout', check_session_iframe: 'login.facebook.test' } },
+      [wellKnown]: { status: 200, body: { provider_urls: ['id.facebook.test', '.facebook.test', 'id.facebook.test/fedcm.json', config] } },
+      [config]: { status: 200, body: { login_url: '.facebook.test' } },
+      [endpoints]: { status: 200, body: [{ id: 56, urls: ['.microsoft.test', 'https://login.microsoft.test/authorize', 'login.microsoft.test'] }] },
+    },
+  });
+  const { list, summary, health } = await run({ data: dataOf([facebook, microsoft]), fetchers });
+  assert.deepEqual(list.suffixes, []);
+  assert.deepEqual(hostsOf(list), ['login.microsoft.test']);
+  assert.deepEqual(list.pathRules, [{ host: 'www.facebook.test', prefixes: ['/login'], providers: ['facebook'] }]);
+  assert.deepEqual(summary.added.map((item) => item.entry), ['login.microsoft.test', 'www.facebook.test/login']);
+  // Only the one https config file inside the entity domains was fetched.
+  assert.deepEqual(fetchers.calls.filter((c) => c.kind === 'json').map((c) => c.url), [discovery, wellKnown, config, endpoints]);
+  assert.deepEqual(summary.problems, []);
+  assert.deepEqual(summary.review.map((r) => [r.provider, r.candidate, r.why, r.source]), [
+    ['facebook', '.facebook.test', 'not a hostname', 'discovery'],
+    ['facebook', '.facebook.test', 'not a hostname', 'fedcm'],
+    ['facebook', '.facebook.test', 'not a hostname', 'fedcm:provider_urls'],
+    ['facebook', 'id.facebook.test', 'not https', 'fedcm:provider_urls'],
+    ['facebook', 'id.facebook.test/fedcm.json', 'not https', 'fedcm:provider_urls'],
+    ['facebook', 'login.facebook.test', 'not https', 'discovery'],
+    ['facebook', 'login.facebook.test/logout', 'not https', 'discovery'],
+    ['microsoft', '.microsoft.test', 'not a hostname', 'm365:Worldwide'],
+    ['microsoft', 'https://login.microsoft.test/authorize', 'not a hostname', 'm365:Worldwide'],
+  ]);
+  assert.deepEqual(Object.keys(health.hosts), ['login.microsoft.test']);
+});
+
+test('the health file keeps only candidates whose host is a hostname: at most 200 per source, each at most 2,048 characters', async () => {
+  const discovery = 'https://login.e.test/.well-known/openid-configuration';
+  const endpoints = 'https://endpoints.office.com/endpoints/Worldwide?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb';
+  const e = { id: 'e', entityDomains: ['e.test'], discovery: [discovery], m365: { instances: ['Worldwide'], endpointSetIds: { Worldwide: [56] } } };
+  const names = Array.from({ length: 250 }, (_, i) => `h${String(i).padStart(3, '0')}.e.test`);
+  const longest = `https://login.e.test/${'a'.repeat(2048 - 'https://login.e.test/'.length)}`;
+  const tooLong = `${longest}a`;
+  const refused = ['*.evil.test', 'x".e.test', 'E.test', 'e.test:443'];
+  const fresh = await run({
+    data: dataOf([e]),
+    fetchers: stubFetchers({
+      urls: {
+        [discovery]: { status: 200, body: { authorization_endpoint: longest, end_session_endpoint: tooLong, check_session_iframe: 'https://x".e.test/session' } },
+        [endpoints]: { status: 200, body: [{ id: 56, urls: [...refused, 'co.test', ...names] }] },
+      },
+    }),
+  });
+  assert.equal(longest.length, 2048);
+  assert.deepEqual(fresh.health.sources[discovery].lastGood, [longest]);
+  // The first 200 names are read; the refused ones among them are not stored.
+  assert.deepEqual(fresh.health.sources[endpoints].lastGood, ['co.test', ...names.slice(0, 195)]);
+  assert.deepEqual(hostsOf(fresh.list), [...names.slice(0, 195), 'login.e.test']);
+  assert.deepEqual(fresh.summary.problems, [{ provider: 'e', url: endpoints, what: 'listed 255 names: only the first 200 were read', usedLastGood: false }]);
+  // Refused candidates are still shown for review, a long one cut short.
+  assert.deepEqual(fresh.summary.review.map((r) => [r.candidate, r.why]), [
+    ['*.evil.test', 'not a hostname'], ['E.test', 'not a hostname'], ['co.test', 'public suffix'], ['e.test:443', 'not a hostname'],
+    [`${tooLong.slice(0, 80)}...`, 'too long'], ['https://x".e.test/session', 'not a hostname'], ['x".e.test', 'not a hostname'],
+  ]);
+  const written = serialize(fresh.health);
+  for (const name of [...refused, 'x\\".e.test', tooLong]) assert.ok(!written.includes(name), name.slice(0, 40));
+
+  // A stored copy is held to the same rules when it is read back.
+  const stored = {
+    format: 1, hosts: {},
+    sources: { [endpoints]: { etag: '"v1"', lastModified: null, lastGood: [...refused, 7, ...names, ...names.map((name) => `second.${name}`)] } },
+  };
+  const reused = await run({ data: dataOf([{ ...e, discovery: [] }]), health: stored, fetchers: stubFetchers({ urls: { [endpoints]: { status: 304 } } }) });
+  assert.deepEqual(reused.health.sources[endpoints], { etag: '"v1"', lastModified: null, lastGood: names.slice(0, 200) });
+  assert.deepEqual(hostsOf(reused.list), names.slice(0, 200));
+});
+
+test('a static host that fails DNS is listed under "Curated hosts that fail DNS (kept)" and never proposed', async () => {
+  const carried = { hosts: ['dead.keep.test'], suffixes: [] };
+  const old = { ...oldProvider, entityDomains: ['old.test', 'keep.test'], staticHosts: [LOST, 'fine.old.test', 'dead.keep.test'] };
+  const result = await weekly({
+    data: dataOf([old], carried), previous: previousWithLost, weeks: 12, start: '2026-09-07',
+    fetchers: stubFetchers({ dns: { [LOST]: 'nxdomain', 'dead.keep.test': 'nxdomain' } }),
+  });
+  assert.equal(result.health.hosts[LOST].nx, 12);
+  assert.equal(result.health.hosts[LOST].proposedAt, null);
+  assert.deepEqual([result.removals, result.summary.proposals, result.summary.crossed], [null, [], []]);
+  assert.deepEqual(hostsOf(result.list), ['fine.old.test', LOST]);
+  // A carried host is reported once, as carried.
+  assert.deepEqual(result.summary.curatedNx, [{ host: LOST, nx: 12 }]);
+  assert.deepEqual(result.summary.carriedNx, [{ host: 'dead.keep.test', nx: 12 }]);
+  assert.match(renderSummary(result.summary, result.list),
+    /## Curated hosts that fail DNS \(kept\): 1\n\n- `lost\.old\.test`: 12 weeks of DNS failure\n$/);
+
+  // One failing week is enough for a line. A host from a fetched source is not curated.
+  const url = 'https://old.test/.well-known/openid-configuration';
+  const first = await run({
+    data: dataOf([{ ...oldProvider, staticHosts: [LOST], discovery: [url] }]),
+    fetchers: stubFetchers({
+      urls: { [url]: { status: 200, body: { authorization_endpoint: 'https://login.old.test/authorize' } } },
+      dns: { [LOST]: 'nxdomain', 'login.old.test': 'nxdomain' },
+    }),
+  });
+  assert.deepEqual(first.summary.curatedNx, [{ host: LOST, nx: 1 }]);
+  assert.deepEqual((await fixtureRun()).summary.curatedNx, []);
 });
 
 test('the size cap (400 hosts, 100 suffixes, 100 path rules) stops the run with exit code 2 and writes nothing', async (t) => {

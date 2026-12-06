@@ -35,3 +35,5 @@ Generated entries: hosts 3, suffixes 1, path rules 2. Carried over: hosts 2, suf
 ## Carried-over hosts that fail DNS (kept): 1
 
 - `dead.carried.test`: 1 week of DNS failure
+
+## Curated hosts that fail DNS (kept): 0
