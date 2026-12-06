@@ -131,10 +131,16 @@ test("relatedSites: redirect_uri and return targets, never the URL's own site, a
   assert.deepEqual(
     classify(`https://idp.test/authorize?redirect_uri=com.app%3A%2F%2Fcb&continue=javascript%3Aalert(1)&dest=${to('b.test')}&goto=${to('b.test')}`).relatedSites,
     ['b.test']);
-  // At most 4, in the order the detector reads the parameters.
+  // At most 4, in the order the detector reads the parameters: redirect_uri first.
   const many = classify(`https://idp.test/authorize?continue=${to('a1.test')}&return_to=${to('a2.test')}&returnTo=${to('a3.test')}`
     + `&redirect_uri=${to('a4.test')}&redirect=${to('a5.test')}&dest=${to('a6.test')}`);
-  assert.deepEqual(many.relatedSites, ['a1.test', 'a2.test', 'a3.test', 'a4.test']);
+  assert.deepEqual(many.relatedSites, ['a4.test', 'a1.test', 'a2.test', 'a3.test']);
+  // The URL's own targets come before any target nested inside them, so redirect_uri's site
+  // keeps its place when a return URL names four sites of its own.
+  const crowded = `https://c.test/login?continue=${to('n1.test')}&return_to=${to('n2.test')}&returnTo=${to('n3.test')}&dest=${to('n4.test')}`;
+  assert.deepEqual(
+    classify(`https://idp.test/authorize?continue=${encodeURIComponent(crowded)}&redirect_uri=${to('app.test')}`).relatedSites,
+    ['app.test', 'c.test', 'n1.test', 'n2.test']);
   // Related sites do not wait for isAuth: a sign-in page that only the provider list knows
   // (bare /login never counts here) still names the site it returns to.
   assert.deepEqual(classify('https://github.com/login?return_to=https://app.test/x'),
@@ -162,6 +168,47 @@ test('every return parameter of the brief is read, and gives nested:<param>', ()
     { isAuth: true, signals: ['saml', 'nested:next'], relatedSites: ['idp.test'] });
 });
 
+test('a return value that names the page itself is not read again', () => {
+  // '#', '' and '?' resolve to the page without its query: nothing new, and no nested:<param>.
+  assert.deepEqual(classify('https://idp.test/authorize?next=%23'), { isAuth: true, signals: ['path:/authorize'], relatedSites: [] });
+  assert.deepEqual(classify('https://idp.test/adfs/ls/?wa=wsignin1.0&next=%23&goto=.&dest=%3F').signals, ['wsfed', 'path:/adfs/ls']);
+  assert.deepEqual(classify('https://app.test/cb?code=c&state=s&next=%23top&redirect=%2Fcb'), { isAuth: true, signals: ['code+state'], relatedSites: [] });
+  // The same holds one level down.
+  const inner = 'https://idp.test/authorize?client_id=c&response_type=code&next=%23';
+  assert.deepEqual(classify(`https://a.test/login?continue=${encodeURIComponent(inner)}`).signals,
+    ['response_type+client_id', 'path:/authorize', 'nested:continue']);
+  // A target named twice is read once, through the first parameter that names it.
+  const signIn = encodeURIComponent('https://idp.test/sso?SAMLRequest=abc');
+  assert.deepEqual(classify(`https://a.test/?next=${signIn}&dest=${signIn}&goto=${signIn}%23`).signals, ['saml', 'nested:dest']);
+});
+
+test('a relative value is resolved against the page without its query, and at most 2 KB of its path', () => {
+  // The page's query is not carried into a relative target.
+  assert.deepEqual(classify('https://a.test/dir/page?SAMLart=x&next=other').signals, ['saml']);
+  assert.deepEqual(classify('https://a.test/login/oauth/x?next=authorize').signals, ['path:/login/oauth/authorize', 'nested:next']);
+  // A long path is cut back to a '/' within its first 2 KB, and the value resolved there.
+  const long = `/${'d/'.repeat(1000)}${'x'.repeat(4000)}/${'e/'.repeat(1000)}`;
+  assert.deepEqual(classify(`https://a.test${long}?next=${encodeURIComponent('../'.repeat(1000) + 'authorize')}`).signals,
+    ['path:/authorize', 'nested:next']);
+  assert.deepEqual(classify(`https://a.test${long}?next=${encodeURIComponent('../'.repeat(999) + 'authorize')}`), NOT_AUTH);
+});
+
+test('at most 16 URLs are read for one URL, the nearest first', () => {
+  const signIn = 'https://idp.test/sso?SAMLRequest=abc';
+  const params = ['redirect_uri', 'continue', 'return_to', 'returnTo', 'redirect', 'dest', 'goto', 'next', 'fromURI', 'RelayState'];
+  // Ten return pages, each with one return page of its own: the URL, the ten, then five of theirs.
+  const tenPages = (signInUnder) => `https://a.test/?${params.map((param, i) => {
+    const inner = param === signInUnder ? signIn : `https://a.test/leaf${i}`;
+    return `${param}=${encodeURIComponent(`https://a.test/p${i}?next=${encodeURIComponent(inner)}`)}`;
+  }).join('&')}`;
+  assert.deepEqual(classify(tenPages('redirect')).signals, ['saml', 'nested:next', 'nested:redirect']); // the 16th URL
+  assert.deepEqual(classify(tenPages('dest')), NOT_AUTH); // the 17th
+  // Every return URL of one level is read before any of the next: a sign-in in the last
+  // parameter is found, however much the earlier ones nest.
+  const busy = params.slice(0, 9).map((param) => `${param}=${encodeURIComponent(tenPages(null))}%26n%3D${param}`).join('&');
+  assert.deepEqual(classify(`https://a.test/?${busy}&RelayState=${encodeURIComponent(signIn)}`).signals, ['saml', 'nested:RelayState']);
+});
+
 test('nesting stops at depth 3', () => {
   const signIn = 'https://idp.test/sso?SAMLRequest=abc';
   for (const depth of [1, 2, 3]) {
@@ -186,13 +233,38 @@ test('only 50 parameters per level and 8 KB of each value are examined', () => {
   assert.deepEqual(classify(`https://a.test/?next=${target(8192)}`), NOT_AUTH);
   // A long value is still read up to the bound: cutting it mid-escape does not lose what came before.
   assert.equal(classify(`https://a.test/?ticket=ST-1-${'%E0%A4%A4'.repeat(1000)}`).isAuth, true);
+  // Beside a malformed escape, the ASCII escapes are still decoded: the ones every name,
+  // prefix and URL delimiter here is made of.
+  assert.deepEqual(classify('https://a.test/?next=%2Fsso%3FSAMLRequest%3Dabc%26x%3D%E0%26y%3D%ZZ%26z%3D%').signals, ['saml', 'nested:next']);
+  assert.deepEqual(classify('https://a.test/?openid%2Emode=id_res&x=%E0').signals, ['openid2']);
+  assert.deepEqual(classify('https://a.test/?openid%2Emode=id_res%E0').signals, ['openid2']);
 });
 
 test('hostile URLs return in bounds and never throw', () => {
   const deep = nest('https://idp.test/sso?SAMLRequest=abc', 10, 'return_to');
   const everyReturn = ['continue', 'return_to', 'returnTo', 'redirect_uri', 'redirect', 'dest', 'goto', 'next', 'fromURI', 'RelayState']
     .map((param) => `${param}=${encodeURIComponent(deep)}`).join('&');
+  // The reviewer's probes: fan-out, self-reference, a long base and malformed escapes, combined.
+  const returns = ['continue', 'return_to', 'returnTo', 'redirect_uri', 'redirect', 'dest', 'goto', 'next', 'fromURI', 'RelayState'];
+  const selfRefs = returns.map((param) => `${param}=%23`).join('&'); // each names the page itself
+  const forty = (value) => Array.from({ length: 40 }, (_, i) => `p${i}=${value}`).join('&');
+  let leaf = 0;
+  const fanOut = (depth) => `/t${leaf++}?${depth === 3 ? 'x=1'
+    : returns.map((param) => `${param}=${encodeURIComponent(fanOut(depth + 1))}`).join('&')}`; // 1,111 distinct targets
+  const fan = fanOut(0);
+  const probes = [
+    `https://a.test/?${selfRefs}`, // P8
+    `https://a.test/?${selfRefs}&${forty('')}`, // P2(0)
+    `https://a.test/?${selfRefs}&${forty('a'.repeat(8 * 1024))}`, // P2(8)
+    `https://a.test/?${selfRefs}&${forty('%E0x'.repeat(64))}`, // P5(0.25)
+    `https://a.test/?${selfRefs}&${forty('%E0x'.repeat(256))}`, // P5(1)
+    `https://a.test${fan}`, // P1
+    `https://a.test/${'a/'.repeat(512 * 1024)}${fan.slice(1)}`, // P3, under a 1 MB path
+    `https://a.test/?${Array.from({ length: 50 }, (_, i) => `p${i}=${'%E0x'.repeat(2048)}`).join('&')}`, // P4 (and P6)
+    `https://a.test/?next=${'%E0x'.repeat(2048)}&${returns.map((param) => `${param}=%23${'%E0x'.repeat(2000)}`).join('&')}`,
+  ];
   const hostile = [
+    ...probes,
     '%E0%A4%A',
     'https://a.test/?return_to=%E0%A4%A&next=%&code=%ZZ&state=%E0',
     `https://a.test/?${'a=1&'.repeat(16 * 1024)}`, // a 64 KB query of parameters
@@ -218,7 +290,11 @@ test('hostile URLs return in bounds and never throw', () => {
     assert.ok(took < 50, `${label} took ${took} ms`);
     assert.deepEqual(Object.keys(result), ['isAuth', 'signals', 'relatedSites'], label);
     assert.ok(result.relatedSites.length <= 4, label);
+    const paymentStarted = performance.now();
     assert.doesNotThrow(() => A.isPaymentUrl(url), label);
+    const paymentTook = performance.now() - paymentStarted;
+    assert.ok(paymentTook < 50, `isPaymentUrl: ${label} took ${paymentTook} ms`);
+    if (process.env.AUTH_DETECT_TIMES) console.log(`${took.toFixed(2)} ms, ${paymentTook.toFixed(2)} ms: ${label}${typeof url === 'string' ? ` (${url.length} chars)` : ''}`);
     if (typeof url !== 'string' || !/^https?:\/\//.test(url)) {
       assert.deepEqual(result, NOT_AUTH, label);
       assert.equal(A.isPaymentUrl(url), false, label);

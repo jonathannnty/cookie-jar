@@ -7,12 +7,15 @@
 // The host is never read: that is CookieJarSigninList's job.
 //
 // Pure, and safe on any input. A page chooses its own URLs, so every read is bounded: only
-// http(s), at most MAX_PARAMS parameters per level, MAX_VALUE characters of each name, value
-// and path, and return URLs MAX_DEPTH deep. Nothing here throws.
+// http(s); at most MAX_URLS URLs for one call, the URL itself and its return URLs to depth
+// MAX_DEPTH; of each, MAX_PARAMS parameters, MAX_VALUE characters of each name and value, and
+// MAX_PATH of the path. Nothing here throws.
 const CookieJarAuth = (() => {
   const MAX_VALUE = 8 * 1024;
+  const MAX_PATH = 2 * 1024; // no shape is longer than 60 characters
   const MAX_PARAMS = 50;
   const MAX_DEPTH = 3;
+  const MAX_URLS = 16;
   const MAX_RELATED = 4;
 
   // auth-discovery signal 10. {name} stands for exactly one path segment. Bare /login, /signin
@@ -31,8 +34,9 @@ const CookieJarAuth = (() => {
     '/auth/v1/authorize', '/auth/v1/callback', '/oauth2/idpresponse', '/login/oauth2/code/{id}',
   ];
 
-  // Where a login page keeps the URL to go back to.
-  const RETURN_PARAMS = ['continue', 'return_to', 'returnTo', 'redirect_uri', 'redirect', 'dest', 'goto', 'next', 'fromURI',
+  // Where a login page keeps the URL to go back to, in the order they are read: redirect_uri
+  // first, as the one OAuth names.
+  const RETURN_PARAMS = ['redirect_uri', 'continue', 'return_to', 'returnTo', 'redirect', 'dest', 'goto', 'next', 'fromURI',
     'RelayState'];
 
   // "MD" is a payment signal only beside PaReq or PaRes, and each of those is one already.
@@ -59,14 +63,14 @@ const CookieJarAuth = (() => {
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed : null;
   }
 
-  // The first MAX_VALUE characters of a name or value, decoded. A malformed or cut-off escape
-  // stays as it is, and the rest is still decoded.
+  // The first MAX_VALUE characters of a name or value, decoded. Where that has a malformed or
+  // cut-off escape, only the ASCII escapes are decoded and the others stay as they are: every
+  // name, prefix and URL delimiter read here is ASCII. One failed attempt at most, however
+  // many escapes are malformed.
   function decode(raw) {
     const text = raw.slice(0, MAX_VALUE).replace(/\+/g, ' ');
-    try { return decodeURIComponent(text); } catch { /* decode what can be, below */ }
-    return text.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
-      try { return decodeURIComponent(run); } catch { return run; }
-    });
+    try { return decodeURIComponent(text); } catch { /* the ASCII escapes, below */ }
+    return text.replace(/%[0-7][0-9a-f]/gi, (escape) => String.fromCharCode(parseInt(escape.slice(1), 16)));
   }
 
   // The first MAX_PARAMS parameters of a query or fragment (without its '?' or '#'). A name
@@ -84,7 +88,7 @@ const CookieJarAuth = (() => {
   // The signals of one URL, without its return URLs. A parameter counts when it has a value.
   function signalsOf(parsed, query) {
     const fragment = readParams(parsed.hash.slice(1));
-    const path = parsed.pathname.slice(0, MAX_VALUE);
+    const path = parsed.pathname.slice(0, MAX_PATH);
     const has = (name) => Boolean(query.get(name));
     const starts = (name, prefix) => (query.get(name) || '').startsWith(prefix);
     const shapes = SHAPES.filter(({ pattern }) => pattern.test(path)).map(({ shape }) => `path:${shape}`);
@@ -103,54 +107,71 @@ const CookieJarAuth = (() => {
     return [...signals, ...shapes];
   }
 
-  // The URL a return parameter names, or null. A relative value is resolved against the page,
-  // so a plain word (next=home, an opaque RelayState) is a page beside it, on the page's own
-  // site: it adds no related site, and counts only if its path makes a shape. A wrong guess
-  // there holds still, which is the safe side.
-  function returnTarget(value, page) {
-    return value ? parseWebUrl(value, page) : null;
+  // What a relative return value is resolved against: the page without its query and fragment,
+  // and with at most MAX_PATH of its path (a longer one is cut back to a '/'). So a return URL never carries
+  // more of the page than that, and a value such as '#' is this base, not the page again.
+  function baseOf(parsed) {
+    const path = parsed.pathname;
+    const kept = path.length <= MAX_PATH ? path : path.slice(0, path.lastIndexOf('/', MAX_PATH - 1) + 1);
+    return `${parsed.protocol}//${parsed.host}${kept}`;
   }
 
-  // Adds the signals of `parsed` and of its return URLs to `found`, and says whether there
-  // were any. The URL itself is depth 0; a return URL is read down to depth MAX_DEPTH.
-  function collect(parsed, depth, found) {
-    const query = readParams(parsed.search.slice(1));
-    const own = signalsOf(parsed, query);
-    for (const signal of own) found.signals.add(signal);
-    let any = own.length > 0;
-    if (depth === MAX_DEPTH) return any;
-    for (const param of RETURN_PARAMS) {
-      const target = returnTarget(query.get(param), parsed);
-      if (!target) continue;
-      found.targetHosts.push(target.hostname);
-      if (collect(target, depth + 1, found)) {
-        found.signals.add(`nested:${param}`);
-        any = true;
-      }
-    }
-    return any;
-  }
+  // A URL as the already-read set knows it: an empty query or fragment is none.
+  const readKey = (parsed) => `${parsed.protocol}//${parsed.host}${parsed.pathname}${parsed.search}${parsed.hash}`;
 
   // {isAuth, signals, relatedSites} for a URL. `signals` names what was found: the brief's
   // names, 'path:<shape>', and 'nested:<param>' for each return parameter a signal was found
   // through. `relatedSites` are the sites the URL returns to (redirect_uri and the other
-  // return targets, at any depth read): never the URL's own site, at most MAX_RELATED. They
-  // are given whether or not isAuth is true: a sign-in page that only the provider list knows
-  // (github.com/login?return_to=...) still names the site to hold, and the caller decides.
+  // return targets, as far as they were read): never the URL's own site, at most MAX_RELATED.
+  // They are given whether or not isAuth is true: a sign-in page that only the provider list
+  // knows (github.com/login?return_to=...) still names the site to hold, and the caller decides.
+  //
+  // The URL is depth 0, and its return URLs are read down to depth MAX_DEPTH, a level at a
+  // time: all of one level before any of the next, so the URL's own redirect_uri is never
+  // crowded out by what another return URL nests. At most MAX_URLS are read in all, each
+  // once. A relative value is resolved (baseOf), so a plain word (next=home, an opaque
+  // RelayState) is a page beside this one, on its own site: it adds no related site, and counts
+  // only if its path makes a shape. A wrong guess there holds still, which is the safe side.
   function classifyUrl(url) {
-    const parsed = parseWebUrl(url);
-    if (!parsed) return { isAuth: false, signals: [], relatedSites: [] };
-    const found = { signals: new Set(), targetHosts: [] };
-    const isAuth = collect(parsed, 0, found);
+    const page = parseWebUrl(url);
+    if (!page) return { isAuth: false, signals: [], relatedSites: [] };
+    const signals = new Set();
+    const targetHosts = [];
+    const seen = new Set([readKey(page)]);
+    const queue = [{ parsed: page, depth: 0, param: null, from: null }]; // never longer than MAX_URLS
 
-    const ownSite = CookieJarSite.siteOf(parsed.hostname);
+    for (let i = 0; i < queue.length; i++) {
+      const node = queue[i];
+      const query = readParams(node.parsed.search.slice(1));
+      const own = signalsOf(node.parsed, query);
+      for (const signal of own) signals.add(signal);
+      if (own.length > 0) {
+        for (let step = node; step.from; step = step.from) signals.add(`nested:${step.param}`);
+      }
+      if (node.depth === MAX_DEPTH) continue;
+      const base = baseOf(node.parsed);
+      seen.add(base); // this URL without its query: its path has been read, and it has no parameters
+      for (const param of RETURN_PARAMS) {
+        if (queue.length === MAX_URLS) break;
+        const value = query.get(param);
+        const target = value ? parseWebUrl(value, base) : null;
+        if (!target) continue;
+        const key = readKey(target);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        targetHosts.push(target.hostname);
+        queue.push({ parsed: target, depth: node.depth + 1, param, from: node });
+      }
+    }
+
+    const ownSite = CookieJarSite.siteOf(page.hostname);
     const relatedSites = [];
-    for (const host of found.targetHosts) {
+    for (const host of targetHosts) {
       if (relatedSites.length === MAX_RELATED) break;
       const site = CookieJarSite.siteOf(host);
       if (site && site !== ownSite && !relatedSites.includes(site)) relatedSites.push(site);
     }
-    return { isAuth, signals: [...found.signals], relatedSites };
+    return { isAuth: signals.size > 0, signals: [...signals], relatedSites };
   }
 
   // Whether a URL belongs to a payment: a 3-D Secure challenge or its return (PaReq, PaRes,
@@ -162,7 +183,7 @@ const CookieJarAuth = (() => {
     const query = readParams(parsed.search.slice(1));
     return PAYMENT_PARAMS.some((name) => Boolean(query.get(name)))
       || (query.get('token') || '').startsWith('EC-')
-      || CHECKOUT_NOW.test(parsed.pathname.slice(0, MAX_VALUE));
+      || CHECKOUT_NOW.test(parsed.pathname.slice(0, MAX_PATH));
   }
 
   return { classifyUrl, isPaymentUrl };
