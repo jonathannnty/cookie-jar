@@ -12,6 +12,13 @@
 //   (CJPolicy). A live hold's end, by time or by "Not in a call?", has the site's cookies
 //   judged again (B13): at the first read or change that sees it, or by the timer set for
 //   it, whichever comes first. A closed tab's record goes, and its hold with it.
+// - The reports of documents that have gone end (task-12-concern-rulings A and B). A new
+//   top document in the tab ends the old page's: on another site its hold ends at once,
+//   and the new page is not held; on the same site the hold ends at the commit, then 60 s
+//   more. A frame taken out of the page ends its report when the tab is next heard from:
+//   each report that changes a frame's, and a heartbeat at most every 10 s, has the tab's
+//   other active reports checked against the frames Chrome lists. With no report from the
+//   tab at all, the 30 s lapse ends them.
 // - A window in fullscreen or locked fullscreen, or a display capture a frame reports,
 //   makes every tab presenting until 60 s after it ends. Presenting holds no cookie. "Turn
 //   back on now" ignores the signal (signature: the fullscreen windows and the capturing
@@ -28,6 +35,8 @@ const CJLive = (() => {
   const LAPSE_MS = 30 * 1000;
   const HOLD_MS = 60 * 1000;
   const REFRESH_MS = 20 * 1000;
+  // How often a tab's heartbeats have its frames checked, at most.
+  const CHECK_MS = 10 * 1000;
   const MAX_FRAMES = 16;
   const FULLSCREEN_STATES = new Set(['fullscreen', 'locked-fullscreen']);
   // LIVE_STATE's kinds, in content.js's order (CookieJarLive); any other is dropped.
@@ -45,11 +54,13 @@ const CJLive = (() => {
   let written;
   // Whether the mirror may be ahead of storage.
   let unsaved = false;
-  // Changes queued on the writer and not yet begun; whether a read's write is queued.
+  // Changes queued on the writer and not yet applied; whether a read's write is queued.
   let queued = 0;
   let writeQueued = false;
   // Each frame's last active message, by tab id then documentId: in memory only.
   const heard = new Map();
+  // When each tab's frames were last checked against Chrome's list, by tab id: in memory only.
+  const checked = new Map();
   // The ids of the windows in fullscreen or locked fullscreen, ascending.
   let fullscreen = [];
   // The timer set for the earliest end a live hold may have, and that time.
@@ -78,6 +89,12 @@ const CJLive = (() => {
     if (!frames.size) heard.delete(tabId);
   }
 
+  // A tab whose record goes: what memory has of it goes too.
+  function forgetTab(tabId) {
+    heard.delete(tabId);
+    checked.delete(tabId);
+  }
+
   // When a frame's report was last heard from: its last message to this worker, else the
   // time it was last written (a worker that has just started).
   function lastSeen(tabId, documentId, report) {
@@ -87,6 +104,10 @@ const CJLive = (() => {
   }
 
   const fresh = (tabId, documentId, report, now) => now < lastSeen(tabId, documentId, report) + LAPSE_MS;
+
+  // When an active report whose document has gone ended: at `at`, or at its lapse if that
+  // came first.
+  const endOf = (tabId, documentId, report, at) => Math.min(at, lastSeen(tabId, documentId, report) + LAPSE_MS);
 
   // When the tab's live hold ends if no report comes: 60 s after its last report ended, or
   // after its last active one lapses. null for a record with nothing that holds.
@@ -167,7 +188,7 @@ const CJLive = (() => {
       const tabs = { ...latest.tabs };
       for (const [tabId] of ended) {
         delete tabs[tabId];
-        heard.delete(tabId);
+        forgetTab(tabId);
       }
       latest = { ...latest, tabs };
     }
@@ -322,23 +343,32 @@ const CJLive = (() => {
     return loading;
   }
 
-  // One change, as one writer task queued now: apply(now) replaces what it changes in the
-  // mirror and returns the holds it ends. The task looks at now, and the last change of a
-  // burst (none queued behind it) writes. The holds ended are released once the task is
-  // done. Never rejects; an unexpected failure is logged once.
-  function change(apply) {
+  // One change, as one writer task queued now: apply(now, given) replaces what it changes in
+  // the mirror and returns the holds it ends; given is what input, a promise begun before the
+  // task was queued (a frames check), resolved to, or null. It counts as queued until apply
+  // runs, so nothing that waits for no queued change comes between. The task looks at now,
+  // and the last change of a burst (none queued behind it) writes. The holds ended are
+  // released once the task is done. Never rejects; an unexpected failure is logged once.
+  function change(apply, input = null) {
     queued += 1;
+    let counted = true;
+    const begun = () => {
+      if (counted) queued -= 1;
+      counted = false;
+    };
     const task = CJState.writer.run(async () => {
-      queued -= 1;
       let released = [];
       try {
+        const given = input ? await input.catch(() => null) : null;
         await ensureLoaded();
+        begun();
         const now = CJState.now();
         const before = latest;
-        released = apply(now);
+        released = apply(now, given);
         if (latest !== before) unsaved = true;
         released = released.concat(look(now));
       } finally {
+        begun();
         if (queued === 0 && latest) await flush();
       }
       return released;
@@ -349,7 +379,7 @@ const CJLive = (() => {
   // The tab's record goes, and its hold ends now. Inside a change.
   function dropTab(tabId, now) {
     const record = latest.tabs[tabId];
-    heard.delete(tabId);
+    forgetTab(tabId);
     if (!record) return [];
     // A capture that lapsed before the tab went ended then, not now.
     observe(now);
@@ -358,19 +388,109 @@ const CJLive = (() => {
     return [{ tabId: Number(tabId), site: record.site, incognito: record.incognito }];
   }
 
+  // The tab shows a new top document (onTopCommit): the reports of the documents before it go,
+  // as those documents have. A page of another site, or no web page, ends the old page's hold
+  // at once, and it is released. On the same site the hold ends at the commit if a report was
+  // still active (at that report's lapse, if it came first), and lasts 60 s more. A report
+  // from the new document, had one come first, stays. Inside a change.
+  function leavePage(tabId, documentId, site, now) {
+    const record = latest.tabs[tabId];
+    checked.delete(tabId);
+    if (!record) return [];
+    if (record.site !== site) return dropTab(tabId, now);
+    // A capture that lapsed before the commit ended then, not now.
+    observe(now);
+    let endedAt = Number.isFinite(record.endedAt) ? record.endedAt : null;
+    const frames = {};
+    for (const [id, report] of Object.entries(record.frames)) {
+      if (id === documentId) {
+        frames[id] = report;
+        continue;
+      }
+      if (report.active) {
+        const end = endOf(tabId, id, report, now);
+        endedAt = endedAt === null ? end : Math.max(endedAt, end);
+      }
+      forget(tabId, id);
+    }
+    latest = { ...latest, tabs: { ...latest.tabs, [tabId]: { ...record, endedAt, frames } } };
+    return [];
+  }
+
+  // The documents Chrome lists in the tab now (webNavigation.getAllFrames), as a set of
+  // documentIds; null when it cannot say: the tab has gone, or the call fails.
+  async function documentsOf(tabId) {
+    try {
+      const frames = await chrome.webNavigation.getAllFrames({ tabId: Number(tabId) });
+      if (!Array.isArray(frames)) return null;
+      return new Set(frames.filter(isObject).map((f) => f.documentId).filter((id) => typeof id === 'string'));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // The frames check (task-12-concern-rulings B), for a report from documentId when one is
+  // due: the tab has another frame's report active, and this report changes its frame's
+  // (changes), or the tab's frames were last checked 10 s ago or more. Begins at once, and
+  // resolves to {documents, at}: documentsOf's answer, and the check's time. null when none
+  // is due.
+  function checkFrames(tabId, documentId, changes, now) {
+    const record = latest.tabs[tabId];
+    if (!record || !Object.entries(record.frames).some(([id, report]) => id !== documentId && report.active)) return null;
+    const last = checked.get(tabId);
+    if (!changes && Number.isFinite(last) && now - last < CHECK_MS) return null;
+    checked.set(tabId, now);
+    return documentsOf(tabId).then((documents) => ({ documents, at: now }));
+  }
+
+  // The documentIds of the record's active reports, but except's, that a frames check found
+  // gone: not in Chrome's list, and last heard from before the check began (a document heard
+  // from since, even in the same millisecond, may be too new for the list). None when Chrome
+  // could not say.
+  function goneFrom(tabId, record, listing, except) {
+    if (!record || !listing || !listing.documents) return [];
+    return Object.entries(record.frames)
+      .filter(([id, report]) => id !== except && report.active && !listing.documents.has(id) && lastSeen(tabId, id, report) < listing.at)
+      .map(([id]) => id);
+  }
+
+  // A frames check's result: the reports goneFrom finds end at the check (at their lapse, if
+  // that came first), and go. Inside a change.
+  function endGone(tabId, listing, except, now) {
+    const record = latest.tabs[tabId];
+    const gone = goneFrom(tabId, record, listing, except);
+    if (!gone.length) return;
+    // A capture that lapsed before the check ended then, not now.
+    observe(now);
+    let endedAt = Number.isFinite(record.endedAt) ? record.endedAt : null;
+    const frames = { ...record.frames };
+    for (const id of gone) {
+      const end = endOf(tabId, id, frames[id], listing.at);
+      endedAt = endedAt === null ? end : Math.max(endedAt, end);
+      delete frames[id];
+      forget(tabId, id);
+    }
+    latest = { ...latest, tabs: { ...latest.tabs, [tabId]: { ...record, endedAt, frames } } };
+  }
+
   // LIVE_STATE's change: the frame's report becomes `report`, heard at its time; `before` is
-  // when the frame was heard from before it. A tab's record starts with its first active
-  // report. When the tab shows another site's page, or Chrome moved it to the other store,
-  // the old page's hold ends at once and a record starts for the new one. A frame that ends
-  // ends the hold at that time, or its report's lapse if that came first; past 16 frames,
-  // the one heard from longest ago goes.
-  function applyReport(tabId, documentId, site, incognito, report, before, now) {
+  // when the frame was heard from before it, and listing a frames check's result, or null. A
+  // tab's record starts with its first active report. When the tab shows another site's page,
+  // or Chrome moved it to the other store, the old page's hold ends at once and a record
+  // starts for the new one. The tab's reports from frames the check found gone end. A frame
+  // that ends ends the hold at that time, or its report's lapse if that came first; past 16
+  // frames, the one heard from longest ago goes.
+  function applyReport(tabId, documentId, site, incognito, report, before, now, listing) {
     let released = [];
     let record = latest.tabs[tabId];
     if (record && (record.site !== site || record.incognito !== incognito)) {
       released = dropTab(tabId, now);
       if (report.active) hear(tabId, documentId, report.at);
       record = null;
+    }
+    if (record) {
+      endGone(tabId, listing, documentId, now);
+      record = latest.tabs[tabId];
     }
     const known = record ? record.frames[documentId] : undefined;
     if (!known && !report.active) return released;
@@ -384,7 +504,7 @@ const CJLive = (() => {
     if (ids.length > MAX_FRAMES) {
       ids.sort((a, b) => lastSeen(tabId, a, frames[a]) - lastSeen(tabId, b, frames[b]));
       for (const id of ids.slice(0, ids.length - MAX_FRAMES)) {
-        if (frames[id].active) ends(Math.min(report.at, lastSeen(tabId, id, frames[id]) + LAPSE_MS));
+        if (frames[id].active) ends(endOf(tabId, id, frames[id], report.at));
         delete frames[id];
         forget(tabId, id);
       }
@@ -396,7 +516,8 @@ const CJLive = (() => {
   // content.js's LIVE_STATE from a frame of a tab showing a web page; a frame not shown
   // (prerendering, in the back/forward cache), or a sender with no tab or document, counts
   // for nothing. A report that changes nothing, from a frame whose report was written less
-  // than 20 s ago, costs the writer nothing: it is heard, and the look a read makes is made.
+  // than 20 s ago, costs the writer nothing: it is heard, and the look a read makes is made;
+  // a frames check it makes costs the writer something only when it finds a frame gone.
   // Never rejects.
   async function onLiveState(sender, msg) {
     try {
@@ -414,15 +535,58 @@ const CJLive = (() => {
       const before = frames ? frames.get(documentId) : undefined;
       if (report.active) hear(tabId, documentId, now);
       else forget(tabId, documentId);
-      if (latest && queued === 0) {
-        const record = latest.tabs[tabId];
-        const known = record && record.site === site && record.incognito === incognito ? record.frames[documentId] : undefined;
-        if (known ? sameReport(known, report) && now - known.at < REFRESH_MS : !report.active && (!record || record.site === site)) {
-          afterRead(look(now));
-          return;
+      if (!latest) await ensureLoaded();
+      const record = latest.tabs[tabId];
+      const same = Boolean(record) && record.site === site && record.incognito === incognito;
+      const known = same ? record.frames[documentId] : undefined;
+      // Whether the report changes its frame's; else it is a heartbeat, or says again that a
+      // frame the record does not have is not live.
+      const changes = known ? !sameReport(known, report) : report.active;
+      const listing = same ? checkFrames(tabId, documentId, changes, now) : null;
+      if (queued === 0 && (known ? !changes && now - known.at < REFRESH_MS : !report.active && (!record || record.site === site))) {
+        afterRead(look(now));
+        const found = listing && await listing;
+        if (found && goneFrom(tabId, latest.tabs[tabId], found, documentId).length) {
+          await change((at) => {
+            endGone(tabId, found, documentId, at);
+            return [];
+          });
         }
+        return;
       }
-      await change((at) => applyReport(tabId, documentId, site, incognito, report, before, at));
+      await change((at, found) => applyReport(tabId, documentId, site, incognito, report, before, at, found), listing);
+    } catch (e) {
+      warn(e);
+    }
+  }
+
+  // webNavigation.onCommitted (task-12-concern-rulings A): a new top document in the tab, as
+  // CJHolds and CJTabs take one: a top-frame commit, not a prerendering page's (a prerendered
+  // page that is shown commits again, and counts). The old page's reports end (leavePage).
+  // With no change queued, that is at once, as a read's look is, so every read sees it
+  // straight away, even one that does not wait for the writer (the holds a cookie is judged
+  // against); its write and release follow behind the writer. Else it is a change, after
+  // those queued. Nothing is queued for a tab with no record. Never rejects.
+  async function onTopCommit(details) {
+    try {
+      if (!isObject(details) || details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return;
+      if (!Number.isInteger(details.tabId) || details.tabId < 0) return;
+      const tabId = String(details.tabId);
+      const leave = (now) => leavePage(tabId, details.documentId, webSiteOf(details.url), now);
+      if (!latest) await ensureLoaded();
+      if (queued > 0) {
+        await change(leave);
+        return;
+      }
+      if (!latest.tabs[tabId]) {
+        forgetTab(tabId);
+        return;
+      }
+      const now = CJState.now();
+      const before = latest;
+      const released = leave(now);
+      if (latest !== before) unsaved = true;
+      afterRead(released.concat(look(now)));
     } catch (e) {
       warn(e);
     }
@@ -451,7 +615,7 @@ const CJLive = (() => {
       const key = String(tabId);
       await ensureLoaded();
       if (!latest.tabs[key] && queued === 0) {
-        heard.delete(key);
+        forgetTab(key);
         return;
       }
       await change((now) => dropTab(key, now));
@@ -541,7 +705,7 @@ const CJLive = (() => {
       await ensureLoaded();
       const tabs = {};
       for (const [tabId, record] of Object.entries(latest.tabs)) {
-        if (record.incognito) heard.delete(tabId);
+        if (record.incognito) forgetTab(tabId);
         else tabs[tabId] = record;
       }
       if (Object.keys(tabs).length !== Object.keys(latest.tabs).length) {
@@ -556,5 +720,5 @@ const CJLive = (() => {
     }
   }
 
-  return { onLiveState, onWindowsChanged, onTabRemoved, turnBackOn, forTab, heldSites, anyLive, purgeIncognito };
+  return { onLiveState, onTopCommit, onWindowsChanged, onTabRemoved, turnBackOn, forTab, heldSites, anyLive, purgeIncognito };
 })();

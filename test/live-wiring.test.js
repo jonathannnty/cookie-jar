@@ -31,6 +31,8 @@ const ENGINE_STYLE_IDS = ['autoconsent-css-rules', 'autoconsent-prehide'];
 const MEDIA = { active: true, kinds: ['media'], display: false };
 const SHARE = { active: true, kinds: ['media'], display: true };
 const PIP = { active: true, kinds: ['pip'], display: false };
+// A page with a frame it granted camera and microphone, once the person has interacted with it.
+const ALLOW = { active: true, kinds: ['frame-allow'], display: false };
 const FULLSCREEN = { active: true, kinds: ['fullscreen'], display: false };
 const ENDED = { active: false, kinds: [], display: false };
 
@@ -45,8 +47,9 @@ const names = (decision) => decision.reasons.map((r) => r.reason);
 // tabs: [{id, url, incognito}] open in a session the worker has run in already (its start
 // re-injects nothing), in window 1, or window 2 for incognito ones. share: a setup whose
 // browser this worker starts in, as after a restart: its storage, tabs, windows, frames and
-// cookies, at its time; the worker's memory and timers start again.
-function setup({ tabs = [{ id: 1, url: CALL }], share = null } = {}) {
+// cookies, at its time; the worker's memory and timers start again. wrap: the chrome the
+// worker gets, made from the stub (framesFailWhile).
+function setup({ tabs = [{ id: 1, url: CALL }], share = null, wrap = null } = {}) {
   const clock = createClock(share ? share.now() : undefined);
   const chrome = createChrome({ clock });
   if (share) {
@@ -72,7 +75,7 @@ function setup({ tabs = [{ id: 1, url: CALL }], share = null } = {}) {
     sent.push(plain({ tabId, msg, options }));
     return answers[msg.type] ? answers[msg.type](options && options.documentId, msg) : undefined;
   });
-  const bg = loadBackground({ chrome, clock });
+  const bg = loadBackground({ chrome: wrap ? wrap(chrome) : chrome, clock });
   // The worker's clock: the fake clock's, moved on by jump() without running a timer.
   let shift = 0;
   const now = () => clock.now() + shift;
@@ -151,6 +154,8 @@ function setup({ tabs = [{ id: 1, url: CALL }], share = null } = {}) {
     },
     // The cookies Chrome still has, as store|domain|name, and |partition when partitioned.
     cookies: () => chrome._.cookies.map((c) => [c.storeId || '0', c.domain, c.name, ...(c.partitionKey ? [c.partitionKey.topLevelSite] : [])].join('|')).sort(),
+    // How many times the worker has asked Chrome for a tab's frames.
+    frameReads: () => chrome._.calls.filter((c) => c.api === 'webNavigation.getAllFrames').length,
     // The URLs whose cookies were read to apply the preferences (CJCookies.applyPreferences), in order.
     applied: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && 'url' in c.args[0] && !('name' in c.args[0]))
       .map((c) => c.args[0].url),
@@ -168,9 +173,19 @@ function setup({ tabs = [{ id: 1, url: CALL }], share = null } = {}) {
 // A site's cookies read when its hold ends (siteReads): its own, and those partitioned under it.
 const reads = (site, store = '0') => [`${store}|${site}`, `${store}|http://${site}`, `${store}|https://${site}`].sort();
 
+// A wrap for setup: the worker's chrome, whose webNavigation.getAllFrames rejects while
+// failing() says so (Chrome cannot say).
+const framesFailWhile = (failing) => (chrome) => {
+  const webNavigation = new Proxy(chrome.webNavigation, {
+    get: (nav, name) => (name !== 'getAllFrames' ? nav[name]
+      : (details) => (failing() ? Promise.reject(new Error(`No tab with id: ${details.tabId}.`)) : nav.getAllFrames(details))),
+  });
+  return new Proxy(chrome, { get: (target, prop) => (prop === 'webNavigation' ? webNavigation : target[prop]) });
+};
+
 test('an active frame makes the tab live-session; the hold ends 60 s after the last active report, or 60 s after a lapsed heartbeat', async () => {
   const h = setup({ tabs: [{ id: 1, url: CALL }, { id: 2, url: NEWS }] });
-  await h.navigate(1, CALL);
+  await h.navigate(1, CALL, { frames: [frame(3, 0, 'BLANK', 'about:blank'), frame(4, 0, 'SDK', WIDGET)] });
   await h.navigate(2, NEWS);
   assert.deepEqual(names(await h.forTab(1)), []);
   assert.deepEqual(await h.liveOf(1), { live: null, presenting: null });
@@ -207,8 +222,9 @@ test('an active frame makes the tab live-session; the hold ends 60 s after the l
   assert.deepEqual(names(await h.forTab(1)), []);
   assert.deepEqual(await h.liveOf(1), { live: null, presenting: null });
 
-  // A heartbeat that stops coming (its frame taken out, its renderer gone): the report lapses
-  // 30 s after it, and the hold ends 60 s after that.
+  // A heartbeat that stops coming, with no other report from the tab to have its frames
+  // checked (its renderer gone, say): the report lapses 30 s after it, and the hold ends 60 s
+  // after that.
   await h.live(1, MEDIA, { documentId: 'SDK', frameId: 4, url: WIDGET });
   const last = h.now();
   await h.clock.advance(30 * SEC - 1);
@@ -516,7 +532,8 @@ test('a worker restart keeps the live hold until heartbeats resume or it expires
 
 test('live state stays bounded: at most 16 frames per tab; a closed tab leaves nothing', async () => {
   const h = setup({ tabs: [{ id: 1, url: CALL }, { id: 2, url: OTHER }, { id: 3, url: NEWS }] });
-  for (const [tabId, url] of [[1, CALL], [2, OTHER], [3, NEWS]]) await h.navigate(tabId, url);
+  await h.navigate(1, CALL, { frames: Array.from({ length: 21 }, (_, i) => frame(10 + i, 0, `F${i}`, 'about:blank')) });
+  for (const [tabId, url] of [[2, OTHER], [3, NEWS]]) await h.navigate(tabId, url);
   const blank = (i) => ({ documentId: `F${i}`, frameId: 10 + i, url: 'about:blank' });
   for (let i = 0; i < 20; i += 1) {
     await h.live(1, MEDIA, blank(i));
@@ -558,6 +575,203 @@ test('a replaced tab counts as a closed one: its live record goes', async () => 
   assert.deepEqual(h.stored().tabs, {});
   assert.deepEqual(await h.held('0'), []);
   assert.deepEqual(await h.liveOf(9), { live: null, presenting: null });
+});
+
+// task-12-concern-rulings A: a document that has gone reports nothing again, so the old
+// page's reports end with it, at the commit of the tab's next top document.
+test("a new top document ends the old page's reports: on another site its hold ends at once and its site is judged again; on the same site at the commit, then 60 s more", async () => {
+  const h = setup({ tabs: [{ id: 1, url: CALL }] });
+  const SDK = { documentId: 'SDK', frameId: 3, url: WIDGET };
+  await h.navigate(1, CALL, { frames: [frame(3, 0, 'SDK', WIDGET)] });
+  await h.live(1, MEDIA);
+  await h.live(1, MEDIA, SDK);
+  // Trackers the page and its call SDK set during the call: held.
+  await h.setCookie({ name: '_fbp', domain: '.call.test' });
+  await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://call.test' } });
+  await h.clock.advance(6 * SEC);
+  assert.equal(h.cookies().length, 2);
+
+  // The tab goes to another site: the call's hold ends at once, the new page is not held, and
+  // the call's site is judged again, with the tab's cookies at its new page.
+  const applied = h.applied().length;
+  await h.navigate(1, NEWS);
+  assert.deepEqual(await h.liveOf(1), { live: null, presenting: null });
+  assert.deepEqual(names(await h.forTab(1)), []);
+  assert.deepEqual(await h.held('0'), []);
+  assert.deepEqual(h.stored().tabs, {});
+  assert.deepEqual(h.siteReads(), reads('call.test'));
+  assert.deepEqual(h.applied().slice(applied), [NEWS]);
+  await h.clock.advance(5 * SEC);
+  assert.deepEqual(h.cookies(), []);
+
+  // A call on the site again, then a page of the same site: the hold ends at the commit, and
+  // the tab's new page and the site's cookies are held 60 s more.
+  await h.navigate(1, CALL, { frames: [frame(3, 0, 'SDK', WIDGET)] });
+  await h.live(1, MEDIA);
+  await h.live(1, MEDIA, SDK);
+  await h.clock.advance(4 * SEC);
+  const committedAt = h.now();
+  await h.navigate(1, LOBBY);
+  assert.deepEqual(await h.liveOf(1), { live: { until: committedAt + MIN }, presenting: null });
+  assert.deepEqual(h.stored().tabs['1'], { incognito: false, site: 'call.test', endedAt: committedAt, frames: {} }, "the old page's reports are gone");
+  assert.deepEqual(await h.held('0'), ['call.test']);
+  await h.clock.advance(MIN - 1);
+  assert.deepEqual(names(await h.forTab(1)), ['live-session']);
+  assert.deepEqual(h.siteReads(), reads('call.test'), 'not judged again before its end');
+  await h.clock.advance(1);
+  assert.deepEqual(names(await h.forTab(1)), []);
+  assert.deepEqual(h.siteReads(), [...reads('call.test'), ...reads('call.test')].sort());
+});
+
+test("the old page's hold is gone at once for every read, even while the writer is still busy with another write", async () => {
+  const h = setup({ tabs: [{ id: 1, url: CALL }] });
+  await h.navigate(1, CALL);
+  await h.live(1, MEDIA);
+  // Another module's write is in flight when the tab goes to another site's page.
+  let free;
+  const busy = h.bg.get('CJState').writer.run(() => new Promise((resolve) => { free = resolve; }));
+  h.chrome._.addTab({ ...h.chrome._.tabs.get(1), url: NEWS });
+  h.chrome._.setFrames(1, [frame(0, -1, 'NEW', NEWS)]);
+  const committed = h.chrome._.emit('webNavigation.onCommitted', {
+    tabId: 1, frameId: 0, parentFrameId: -1, documentId: 'NEW', url: NEWS, documentLifecycle: 'active', frameType: 'outermost_frame',
+    transitionType: 'link', transitionQualifiers: [],
+  });
+  await flush();
+  // Reads that do not wait for the writer (CJLive's own, and the holds a cookie is judged
+  // against) see the new page before the writer is free. The policy's reads wait for it.
+  assert.deepEqual(await h.liveOf(1), { live: null, presenting: null });
+  assert.deepEqual(await h.held('0'), []);
+  free();
+  await busy;
+  await committed;
+  await flush();
+  assert.deepEqual(names(await h.forTab(1)), []);
+  assert.deepEqual(h.stored().tabs, {});
+  assert.deepEqual(h.siteReads(), reads('call.test'));
+});
+
+test("a sub-frame's commit, a prerendering page's or another tab's ends no report; the prerendered page, once shown, ends them", async () => {
+  const h = setup({ tabs: [{ id: 1, url: CALL }, { id: 2, url: NEWS }] });
+  await h.navigate(1, CALL, { frames: [frame(3, 0, 'SDK', WIDGET)] });
+  await h.navigate(2, NEWS);
+  await h.live(1, MEDIA);
+  await h.live(1, MEDIA, { documentId: 'SDK', frameId: 3, url: WIDGET });
+  const stored = h.stored();
+  const commit = (details) => h.emit('webNavigation.onCommitted', { documentLifecycle: 'active', transitionType: 'link', transitionQualifiers: [], ...details });
+  // A frame of the page loads another document.
+  await commit({ tabId: 1, frameId: 5, parentFrameId: 0, documentId: 'AD', url: 'https://ads.test/slot', frameType: 'sub_frame', transitionType: 'auto_subframe' });
+  // A page Chrome prerenders in the tab commits, unseen.
+  await commit({ tabId: 1, frameId: 9, parentFrameId: -1, documentId: 'PRE', url: NEWS, documentLifecycle: 'prerender', frameType: 'outermost_frame' });
+  // Another tab goes to another page.
+  await h.navigate(2, OTHER);
+  assert.deepEqual(h.stored(), stored);
+  assert.deepEqual((await h.forTab(1)).reasons, [{ reason: 'live-session', until: null }]);
+  assert.deepEqual(await h.held('0'), ['call.test']);
+
+  // The prerendered page is shown in the tab: it commits again, as the tab's page now, and
+  // the call's hold ends as at any other site's page.
+  await commit({ tabId: 1, frameId: 0, parentFrameId: -1, documentId: 'PRE', url: NEWS, frameType: 'outermost_frame' });
+  assert.deepEqual(await h.liveOf(1), { live: null, presenting: null });
+  assert.deepEqual(await h.held('0'), []);
+  assert.deepEqual(h.siteReads(), reads('call.test'));
+});
+
+// task-12-concern-rulings B: a frame taken out of the page reports nothing again; the page's
+// next report has it found gone, at most a heartbeat after.
+test("a frame taken out of the page ends its report when the tab is next heard from: the hold ends 60 s after the page's report, not 60 s after the frame's lapse", async () => {
+  const h = setup({ tabs: [{ id: 1, url: CALL }] });
+  const SDK = { documentId: 'SDK', frameId: 3, url: WIDGET };
+  const top = await h.navigate(1, CALL, { frames: [frame(3, 0, 'SDK', WIDGET)] });
+  // The page reports the frame it granted camera and microphone, and the frame its call.
+  await h.live(1, ALLOW);
+  await h.live(1, MEDIA, SDK);
+  await h.clock.advance(10 * SEC);
+  await h.live(1, ALLOW);
+  await h.live(1, MEDIA, SDK);
+  const frameLast = h.now();
+  // The page takes the frame out: Chrome lists it no more, and it says nothing again.
+  await h.clock.advance(3 * SEC);
+  h.chrome._.setFrames(1, [frame(0, -1, top, CALL)]);
+  // The page's next heartbeat finds no frame granted a call's features.
+  await h.clock.advance(7 * SEC);
+  const endedAt = h.now();
+  await h.live(1, ENDED);
+  assert.deepEqual((await h.forTab(1)).reasons, [{ reason: 'live-session', until: endedAt + MIN }],
+    `not ${frameLast + 30 * SEC + MIN}, 60 s after the frame's lapse`);
+  assert.deepEqual(Object.keys(h.stored().tabs['1'].frames), [top], "the frame's report is gone");
+  await h.clock.advance(MIN - 1);
+  assert.deepEqual(names(await h.forTab(1)), ['live-session']);
+  assert.deepEqual(h.siteReads(), []);
+  await h.clock.advance(1);
+  assert.deepEqual(names(await h.forTab(1)), []);
+  assert.deepEqual(h.siteReads(), reads('call.test'));
+});
+
+test("heartbeats have the tab's frames checked at most once per 10 s, and a check that finds every frame costs the writer nothing", async () => {
+  const h = setup({ tabs: [{ id: 1, url: CALL }] });
+  const SDK = { documentId: 'SDK', frameId: 3, url: WIDGET };
+  await h.navigate(1, CALL, { frames: [frame(3, 0, 'SDK', WIDGET)] });
+  const writer = h.bg.get('CJState').writer;
+  const run = writer.run;
+  let tasks = 0;
+  writer.run = (task) => { tasks += 1; return run(task); };
+  // Reports from the tab: what they cost in frame reads and writer tasks.
+  const reports = async (...sent) => {
+    const before = { reads: h.frameReads(), tasks };
+    for (const [state, from] of sent) await h.live(1, state, from);
+    return { reads: h.frameReads() - before.reads, tasks: tasks - before.tasks };
+  };
+  // One frame's report has nothing to check; a second frame's first report has the first checked.
+  assert.deepEqual(await reports([MEDIA]), { reads: 0, tasks: 1 });
+  assert.deepEqual(await reports([MEDIA, SDK]), { reads: 1, tasks: 1 });
+  // Both frames' heartbeats, 10 s apart: one check a round. Every 20 s each frame's at is
+  // refreshed, a writer task each; the checks in between cost the writer nothing.
+  const seen = [];
+  for (let i = 0; i < 6; i += 1) {
+    await h.clock.advance(10 * SEC);
+    seen.push(await reports([MEDIA], [MEDIA, SDK]));
+  }
+  const quiet = { reads: 1, tasks: 0 };
+  const refresh = { reads: 1, tasks: 2 };
+  assert.deepEqual(seen, [quiet, refresh, quiet, refresh, quiet, refresh]);
+  // The frames' ticks out of step, 5 s apart: still one check in 10 s.
+  const reads = h.frameReads();
+  for (let i = 0; i < 4; i += 1) {
+    await h.clock.advance(5 * SEC);
+    await h.live(1, MEDIA, i % 2 ? undefined : SDK);
+  }
+  assert.equal(h.frameReads() - reads, 2);
+  writer.run = run;
+  assert.deepEqual((await h.forTab(1)).reasons, [{ reason: 'live-session', until: null }]);
+});
+
+test('when Chrome cannot list the frames (getAllFrames rejects, or the tab has gone), a report taken out of the page lapses as before', async (t) => {
+  const warn = t.mock.method(console, 'warn');
+  for (const how of ['rejected', 'no answer']) {
+    let failing = false;
+    const h = setup({ tabs: [{ id: 1, url: CALL }], wrap: framesFailWhile(() => failing) });
+    const SDK = { documentId: 'SDK', frameId: 3, url: WIDGET };
+    await h.navigate(1, CALL, { frames: [frame(3, 0, 'SDK', WIDGET)] });
+    await h.live(1, ALLOW);
+    await h.live(1, MEDIA, SDK);
+    const frameLast = h.now();
+    // The frame is taken out, and Chrome cannot say which frames the tab has.
+    await h.clock.advance(7 * SEC);
+    if (how === 'rejected') failing = true;
+    else h.chrome._.frames.delete(1);
+    await h.live(1, ENDED);
+    failing = false;
+    assert.deepEqual((await h.forTab(1)).reasons, [{ reason: 'live-session', until: null }], `${how}: the frame's report stands`);
+    assert.equal(h.stored().tabs['1'].frames.SDK.active, true, how);
+    // It lapses 30 s after its last message, and the hold ends 60 s after that.
+    await h.clock.advance(23 * SEC - 1);
+    assert.deepEqual((await h.forTab(1)).reasons, [{ reason: 'live-session', until: null }], how);
+    await h.clock.advance(1);
+    assert.deepEqual((await h.forTab(1)).reasons, [{ reason: 'live-session', until: frameLast + 30 * SEC + MIN }], how);
+    await h.clock.advance(MIN);
+    assert.deepEqual(names(await h.forTab(1)), [], how);
+  }
+  assert.equal(warn.mock.callCount(), 0);
 });
 
 test('a live hold starting removes no style', async () => {

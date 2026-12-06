@@ -92,19 +92,20 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 });
 
 // A new top-level page: the tab's navigation has ended (CJCookies), the tab record
-// follows it (CJTabs.onTopCommit), and a sign-in URL holds its site (CJHolds). A page
-// back from the back/forward cache is restored (CJEngine.onRestore). A sub-frame's site
-// joins the record's frame sites (CJTabs.onFrameCommit). All are called before anything
-// is awaited, so their writes queue on the writer in the order the commits came: a
-// page's top commit and its frames' commits can wait for the worker's start together.
+// follows it (CJTabs.onTopCommit), a sign-in URL holds its site (CJHolds), and the old
+// page's live-session reports end with it (CJLive). A page back from the back/forward
+// cache is restored (CJEngine.onRestore). A sub-frame's site joins the record's frame
+// sites (CJTabs.onFrameCommit). All are called before anything is awaited, so their
+// writes queue on the writer in the order the commits came: a page's top commit and its
+// frames' commits can wait for the worker's start together.
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationCommitted(details);
   const frameSite = CJTabs.onFrameCommit(details);
   const holding = CJHolds.onCommitted(details);
+  const live = CJLive.onTopCommit(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
-  await frameSite;
-  await holding;
+  await Promise.all([frameSite, holding, live]);
 });
 
 // A page opened a tab: one in a popup window is a sign-in popup to judge at its first web page

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from './server.js';
 import {
-  prepareExtension, launch, tabIdOf, waitForState, waitForSettled, shiftClock, developerMode, reloadExtension, copyWorkingTree,
+  prepareExtension, launch, tabIdOf, readTab, waitForState, waitForSettled, shiftClock, developerMode, reloadExtension, copyWorkingTree,
   ROOT_PAGE, waitForBadge, openPopup, statusOf,
 } from './harness.js';
 
@@ -69,6 +69,10 @@ const recordOf = (sw, tabId) => sw.evaluate(async (id) => {
 }, tabId);
 // The names of the cookies a request to host carries, as Chrome has them.
 const cookieNames = async (ctx, host) => (await ctx.context.cookies(server.url(host, '/'))).map((c) => c.name);
+// The tab's frames, as webNavigation lists them.
+const framesOf = (sw, tabId) => sw.evaluate((id) => chrome.webNavigation.getAllFrames({ tabId: id }), tabId);
+// Moves the worker's clock on to at, a time of its own clock (CJState.now), as shiftClock does.
+const clockTo = async (sw, at) => shiftClock(sw, at - await sw.evaluate(() => CJState.now()));
 
 // Resolves with check()'s value once it is truthy; fails naming what after timeout ms.
 async function until(what, check, timeout = 10 * SEC) {
@@ -84,6 +88,12 @@ async function until(what, check, timeout = 10 * SEC) {
 const isLive = async (sw, tabId) => (await reasonsOf(sw, tabId)).includes('live-session');
 // The record of the tab once its top document's banner has been left alone for a hold.
 const leftForHold = (sw, tabId) => waitForState(sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.leftAlone === 'holding', { timeout: 15 * SEC });
+// The record of the tab once the engine in its top document has started looking for a
+// banner: its init found Cookie Jar active.
+const engineLooking = (sw, tabId) => waitForState(sw, tabId, (tab) => {
+  const state = tab.docs[tab.topDocumentId]?.engine?.state;
+  return typeof state === 'string' && state !== 'init' && state !== 'disabled';
+}, { timeout: 5 * SEC });
 // Whether the page holds an engine style element.
 const engineStyles = (page) => page.evaluate(() => document.querySelectorAll('style[id^="autoconsent-"]').length);
 
@@ -117,7 +127,7 @@ test('live-session (fullscreen, A4): an exam in fullscreen is left as it is and 
   await until("the exam's tracker is deleted", async () => !(await cookieNames(ctx, 'exam.test')).includes('_fbp'), 10 * SEC);
 });
 
-test('live-session (call, A5): a call holds its tab still and keeps its site\'s tracker; once the stream goes, the hold ends within the heartbeat plus 60 s and the tracker goes', { timeout: 120000 }, async (t) => {
+test('live-session (call, A5): a call holds its tab still and keeps its site\'s tracker; once the stream goes, the hold ends within the heartbeat plus 60 s and the tracker goes; a call left for another site\'s page holds that page not at all', { timeout: 120000 }, async (t) => {
   const ctx = await browser(t);
   const { page, tabId } = await openPage(t, ctx, 'call.test', '/live/call.html');
   await page.click('#join');
@@ -141,11 +151,29 @@ test('live-session (call, A5): a call holds its tab still and keeps its site\'s 
   assert.equal(await isLive(ctx.sw, tabId), false);
   assert.deepEqual(await liveSites(ctx.sw), []);
   await until("the call's tracker is deleted", async () => !(await cookieNames(ctx, 'call.test')).includes('_fbp'), 10 * SEC);
+
+  // A call again, and the tab goes to another site's page (task-12-concern-rulings A): the
+  // call's hold ends at the commit, with no lapse to wait for, and the tracker set during the
+  // call goes. The new page is not held: its banner is declined, as on any page.
+  await page.click('#join');
+  await until('the call tab is live-session again', () => isLive(ctx.sw, tabId), 5 * SEC);
+  await page.evaluate(() => setTracker());
+  assert.ok((await cookieNames(ctx, 'call.test')).includes('_fbp'));
+  const callDocument = (await readTab(ctx.sw, tabId)).topDocumentId;
+  await page.goto(server.url('shop.test', '/truyo.html'));
+  await waitForState(ctx.sw, tabId, (tab) => tab.topDocumentId !== callDocument, { timeout: 10 * SEC });
+  assert.deepEqual(await reasonsOf(ctx.sw, tabId), [], 'the new page is not held');
+  assert.equal(await recordOf(ctx.sw, tabId), null);
+  assert.deepEqual(await liveSites(ctx.sw), []);
+  await waitForSettled(ctx.sw, tabId);
+  await page.locator('#truyo-consent-module').waitFor({ state: 'detached', timeout: 10 * SEC });
+  await until('the tracker set during the call is deleted', async () => !(await cookieNames(ctx, 'call.test')).includes('_fbp'), 10 * SEC);
 });
 
 // The call's video in a shadow root, in an about:blank or srcdoc frame the page fills, or in
-// a cross-site frame granted camera, where the call SDK's own [Join] starts it: the frame
-// whose report holds the tab, as webNavigation lists it, and how the call ends.
+// a cross-site frame granted camera, which the page's [Join] brings in and whose own [Join]
+// starts the call: the frame whose report holds the tab, as webNavigation lists it, and how
+// the call ends.
 const VARIANTS = [
   { name: 'in a shadow root', query: '?shadow=1', reporter: (f) => f.parentFrameId === -1 },
   { name: 'in an about:blank frame', query: '?blank=1', reporter: (f) => f.url === 'about:blank' },
@@ -157,24 +185,44 @@ for (const variant of VARIANTS) {
   test(`live-session (call ${variant.name}, A5): the call holds the top site; removing the ${variant.framed ? 'frame' : 'stream'} ends the hold`, { timeout: 120000 }, async (t) => {
     const ctx = await browser(t);
     const { page, tabId } = await openPage(t, ctx, 'call.test', `/live/call.html${variant.query}`);
-    if (variant.framed) await page.frameLocator('iframe').locator('#join').click();
-    else await page.click('#join');
+    const top = (await framesOf(ctx.sw, tabId)).find((f) => f.parentFrameId === -1).documentId;
+    await page.click('#join');
+    if (variant.framed) {
+      // The page's [Join] brought the frame in: the page reports it (frame-allow) once it
+      // scans again, 1 s after the click, and the report goes 500 ms later. Then the frame's
+      // own [Join] starts the call.
+      await until('the page reports the frame it granted camera', async () => (await recordOf(ctx.sw, tabId))?.frames[top]?.kinds.includes('frame-allow'), 1.5 * SEC + 5 * SEC);
+      await page.frameLocator('iframe').locator('#join').click();
+    }
     await until('the call tab is live-session', () => isLive(ctx.sw, tabId), 5 * SEC);
-    const frames = await ctx.sw.evaluate((id) => chrome.webNavigation.getAllFrames({ tabId: id }), tabId);
-    const reporter = frames.find(variant.reporter);
-    const record = await recordOf(ctx.sw, tabId);
-    assert.equal(record.site, 'call.test');
-    const report = record.frames[reporter.documentId];
-    assert.deepEqual(report && [report.active, report.kinds], [true, ['media']], `the report of ${reporter.url} holds the tab`);
+    const reporter = (await framesOf(ctx.sw, tabId)).find(variant.reporter);
+    const report = await until(`the report of ${reporter.url} is recorded`, async () => (await recordOf(ctx.sw, tabId))?.frames[reporter.documentId], 5 * SEC);
+    assert.deepEqual([report.active, report.kinds], [true, ['media']], `the report of ${reporter.url} holds the tab`);
+    assert.equal((await recordOf(ctx.sw, tabId)).site, 'call.test');
     assert.deepEqual(await liveSites(ctx.sw), ['call.test'], 'the top site is held, not a framed one');
 
+    const removedAt = variant.framed ? await ctx.sw.evaluate(() => CJState.now()) : null;
     await page.evaluate(() => hangUp());
+    const heldUntil = await until('the call has ended', async () => (await holdsOf(ctx.sw, tabId)).live?.until, 15 * SEC);
     if (variant.framed) {
-      // The frame is gone, and its content.js with it: its last report lapses 30 s on.
-      await shiftClock(ctx.sw, 30 * SEC);
+      // The frame went, and its content.js with it. The page's next heartbeat, at most 10 s
+      // on, finds no frame granted camera; the frames Chrome lists then end the frame's report
+      // too (task-12-concern-rulings B). The hold ends 60 s after the page's report, not 60 s
+      // after the frame's report lapses.
+      const record = await until("the page's report is written", async () => {
+        const r = await recordOf(ctx.sw, tabId);
+        return r && r.frames[top] && !r.frames[top].active && r;
+      }, 5 * SEC);
+      const endedAt = record.frames[top].at;
+      assert.ok(endedAt - removedAt < 11 * SEC, `the page reported ${endedAt - removedAt} ms after the frame went: within its next heartbeat`);
+      assert.deepEqual([record.endedAt, heldUntil, record.frames[reporter.documentId]], [endedAt, endedAt + 60 * SEC, undefined]);
+      await clockTo(ctx.sw, endedAt + 59 * SEC);
+      assert.equal(await isLive(ctx.sw, tabId), true, "held 59 s after the page's report");
+      assert.deepEqual(await liveSites(ctx.sw), ['call.test']);
+      await clockTo(ctx.sw, endedAt + 61 * SEC);
+    } else {
+      await shiftClock(ctx.sw, 60 * SEC);
     }
-    await until('the call has ended', async () => (await holdsOf(ctx.sw, tabId)).live?.until, 15 * SEC);
-    await shiftClock(ctx.sw, 60 * SEC);
     assert.equal(await isLive(ctx.sw, tabId), false);
     assert.deepEqual(await liveSites(ctx.sw), []);
   });
@@ -210,8 +258,10 @@ async function presentingHolds(t, ctx, presenterTab, end) {
 
 test('live-session (presenting: a fullscreen window, A7): every tab holds still until 60 s after the window leaves fullscreen, and holds no cookie', { timeout: 120000 }, async (t) => {
   const ctx = await browser(t);
-  // A page whose banner comes 4 s after it loads; the window goes fullscreen meanwhile.
+  // A page whose banner comes 4 s after it loads; the window goes fullscreen meanwhile, once
+  // the engine has started looking for it (its load can come before the engine's init).
   const { page, tabId } = await openPage(t, ctx, 'news.test', '/late-banner.html?delay=4000');
+  await engineLooking(ctx.sw, tabId);
   const windowId = await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, tabId);
   await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'fullscreen' }), windowId);
   await until('the tab is presenting', async () => (await reasonsOf(ctx.sw, tabId)).includes('presenting'), 5 * SEC);
