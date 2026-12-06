@@ -10,13 +10,15 @@
 //
 // State:
 //   holds:  { [site]: { kind: 'signin' | 'popup', since, until, cap } }
-//   tabs:   { [tabId]: { lastSite, start: { site, at } | null, related: [{ site, until }],
+//   tabs:   { [tabId]: { lastSite, prev: { site, at } | null, start: { site, at } | null,
+//                        related: [{ site, until }],
 //                        authForm: { site, until } | null,
 //                        submit: { at, activated, authFields } | null, added: number[] } }
 //   popups: { [tabId]: { sourceTabId, sourceSite, openedAt, site: string | null, evidence } }
 //
 // Each signal function returns { state, held }: `held` lists the sites that signal newly
-// held or extended, the signal's own site first, at most MAX_PER_SIGNAL of them.
+// held or extended, the signal's own site first, at most MAX_PER_SIGNAL of them. It also
+// drops what has expired by now, so the state stays bounded without sweep.
 // `suppress` is { [site]: { signin?, live? } }: a site with `signin` after now is never held.
 const CookieJarHolds = (() => {
   const SEC = 1000;
@@ -37,7 +39,7 @@ const CookieJarHolds = (() => {
   const MAX_PER_SIGNAL = 2;
   const MAX_RELATED = 4;
 
-  const NEW_TAB = { lastSite: null, start: null, related: [], authForm: null, submit: null, added: [] };
+  const NEW_TAB = { lastSite: null, prev: null, start: null, related: [], authForm: null, submit: null, added: [] };
 
   function empty() {
     return { holds: {}, tabs: {}, popups: {} };
@@ -45,7 +47,7 @@ const CookieJarHolds = (() => {
 
   // Sites and tab ids are keys of plain objects, and a host may be named `constructor`.
   const own = (map, key) => (map && Object.hasOwn(map, key) ? map[key] : undefined);
-  const isSite = (site) => typeof site === 'string' && site !== '';
+  const isSite = (site) => typeof site === 'string' && site !== '' && site !== '__proto__';
 
   // A copy whose three maps can be written to. Their entries are replaced, never changed.
   function draftOf(state) {
@@ -53,13 +55,27 @@ const CookieJarHolds = (() => {
     return { holds: { ...s.holds }, tabs: { ...s.tabs }, popups: { ...s.popups } };
   }
 
+  // The same, without what has expired by now: holds, each tab's memory and budget, and
+  // popups past their cap, which can hold nothing more. Tab records themselves stay.
+  function liveDraftOf(state, now) {
+    const s = state || {};
+    const entries = (map) => Object.entries(map || {});
+    return {
+      holds: Object.fromEntries(entries(s.holds).filter(([, entry]) => entry.until > now)),
+      tabs: Object.fromEntries(entries(s.tabs).map(([tabId, tab]) => [tabId, prunedTab(tab, now)])),
+      popups: Object.fromEntries(entries(s.popups).filter(([, popup]) => popup.openedAt + POPUP_CAP_MS > now)),
+    };
+  }
+
   const liveAdded = (added, now) => added.filter((at) => at > now - BUDGET_MS);
+  const within = (mark, now) => (mark && now - mark.at <= RETURN_MS ? mark : null);
 
   // The tab's record without what has expired by now.
   function prunedTab(tab, now) {
     return {
       lastSite: tab.lastSite,
-      start: tab.start && now - tab.start.at <= RETURN_MS ? tab.start : null,
+      prev: within(tab.prev, now),
+      start: within(tab.start, now),
       related: tab.related.filter((entry) => entry.until > now),
       authForm: tab.authForm && tab.authForm.until > now ? tab.authForm : null,
       submit: tab.submit && now - tab.submit.at <= SUBMIT_MS ? tab.submit : null,
@@ -75,16 +91,18 @@ const CookieJarHolds = (() => {
   }
 
   // Holds `site` for `ms` from now, on behalf of the tab; true when the site is newly held
-  // or its hold now ends later. A held site is only extended, within the cap it started
-  // with. A new hold needs room in the tab's budget, and spends it.
+  // or its hold now ends later. A held site is only extended, within its cap; a sign-in
+  // signal first turns a popup's hold into a sign-in hold, with a sign-in hold's cap from
+  // the same start. A new hold needs room in the tab's budget, and spends it.
   function hold(draft, tabId, { site, kind, ms, cap }, now, suppress) {
     if (!isSite(site) || suppressed(suppress, site, now)) return false;
     const current = own(draft.holds, site);
     if (current && current.until > now) {
-      const until = Math.min(now + ms, current.cap);
-      if (until <= current.until) return false;
-      draft.holds[site] = { ...current, until };
-      return true;
+      const upgraded = kind === 'signin' && current.kind === 'popup';
+      const heldCap = upgraded ? current.since + CAP_MS : current.cap;
+      const until = Math.max(current.until, Math.min(now + ms, heldCap));
+      if (upgraded || until > current.until) draft.holds[site] = { ...current, kind: upgraded ? 'signin' : current.kind, cap: heldCap, until };
+      return until > current.until;
     }
     const newCap = cap === undefined ? now + CAP_MS : cap;
     const until = Math.min(now + ms, newCap);
@@ -127,7 +145,7 @@ const CookieJarHolds = (() => {
   // caller's whole judgement that this is a sign-in URL.
   function onTopCommit(state, commit, now, suppress) {
     const { tabId, site, auth, transition, qualifiers } = commit || {};
-    const draft = draftOf(state);
+    const draft = liveDraftOf(state, now);
     if (tabId == null || !isSite(site)) return { state: draft, held: [] };
 
     const tab = tabAt(draft, tabId, now);
@@ -135,10 +153,16 @@ const CookieJarHolds = (() => {
     const formSubmit = transition === 'form_submit';
     const redirectedSubmit = formSubmit && Array.isArray(qualifiers) && qualifiers.includes('server_redirect');
 
-    // A→B→A: the tab is back on the site its sign-in started from. A form submit that a
-    // server redirected here counts only when the submit was a person's, or carried auth fields.
+    const changedSite = isSite(tab.lastSite) && tab.lastSite !== site;
+    // A→B→A: the tab is back on the site its sign-in started from.
+    const returned = Boolean(tab.start) && tab.start.site === site;
+    // A form submit that a server redirected back to the site the tab last left, when the
+    // submit was a person's or carried auth fields: a login on a page whose URL says nothing.
     const submitCounts = Boolean(tab.submit) && (tab.submit.activated || tab.submit.authFields);
-    const returned = Boolean(tab.start) && tab.start.site === site && (!redirectedSubmit || submitCounts);
+    const submitReturned = redirectedSubmit && changedSite && Boolean(tab.prev) && tab.prev.site === site && submitCounts;
+    // A sign-in that goes on from a held site is one chain: its starting site stays.
+    const chained = Boolean(tab.start) && Boolean(own(draft.holds, tab.lastSite));
+    const startNow = { site: chained ? tab.start.site : tab.lastSite, at: now };
     // The form that AUTH_FORM reported has been submitted, and landed on its action site.
     const authFormLanded = formSubmit && Boolean(tab.authForm) && tab.authForm.site === site;
     const relatedLanded = tab.related.some((entry) => entry.site === site);
@@ -146,7 +170,8 @@ const CookieJarHolds = (() => {
     draft.tabs[tabId] = {
       ...tab,
       lastSite: site,
-      start: signIn && isSite(tab.lastSite) && tab.lastSite !== site ? { site: tab.lastSite, at: now } : tab.start,
+      prev: changedSite ? { site: tab.lastSite, at: now } : tab.prev,
+      start: signIn && changedSite ? startNow : tab.start,
       related: signIn ? withRelated(tab.related, auth.relatedSites, now) : tab.related,
       authForm: formSubmit ? null : tab.authForm,
     };
@@ -165,7 +190,7 @@ const CookieJarHolds = (() => {
     const targets = [];
     if (popup && popup.evidence && (judgedNow || signIn)) targets.push(...evidenceTargets(popup));
     else if (popup && judgedNow) targets.push(popupTarget(popup, site, POPUP_PROVISIONAL_MS));
-    if (signIn || returned || authFormLanded || relatedLanded) targets.push(signinTarget(site));
+    if (signIn || returned || submitReturned || authFormLanded || relatedLanded) targets.push(signinTarget(site));
 
     const held = applyTargets(draft, tabId, targets, site, now, suppress);
     return { state: draft, held };
@@ -175,7 +200,7 @@ const CookieJarHolds = (() => {
   // form carried; only whether there were any is kept.
   function onLoginSubmit(state, signal, now, suppress) {
     const { tabId, site, activated, authFields } = signal || {};
-    const draft = draftOf(state);
+    const draft = liveDraftOf(state, now);
     if (tabId == null) return { state: draft, held: [] };
 
     const wasActivated = activated === true;
@@ -197,7 +222,7 @@ const CookieJarHolds = (() => {
   // An AUTH_FORM report: the tab has a form that posts auth fields to `site`.
   function onAuthForm(state, signal, now) {
     const { tabId, site } = signal || {};
-    const draft = draftOf(state);
+    const draft = liveDraftOf(state, now);
     if (tabId != null && isSite(site)) {
       draft.tabs[tabId] = { ...tabAt(draft, tabId, now), authForm: { site, until: now + AUTH_FORM_MS } };
     }
@@ -207,7 +232,7 @@ const CookieJarHolds = (() => {
   // A popup window opened from `sourceTabId`, whose top-level site is `sourceSite`.
   function onPopupCreated(state, signal, now) {
     const { tabId, sourceTabId, sourceSite } = signal || {};
-    const draft = draftOf(state);
+    const draft = liveDraftOf(state, now);
     if (tabId != null) {
       draft.popups[tabId] = {
         sourceTabId: sourceTabId == null ? null : sourceTabId,
@@ -224,7 +249,7 @@ const CookieJarHolds = (() => {
   // activation. Before the popup has a web page it is remembered for when it is judged.
   function onPopupEvidence(state, signal, now, suppress) {
     const { tabId } = signal || {};
-    const draft = draftOf(state);
+    const draft = liveDraftOf(state, now);
     const popup = tabId == null ? undefined : own(draft.popups, tabId);
     if (!popup) return { state: draft, held: [] };
     draft.popups[tabId] = { ...popup, evidence: true };
@@ -257,18 +282,9 @@ const CookieJarHolds = (() => {
     return live;
   }
 
-  // The state without what has expired by now: holds, each tab's memory and budget, and
-  // popups past their cap, which can hold nothing more.
+  // The state without what has expired by now.
   function sweep(state, now) {
-    const draft = draftOf(state);
-    for (const [site, entry] of Object.entries(draft.holds)) {
-      if (entry.until <= now) delete draft.holds[site];
-    }
-    for (const [tabId, tab] of Object.entries(draft.tabs)) draft.tabs[tabId] = prunedTab(tab, now);
-    for (const [tabId, popup] of Object.entries(draft.popups)) {
-      if (popup.openedAt + POPUP_CAP_MS <= now) delete draft.popups[tabId];
-    }
-    return draft;
+    return liveDraftOf(state, now);
   }
 
   return {
