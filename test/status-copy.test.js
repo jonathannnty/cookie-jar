@@ -4,7 +4,7 @@ import { loadScripts } from './helpers/load.js';
 
 const { CookieJarPolicy: P, CookieJarStatus: S } = loadScripts(
   ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/auth-hosts.generated.js', 'utils/signin-list.js', 'utils/policy.js', 'utils/status-copy.js'],
-  {}, ['CookieJarPolicy', 'CookieJarStatus']);
+  { URL }, ['CookieJarPolicy', 'CookieJarStatus']);
 
 const TEXT = {
   'active': 'Active here',

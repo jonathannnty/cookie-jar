@@ -4,7 +4,7 @@ import { loadScripts } from './helpers/load.js';
 
 const { CookieJarPolicy: P, CookiePrefs } = loadScripts(
   ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/auth-hosts.generated.js', 'utils/signin-list.js', 'utils/prefs.js', 'utils/policy.js'],
-  {}, ['CookieJarPolicy', 'CookiePrefs']);
+  { URL }, ['CookieJarPolicy', 'CookiePrefs']);
 
 // The 12 reasons of the brief's status table (a fixture, not imported).
 const ALL_PHASE1_REASONS = ['active', 'paused-by-you', 'auto-page-covered', 'auto-page-locked', 'signin-page',

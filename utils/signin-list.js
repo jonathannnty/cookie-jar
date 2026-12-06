@@ -33,6 +33,12 @@ const CookieJarSigninList = (() => {
   const isCarried = (host) => CARRIED_HOSTS.has(host) || CARRIED_SUFFIXES.some((suffix) => atOrUnder(host, suffix));
   const isGenerated = (host) => GENERATED_HOSTS.has(host) || GENERATED_SUFFIXES.some((suffix) => atOrUnder(host, suffix));
 
+  // A prefix names a page and what follows it after a boundary: '/login' is /login, /login/...
+  // and /login.php, never /loginxyz or /login-help. A prefix ending in '/' is itself a boundary.
+  const onPrefix = (path, prefix) => (prefix.endsWith('/') && path.startsWith(prefix))
+    || path === prefix
+    || (path.startsWith(prefix) && (path[prefix.length] === '/' || path[prefix.length] === '.'));
+
   // A carried or generated host, or a host at or under a carried or generated suffix: exactly
   // the hosts whose pages the manifest's exclude_matches keep Cookie Jar's scripts out of.
   function isProviderHost(hostname) {
@@ -42,8 +48,8 @@ const CookieJarSigninList = (() => {
   }
 
   // Which tier of the list names a page: {tier: 'carried' | 'generated' | 'path'}, or null.
-  // A path rule needs its host, or a host strictly under its suffix, and a path that starts
-  // with one of its prefixes or matches its regex.
+  // A path rule needs its host, or a host strictly under its suffix, and a path on one of its
+  // prefixes (onPrefix) or that matches its regex. The query and fragment are never matched.
   function matchPage(url) {
     let parsed;
     try { parsed = new URL(url); } catch { return null; }
@@ -54,7 +60,7 @@ const CookieJarSigninList = (() => {
     const path = parsed.pathname;
     const onPage = PATH_RULES.some((rule) => (
       (rule.host !== undefined ? host === rule.host : host.endsWith(`.${rule.suffix}`))
-      && (rule.prefixes.some((prefix) => path.startsWith(prefix)) || (rule.regex !== null && rule.regex.test(path)))
+      && (rule.prefixes.some((prefix) => onPrefix(path, prefix)) || (rule.regex !== null && rule.regex.test(path)))
     ));
     return onPage ? { tier: 'path' } : null;
   }

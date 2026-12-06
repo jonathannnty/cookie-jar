@@ -130,6 +130,33 @@ test('matchPage: www.facebook.com/dialog/oauth and x.web.app/__/auth/handler are
   }
 });
 
+test("a path rule's prefix ends on a boundary: github.com/login, /login/oauth/authorize, /login?return_to=x, /session, /sessions/two-factor, x.web.app/__/auth/handler and Facebook's /login.php are tier path; github.com/loginxyz, www.paypal.com/connected, slack.com/signin-help and www.facebook.com/loginxyz are not", () => {
+  for (const url of [
+    'https://github.com/login', 'https://github.com/login/oauth/authorize', 'https://github.com/login?return_to=x',
+    'https://github.com/session', 'https://github.com/sessions/two-factor', 'https://x.web.app/__/auth/handler',
+    'https://www.facebook.com/login.php', 'https://m.facebook.com/login.php?next=x',
+    'https://www.facebook.com/login/device-based/regular/login/',
+  ]) {
+    assert.equal(tierOf(url), 'path', url);
+  }
+  // Another page that only shares the prefix's letters holds no one back.
+  for (const url of [
+    'https://github.com/loginxyz', 'https://www.paypal.com/connected', 'https://slack.com/signin-help',
+    'https://www.facebook.com/loginxyz', 'https://github.com/login-help', 'https://github.com/login_check',
+  ]) {
+    assert.equal(tierOf(url), null, url);
+  }
+  // Every prefix on the list still finds its pages: itself, a page under it, and itself
+  // with a query and a fragment.
+  for (const rule of H.pathRules) {
+    const host = rule.host ?? `tenant.${rule.suffix}`;
+    for (const prefix of rule.prefixes) {
+      const under = prefix.endsWith('/') ? `${prefix}next` : `${prefix}/next`;
+      for (const page of [prefix, under, `${prefix}?q=1#f`]) assert.equal(tierOf(`https://${host}${page}`), 'path', `${host}${page}`);
+    }
+  }
+});
+
 test('isProviderHost follows the manifest exactly: every excluded host or suffix, and nothing else', () => {
   const scripts = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8')).content_scripts;
   assert.equal(scripts.length, 2);
@@ -184,4 +211,24 @@ test('a path rule whose regex does not compile is dropped with one warning; its 
   assert.equal(tier('https://b.test/v2/auth'), 'path');
   assert.equal(tier('https://app.c.test/__/auth/handler'), 'path');
   assert.equal(tier('https://app.c.test/z'), null);
+});
+
+// Without URL in its context, matchPage would find nothing, silently: its catch would take the
+// ReferenceError too. So every test context that loads the module has URL.
+test('every test context that loads utils/signin-list.js has URL; loaded as test/policy.test.js and test/status-copy.test.js load it, www.facebook.com/dialog/oauth is tier path', () => {
+  const loads = [];
+  for (const file of fs.readdirSync(path.join(ROOT, 'test')).filter((name) => name.endsWith('.test.js'))) {
+    const source = fs.readFileSync(path.join(ROOT, 'test', file), 'utf8');
+    for (const [, list, globals] of source.matchAll(/loadScripts\(\s*\[([^\]]*)\]\s*,\s*\{([^}]*)/g)) {
+      const scripts = [...list.matchAll(/'([^']+)'/g)].map((match) => match[1]);
+      if (scripts.includes('utils/signin-list.js')) loads.push({ file, scripts, globals });
+    }
+  }
+  for (const { file, globals } of loads) assert.match(globals, /\bURL\b/, `${file} loads utils/signin-list.js without URL`);
+  for (const file of ['policy.test.js', 'status-copy.test.js']) {
+    const load = loads.find((entry) => entry.file === file);
+    assert.ok(load, `${file} loads utils/signin-list.js`);
+    const { CookieJarSigninList: list } = loadScripts(load.scripts, { URL }, ['CookieJarSigninList']);
+    assert.equal(list.matchPage('https://www.facebook.com/dialog/oauth')?.tier, 'path', file);
+  }
 });
