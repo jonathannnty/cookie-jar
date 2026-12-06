@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "carried": {
+    "hosts": [
+      "dead.carried.test",
+      "login.carried.test"
+    ],
+    "suffixes": [
+      "carried-idp.test"
+    ]
+  },
+  "hosts": [
+    {
+      "host": "gone.example.test",
+      "providers": [
+        "legacy-dead-entries-for-health-demo"
+      ]
+    }
+  ],
+  "suffixes": [],
+  "pathRules": []
+}

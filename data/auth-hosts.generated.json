@@ -1,0 +1,461 @@
+{
+  "format": 1,
+  "carried": {
+    "hosts": [
+      "account.live.com",
+      "account.microsoft.com",
+      "accounts.firefox.com",
+      "accounts.google.com",
+      "accounts.microsoft.com",
+      "appleid.apple.com",
+      "auth.apple.com",
+      "auth.atlassian.com",
+      "auth.services.mozilla.com",
+      "gsa.apple.com",
+      "id.atlassian.com",
+      "identity.salesforce.com",
+      "idmsa.apple.com",
+      "login.atlassian.net",
+      "login.live.com",
+      "login.microsoftonline.com",
+      "login.salesforce.com",
+      "login.windows.net"
+    ],
+    "suffixes": [
+      "auth0.com",
+      "duo.com",
+      "duosecurity.com",
+      "forgerock.com",
+      "forgerock.io",
+      "okta.com",
+      "oktapreview.com",
+      "onelogin.com",
+      "pingidentity.com"
+    ]
+  },
+  "hosts": [
+    {
+      "host": "account.activedirectory.windowsazure.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "account.apple.com",
+      "providers": [
+        "apple"
+      ]
+    },
+    {
+      "host": "accounts.accesscontrol.windows.net",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "accounts.spotify.com",
+      "providers": [
+        "spotify"
+      ]
+    },
+    {
+      "host": "accounts.youtube.com",
+      "providers": [
+        "google"
+      ]
+    },
+    {
+      "host": "api.id.me",
+      "providers": [
+        "idme"
+      ]
+    },
+    {
+      "host": "api.login.yahoo.com",
+      "providers": [
+        "yahoo"
+      ]
+    },
+    {
+      "host": "auth.pingone.asia",
+      "providers": [
+        "pingone"
+      ]
+    },
+    {
+      "host": "auth.pingone.ca",
+      "providers": [
+        "pingone"
+      ]
+    },
+    {
+      "host": "auth.pingone.com",
+      "providers": [
+        "pingone"
+      ]
+    },
+    {
+      "host": "auth.pingone.com.au",
+      "providers": [
+        "pingone"
+      ]
+    },
+    {
+      "host": "auth.pingone.eu",
+      "providers": [
+        "pingone"
+      ]
+    },
+    {
+      "host": "auth.pingone.sg",
+      "providers": [
+        "pingone"
+      ]
+    },
+    {
+      "host": "autologon.microsoftazuread-sso.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "ccs.login.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "console.jumpcloud.com",
+      "providers": [
+        "jumpcloud"
+      ]
+    },
+    {
+      "host": "device.login.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "id.twitch.tv",
+      "providers": [
+        "twitch"
+      ]
+    },
+    {
+      "host": "login-us.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "login.aol.com",
+      "providers": [
+        "yahoo"
+      ]
+    },
+    {
+      "host": "login.microsoft.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "login.microsoftonline-p.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "login.microsoftonline.us",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "login.partner.microsoftonline.cn",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "login.yahoo.com",
+      "providers": [
+        "yahoo"
+      ]
+    },
+    {
+      "host": "logincert.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "loginex.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "oauth.id.jumpcloud.com",
+      "providers": [
+        "jumpcloud"
+      ]
+    },
+    {
+      "host": "oidc.account.gov.uk",
+      "providers": [
+        "govuk"
+      ]
+    },
+    {
+      "host": "passport.twitch.tv",
+      "providers": [
+        "twitch"
+      ]
+    },
+    {
+      "host": "secure.login.gov",
+      "providers": [
+        "logingov"
+      ]
+    },
+    {
+      "host": "signin.account.gov.uk",
+      "providers": [
+        "govuk"
+      ]
+    },
+    {
+      "host": "sso.jumpcloud.com",
+      "providers": [
+        "jumpcloud"
+      ]
+    },
+    {
+      "host": "test.salesforce.com",
+      "providers": [
+        "salesforce"
+      ]
+    }
+  ],
+  "suffixes": [
+    {
+      "suffix": "auth.microsoft.cn",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "suffix": "auth.microsoft.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "suffix": "auth.microsoft.us",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "suffix": "b2clogin.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "suffix": "ciamlogin.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "suffix": "my.salesforce.com",
+      "providers": [
+        "salesforce"
+      ]
+    },
+    {
+      "suffix": "okta-emea.com",
+      "providers": [
+        "okta"
+      ]
+    },
+    {
+      "suffix": "okta-gov.com",
+      "providers": [
+        "okta"
+      ]
+    },
+    {
+      "suffix": "okta.mil",
+      "providers": [
+        "okta"
+      ]
+    }
+  ],
+  "pathRules": [
+    {
+      "host": "api.twitter.com",
+      "prefixes": [
+        "/oauth/"
+      ],
+      "providers": [
+        "x"
+      ]
+    },
+    {
+      "host": "api.x.com",
+      "prefixes": [
+        "/oauth/"
+      ],
+      "providers": [
+        "x"
+      ]
+    },
+    {
+      "host": "discord.com",
+      "prefixes": [
+        "/api/oauth2/",
+        "/api/oauth2/authorize",
+        "/login",
+        "/oauth2/"
+      ],
+      "providers": [
+        "discord"
+      ]
+    },
+    {
+      "host": "facebook.com",
+      "prefixes": [
+        "/checkpoint",
+        "/dialog/oauth",
+        "/dialog/oauth/",
+        "/login"
+      ],
+      "regex": "^/v\\d+\\.\\d+/dialog/oauth",
+      "providers": [
+        "facebook"
+      ]
+    },
+    {
+      "host": "github.com",
+      "prefixes": [
+        "/login",
+        "/login/oauth/authorize",
+        "/session",
+        "/sessions/"
+      ],
+      "providers": [
+        "github"
+      ]
+    },
+    {
+      "host": "m.facebook.com",
+      "prefixes": [
+        "/checkpoint",
+        "/dialog/oauth",
+        "/login"
+      ],
+      "regex": "^/v\\d+\\.\\d+/dialog/oauth",
+      "providers": [
+        "facebook"
+      ]
+    },
+    {
+      "host": "slack.com",
+      "prefixes": [
+        "/oauth/",
+        "/openid/",
+        "/openid/connect/authorize",
+        "/signin"
+      ],
+      "providers": [
+        "slack"
+      ]
+    },
+    {
+      "host": "twitter.com",
+      "prefixes": [
+        "/i/flow/login",
+        "/i/oauth2/"
+      ],
+      "providers": [
+        "x"
+      ]
+    },
+    {
+      "host": "www.amazon.com",
+      "prefixes": [
+        "/ap/"
+      ],
+      "providers": [
+        "amazon"
+      ]
+    },
+    {
+      "host": "www.facebook.com",
+      "prefixes": [
+        "/checkpoint",
+        "/dialog/oauth",
+        "/login"
+      ],
+      "regex": "^/v\\d+\\.\\d+/dialog/oauth",
+      "providers": [
+        "facebook"
+      ]
+    },
+    {
+      "host": "www.linkedin.com",
+      "prefixes": [
+        "/checkpoint/",
+        "/login",
+        "/oauth/v2/authorization",
+        "/uas/"
+      ],
+      "providers": [
+        "linkedin"
+      ]
+    },
+    {
+      "host": "www.paypal.com",
+      "prefixes": [
+        "/connect",
+        "/signin",
+        "/signin/authorize"
+      ],
+      "providers": [
+        "paypal"
+      ]
+    },
+    {
+      "host": "x.com",
+      "prefixes": [
+        "/i/flow/login",
+        "/i/oauth2/"
+      ],
+      "providers": [
+        "x"
+      ]
+    },
+    {
+      "suffix": "firebaseapp.com",
+      "prefixes": [
+        "/__/auth/"
+      ],
+      "providers": [
+        "firebase"
+      ]
+    },
+    {
+      "suffix": "web.app",
+      "prefixes": [
+        "/__/auth/"
+      ],
+      "providers": [
+        "firebase"
+      ]
+    }
+  ]
+}

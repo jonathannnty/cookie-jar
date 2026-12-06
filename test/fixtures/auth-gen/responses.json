@@ -1,0 +1,43 @@
+{
+  "today": "2026-12-07",
+  "urls": {
+    "https://login.alpha.test/.well-known/openid-configuration": {
+      "status": 200,
+      "etag": "\"alpha-1\"",
+      "body": {
+        "issuer": "https://login.alpha.test",
+        "authorization_endpoint": "https://login.alpha.test/authorize",
+        "end_session_endpoint": "http://login.alpha.test/authorize",
+        "token_endpoint": "https://token.alpha.test/token",
+        "jwks_uri": "https://keys.alpha.test/jwks"
+      }
+    },
+    "https://login.alpha.test/authorize?client_id=x": { "status": 302 },
+    "https://endpoints.office.com/endpoints/Worldwide?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb": {
+      "status": 200,
+      "body": [
+        {
+          "id": 56,
+          "urls": ["login.alpha.test", "login.evil.test", "co.test", "*.evil.test", "a.okta.com/*", "okta.com:443", "x\".alpha.test"]
+        },
+        { "id": 999, "urls": ["cdn.alpha.test", "*.cdn.alpha.test"] }
+      ]
+    },
+    "https://beta.test/.well-known/openid-configuration": { "status": 503 },
+    "https://www.gamma.test/.well-known/openid-configuration": {
+      "status": 200,
+      "body": {
+        "issuer": "https://www.gamma.test",
+        "authorization_endpoint": "https://www.gamma.test/dialog/oauth"
+      }
+    },
+    "https://delta.test/.well-known/web-identity": {
+      "status": 200,
+      "body": { "provider_urls": ["https://id.delta.test/fedcm.json"] }
+    },
+    "https://id.delta.test/fedcm.json": {
+      "status": 200,
+      "body": { "accounts_endpoint": "/accounts", "login_url": "/signin" }
+    }
+  }
+}
