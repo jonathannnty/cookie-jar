@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { loadScripts } from './helpers/load.js';
 
 const { CookieJarPolicy: P, CookiePrefs } = loadScripts(
-  ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/signin-list.js', 'utils/prefs.js', 'utils/policy.js'],
+  ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/auth-hosts.generated.js', 'utils/signin-list.js', 'utils/prefs.js', 'utils/policy.js'],
   {}, ['CookieJarPolicy', 'CookiePrefs']);
 
 // The 12 reasons of the brief's status table (a fixture, not imported).

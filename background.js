@@ -10,6 +10,7 @@ importScripts('./utils/site.js');
 importScripts('./utils/cookie-rules.js');
 importScripts('./utils/deletion-queue.js');
 importScripts('./utils/pauses.js');
+importScripts('./utils/auth-hosts.generated.js');
 importScripts('./utils/signin-list.js');
 importScripts('./utils/policy.js');
 importScripts('./utils/engine-config.js');

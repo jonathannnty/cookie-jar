@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  BOT_USER_AGENT, admit, bundledPsl, generate, isHostname, liveFetchers, main, offlineFetchers,
-  parsePsl, renderRemovalSummary, renderSummary, serialize,
+  BOT_USER_AGENT, admit, bundledPsl, excludeMatches, generate, isHostname, liveFetchers, main, offlineFetchers,
+  parsePsl, renderModule, renderRemovalSummary, renderSummary, serialize, syncManifest,
 } from '../scripts/gen-auth-hosts.mjs';
 import { ROOT } from './helpers/load.js';
 
 const FIX = path.join(ROOT, 'test/fixtures/auth-gen');
-const IN_PLACE = path.join(ROOT, 'data/auth-hosts.generated.json');
+// What --write writes, at these paths under the checkout or under --out.
+const LIST_FILES = ['data/auth-hosts.generated.json', 'manifest.json', 'utils/auth-hosts.generated.js'];
 const lf = (text) => text.replace(/\r\n/g, '\n');
 const read = (file) => lf(fs.readFileSync(file, 'utf8'));
 const fixture = (name) => read(path.join(FIX, name));
@@ -25,6 +26,15 @@ function tmpDir(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+// Every file under a directory, as sorted posix paths.
+const filesUnder = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+  .filter((entry) => entry.isFile())
+  .map((entry) => path.relative(dir, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
+  .sort();
+
+// The manifest a list gives: the checkout's, with the list's exclude_matches.
+const manifestOf = (list) => lf(syncManifest(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'), excludeMatches(list)));
 
 // Fetchers that answer from two maps and record every request.
 function stubFetchers({ urls = {}, dns = {} } = {}) {
@@ -218,7 +228,7 @@ test('only the data file gives path rules a regex; nothing fetched becomes one',
   // The seeded list holds exactly the regexes of the data file.
   const data = JSON.parse(read(path.join(ROOT, 'data/auth-providers.json')));
   const dataRegexes = data.providers.flatMap((provider) => (provider.pathRules || []).map((rule) => rule.regex)).filter(Boolean);
-  const listRegexes = JSON.parse(read(IN_PLACE)).pathRules.map((rule) => rule.regex).filter(Boolean);
+  const listRegexes = JSON.parse(read(path.join(ROOT, 'data/auth-hosts.generated.json'))).pathRules.map((rule) => rule.regex).filter(Boolean);
   assert.deepEqual([...new Set(listRegexes)].sort(), [...new Set(dataRegexes)].sort());
 });
 
@@ -361,7 +371,7 @@ test('a host that answers again clears its proposal; 8 more failing weeks propos
   assert.match(renderRemovalSummary(eighth.summary), /^- `lost\.old\.test`: 8 weeks of DNS failure, last good 2026-07-27$/m);
 });
 
-test('--removals-out writes the list minus every standing proposal and its summary; nothing when none stands', async (t) => {
+test('--removals-out writes the list minus every standing proposal, with its module, manifest and summary; nothing when none stands', async (t) => {
   const out = tmpDir(t);
   const removalsDir = path.join(out, 'removals');
   const crossedFile = path.join(out, 'crossed.json');
@@ -370,6 +380,14 @@ test('--removals-out writes the list minus every standing proposal and its summa
   const removal = JSON.parse(read(path.join(removalsDir, 'data/auth-hosts.generated.json')));
   assert.deepEqual(hostsOf(offered), ['gone.example.test', 'id.delta.test', 'login.alpha.test']);
   assert.deepEqual(removal, { ...offered, hosts: offered.hosts.filter((h) => h.host !== 'gone.example.test') });
+  // Each variant has its own module and manifest: only the offered one still names the host.
+  assert.deepEqual(filesUnder(removalsDir), [...LIST_FILES, 'summary.md'].sort());
+  assert.equal(read(path.join(removalsDir, 'utils/auth-hosts.generated.js')), renderModule(removal));
+  assert.equal(read(path.join(removalsDir, 'manifest.json')), manifestOf(removal));
+  assert.equal(read(path.join(out, 'manifest.json')), manifestOf(offered));
+  assert.ok(read(path.join(out, 'manifest.json')).includes('"https://gone.example.test/*"'));
+  assert.ok(!read(path.join(removalsDir, 'manifest.json')).includes('gone.example.test'));
+  assert.ok(!read(path.join(removalsDir, 'utils/auth-hosts.generated.js')).includes('gone.example.test'));
   assert.equal(read(path.join(removalsDir, 'summary.md')), [
     '# Removed on this branch: 8 or more weekly DNS failures, and no source lists it',
     '',
@@ -698,7 +716,8 @@ test('the size cap (400 hosts, 100 suffixes, 100 path rules) stops the run with 
 test('two runs over the same inputs write byte-identical files, with LF line endings', async (t) => {
   const dir = tmpDir(t);
   const files = ['data/auth-hosts.generated.json', 'summary.md', 'auth-health.json', 'crossed.json',
-    'removals/data/auth-hosts.generated.json', 'removals/summary.md'];
+    'removals/data/auth-hosts.generated.json', 'removals/summary.md',
+    'utils/auth-hosts.generated.js', 'removals/utils/auth-hosts.generated.js'];
   const runInto = async (name) => {
     const out = path.join(dir, name);
     const code = await main(['--offline', FIX, '--out', out, '--write',
@@ -788,8 +807,12 @@ test('only URLs named in the data file are fetched, with the bot User-Agent and 
   assert.deepEqual(await failing.head('https://a.test/authorize'), { status: 0, error: 'ENOTFOUND' });
 });
 
-test('--out writes the list file under the directory and nothing in place', async (t) => {
-  const before = fs.existsSync(IN_PLACE) ? fs.readFileSync(IN_PLACE) : null;
+test('--out writes the three files under the directory and nothing in place', async (t) => {
+  const inPlace = () => LIST_FILES.map((file) => {
+    const at = path.join(ROOT, file);
+    return fs.existsSync(at) ? fs.readFileSync(at) : null;
+  });
+  const before = inPlace();
   const out = tmpDir(t);
 
   // Without --write: the summary is printed and nothing is written.
@@ -801,12 +824,14 @@ test('--out writes the list file under the directory and nothing in place', asyn
   assert.equal(lf(printed.join('\n')), fixture('expected-summary.md'));
 
   assert.equal(await main(['--offline', FIX, '--out', out, '--write'], quiet), 0);
-  assert.deepEqual(fs.readdirSync(out), ['data']);
-  assert.deepEqual(fs.readdirSync(path.join(out, 'data')), ['auth-hosts.generated.json']);
+  assert.deepEqual(filesUnder(out), LIST_FILES);
+  const list = fixtureJson('expected.json');
   assert.equal(read(path.join(out, 'data/auth-hosts.generated.json')), fixture('expected.json'));
+  assert.equal(read(path.join(out, 'utils/auth-hosts.generated.js')), renderModule(list));
+  assert.equal(read(path.join(out, 'manifest.json')), manifestOf(list));
+  assert.ok(read(path.join(out, 'manifest.json')).includes('"https://login.alpha.test/*"'));
 
-  const after = fs.existsSync(IN_PLACE) ? fs.readFileSync(IN_PLACE) : null;
-  assert.deepEqual(after, before);
+  assert.deepEqual(inPlace(), before);
 
   // A run needs exactly one mode, and never guesses "live".
   await assert.rejects(main(['--out', out, '--write'], quiet), /--live, --offline <dir> or --seed <file>/);

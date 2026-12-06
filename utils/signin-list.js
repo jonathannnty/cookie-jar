@@ -1,73 +1,84 @@
 'use strict';
 
-// Sign-in providers: hosts where Cookie Jar must never touch cookies or pages.
-// Data moved unchanged from background.js (Phase 2 replaces it).
+// Sign-in providers: where Cookie Jar must never touch cookies or pages. The list is
+// CookieJarAuthHosts (utils/auth-hosts.generated.js, loaded just before this file); the
+// matching is here, in the three tiers of spec 5.6:
+//   1. carried entries (1.1.2's 18 hosts and 9 suffixes) keep 1.1.2's semantics exactly;
+//   2. a generated host covers its pages and its own cookies; a generated suffix covers the
+//      pages at or under it, and the cookies of the tenants strictly under it;
+//   3. a path rule (a host or suffix, and a path) covers pages only, never cookies.
 const CookieJarSigninList = (() => {
-  // ── OAuth / Identity-Provider passlist ───────────────────────────────────────
-  // These domains exist solely for authentication. Any interference (cookie
-  // deletion or consent CSS) breaks OAuth flows with ERR_TOO_MANY_REDIRECTS.
-  const PROVIDER_HOSTS = new Set([
-    'accounts.google.com',
-    'login.microsoftonline.com',
-    'login.live.com',
-    'account.live.com',
-    'login.windows.net',
-    'account.microsoft.com',
-    'accounts.microsoft.com',
-    'appleid.apple.com',
-    'auth.apple.com',
-    'idmsa.apple.com',
-    'gsa.apple.com',
-    'auth.atlassian.com',
-    'id.atlassian.com',
-    'login.atlassian.net',
-    'login.salesforce.com',
-    'identity.salesforce.com',
-    'auth.services.mozilla.com',
-    'accounts.firefox.com',
-  ]);
+  const list = CookieJarAuthHosts;
+  const CARRIED_HOSTS = new Set(list.carried.hosts);
+  const CARRIED_SUFFIXES = list.carried.suffixes; // without the leading dot
+  const GENERATED_HOSTS = new Set(list.hosts);
+  const GENERATED_SUFFIXES = list.suffixes;
 
-  // Any subdomain of these is also exempt.
-  const PROVIDER_SUFFIXES = [
-    '.okta.com', '.oktapreview.com',
-    '.auth0.com',
-    '.onelogin.com',
-    '.pingidentity.com',
-    '.duosecurity.com', '.duo.com',
-    '.forgerock.io', '.forgerock.com',
-  ];
+  // The list is checked in Node, whose V8 accepts regex syntax an older Chrome may not. A
+  // regex that does not compile here is dropped, and its rule keeps its prefixes: a throw
+  // would stop the service worker at importScripts.
+  const unusable = [];
+  const PATH_RULES = list.pathRules.map((rule) => {
+    let regex = null;
+    if (typeof rule.regex === 'string') {
+      try { regex = new RegExp(rule.regex); } catch { unusable.push(rule.regex); }
+    }
+    return { host: rule.host, suffix: rule.suffix, prefixes: rule.prefixes, regex };
+  });
+  if (unusable.length > 0) {
+    console.warn(`Cookie Jar: these sign-in path rules match by prefix only; their regex does not compile here: ${unusable.join(', ')}`);
+  }
 
+  const atOrUnder = (host, suffix) => host === suffix || host.endsWith(`.${suffix}`);
+  const isCarried = (host) => CARRIED_HOSTS.has(host) || CARRIED_SUFFIXES.some((suffix) => atOrUnder(host, suffix));
+  const isGenerated = (host) => GENERATED_HOSTS.has(host) || GENERATED_SUFFIXES.some((suffix) => atOrUnder(host, suffix));
+
+  // A carried or generated host, or a host at or under a carried or generated suffix: exactly
+  // the hosts whose pages the manifest's exclude_matches keep Cookie Jar's scripts out of.
   function isProviderHost(hostname) {
     if (!hostname) return false;
     const h = hostname.toLowerCase();
-    if (PROVIDER_HOSTS.has(h)) return true;
-    return PROVIDER_SUFFIXES.some(s => h === s.slice(1) || h.endsWith(s));
+    return isCarried(h) || isGenerated(h);
+  }
+
+  // Which tier of the list names a page: {tier: 'carried' | 'generated' | 'path'}, or null.
+  // A path rule needs its host, or a host strictly under its suffix, and a path that starts
+  // with one of its prefixes or matches its regex.
+  function matchPage(url) {
+    let parsed;
+    try { parsed = new URL(url); } catch { return null; }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.replace(/\.+$/, ''); // as Chrome matches it: no trailing dot
+    if (isCarried(host)) return { tier: 'carried' };
+    if (isGenerated(host)) return { tier: 'generated' };
+    const path = parsed.pathname;
+    const onPage = PATH_RULES.some((rule) => (
+      (rule.host !== undefined ? host === rule.host : host.endsWith(`.${rule.suffix}`))
+      && (rule.prefixes.some((prefix) => path.startsWith(prefix)) || (rule.regex !== null && rule.regex.test(path)))
+    ));
+    return onPage ? { tier: 'path' } : null;
   }
 
   // Whether a cookie on `domain` belongs to a sign-in provider. `domain` is a cookie's
   // domain WITHOUT its leading dot: '.google.com' gives false, so a raw cookie.domain
   // would silently drop the parent-domain cookies below. Cookie code asks through
   // CookieJarPolicy.cookieHeld, which strips the dot.
-  // OAuth providers set cookies on their PARENT domain (e.g. .google.com, .live.com),
-  // not the specific auth subdomain (accounts.google.com). isProviderHost() misses these
-  // because 'google.com' isn't in the passlist — only 'accounts.google.com' is.
-  // This function also protects any parent domain whose subdomain is in the passlist.
   function protectsCookieDomain(domain) {
     if (!domain) return false;
     const h = domain.toLowerCase();
-    if (isProviderHost(h)) return true;
-    // If any passlist hostname ends with '.h', then h is a parent of an OAuth provider.
-    // e.g. 'accounts.google.com'.endsWith('.google.com') → protect 'google.com' cookies.
-    for (const host of PROVIDER_HOSTS) {
-      if (host.endsWith('.' + h)) return true;
+    // 1. Carried entries, as in 1.1.2: a carried host, a host at or under a carried suffix,
+    //    or any parent of a carried name. Providers set their cookies on a parent domain
+    //    (.google.com, .live.com), not on the sign-in host (accounts.google.com).
+    if (isCarried(h)) return true;
+    for (const name of [...CARRIED_HOSTS, ...CARRIED_SUFFIXES]) {
+      if (name.endsWith(`.${h}`)) return true;
     }
-    // Same for suffix-based entries: .okta.com covers okta.com as a parent domain.
-    for (const suffix of PROVIDER_SUFFIXES) {
-      const bare = suffix.slice(1); // '.okta.com' → 'okta.com'
-      if (bare === h || bare.endsWith('.' + h)) return true;
-    }
+    // 2. A generated host protects only itself; a generated suffix, the tenants strictly under it.
+    if (GENERATED_HOSTS.has(h)) return true;
+    if (GENERATED_SUFFIXES.some((suffix) => h.endsWith(`.${suffix}`))) return true;
+    // 3. Path rules protect nothing.
     return false;
   }
 
-  return { isProviderHost, protectsCookieDomain };
+  return { isProviderHost, matchPage, protectsCookieDomain };
 })();
