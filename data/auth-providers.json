@@ -57,7 +57,7 @@
       "productHosts": [],
       "pathRules": [],
       "hostSuffixes": [],
-      "m365": {"instances": ["Worldwide", "USGovGCCHigh", "China"], "endpointSetIds": [56, 97, 116]}
+      "m365": {"instances": ["Worldwide", "USGovGCCHigh", "China"], "endpointSetIds": {"Worldwide": [56, 97, 116], "USGovGCCHigh": [13, 14], "China": [13, 17]}}
     },
     {
       "id": "apple",

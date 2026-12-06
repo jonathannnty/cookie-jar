@@ -482,7 +482,8 @@ test('requests send the stored ETag and Last-Modified; a 304 reuses lastGood', a
 test('Microsoft endpoint sets are read by id only: a CDN suffix from another set never enters the list', async () => {
   const microsoft = {
     id: 'microsoft', entityDomains: ['micro.test', 'cdn-micro.test'],
-    m365: { instances: ['Worldwide', 'China'], endpointSetIds: [56, 97] },
+    // Set ids are numbered per instance: 13 is a CDN set in Worldwide and a sign-in set in China.
+    m365: { instances: ['Worldwide', 'China'], endpointSetIds: { Worldwide: [56, 97], China: [13, 17] } },
   };
   const url = (instance) => `https://endpoints.office.com/endpoints/${instance}?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb`;
   const fetchers = stubFetchers({
@@ -494,21 +495,41 @@ test('Microsoft endpoint sets are read by id only: a CDN suffix from another set
           { id: 97, urls: ['account.micro.test'] },
           // Another set, even one whose names say "login" and "auth".
           { id: 47, urls: ['*.cdn-micro.test', 'login.cdn-micro.test', 'auth.micro.test'] },
+          { id: 13, urls: ['static.cdn-micro.test', 'worldwide13.micro.test'] },
           { id: 96, ips: ['192.0.2.0/24'] },
         ],
       },
-      [url('China')]: { status: 200, body: [{ id: 56, urls: ['login.partner.micro.test'] }] },
+      [url('China')]: {
+        status: 200,
+        body: [
+          { id: 13, urls: ['login.china.micro.test'] },
+          { id: 17, urls: ['login.partner.micro.test'] },
+          // Worldwide's ids mean other sets here.
+          { id: 56, urls: ['china56.micro.test', 'img.cdn-micro.test'] },
+          { id: 97, urls: ['china97.micro.test'] },
+        ],
+      },
     },
   });
   const { list, summary, health } = await run({ data: dataOf([microsoft]), fetchers });
-  assert.deepEqual(hostsOf(list), ['account.micro.test', 'login.micro.test', 'login.partner.micro.test']);
+  assert.deepEqual(hostsOf(list), ['account.micro.test', 'login.china.micro.test', 'login.micro.test', 'login.partner.micro.test']);
   assert.deepEqual(list.suffixes, []);
-  assert.ok(!JSON.stringify([list, summary, health]).includes('cdn-micro'));
+  for (const name of ['cdn-micro', 'worldwide13', 'china56', 'china97']) assert.ok(!JSON.stringify([list, summary, health]).includes(name), name);
   // A fetched wildcard is never a suffix: it waits for the owner.
   assert.deepEqual(summary.review, [{ provider: 'microsoft', candidate: '*.auth.micro.test', why: 'not a hostname', source: 'm365:Worldwide' }]);
 
   const fixtureResult = await fixtureRun();
   assert.ok(!JSON.stringify([fixtureResult.list, fixtureResult.summary]).includes('cdn.alpha.test'));
+
+  // The data file must give every instance its own ids, as integers. The old array form is refused.
+  const withIds = (m365) => run({ data: dataOf([{ ...microsoft, m365 }]) });
+  await assert.rejects(withIds({ instances: ['Worldwide', 'China'], endpointSetIds: [56, 97, 116] }), /data file: provider microsoft .*endpointSetIds/);
+  await assert.rejects(withIds({ instances: ['Worldwide', 'China'], endpointSetIds: { Worldwide: [56] } }), /data file: provider microsoft .*China/);
+  await assert.rejects(withIds({ instances: ['Worldwide'], endpointSetIds: { Worldwide: [] } }), /data file: provider microsoft .*Worldwide/);
+  await assert.rejects(withIds({ instances: ['Worldwide'], endpointSetIds: { Worldwide: ['56'] } }), /data file: provider microsoft .*Worldwide/);
+  await assert.rejects(withIds({ instances: ['Worldwide'], endpointSetIds: { Worldwide: [56.5] } }), /data file: provider microsoft .*Worldwide/);
+  await assert.rejects(withIds({ instances: ['Worldwide'], endpointSetIds: { Worldwide: 56 } }), /data file: provider microsoft .*Worldwide/);
+  await assert.rejects(withIds({ instances: ['Worldwide'] }), /data file: provider microsoft .*endpointSetIds/);
 });
 
 test('the size cap (400 hosts, 100 suffixes, 100 path rules) stops the run with exit code 2 and writes nothing', async (t) => {
@@ -580,7 +601,7 @@ test('only URLs named in the data file are fetched, with the bot User-Agent and 
   assert.ok(data.carried.suffixes.every((suffix) => isHostname(suffix)));
   assert.ok(!data.providers.some((provider) => provider.id === 'legacy-dead-entries-for-health-demo'));
   assert.deepEqual(data.providers.find((provider) => provider.id === 'microsoft').m365,
-    { instances: ['Worldwide', 'USGovGCCHigh', 'China'], endpointSetIds: [56, 97, 116] });
+    { instances: ['Worldwide', 'USGovGCCHigh', 'China'], endpointSetIds: { Worldwide: [56, 97, 116], USGovGCCHigh: [13, 14], China: [13, 17] } });
 
   const named = new Set(data.providers.flatMap((provider) => [
     ...(provider.discovery || []),

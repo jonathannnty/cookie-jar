@@ -179,7 +179,15 @@ function checkData(data) {
     }
     if (provider.m365) {
       if (strings(provider.m365.instances).some((instance) => !/^[A-Za-z0-9]+$/.test(instance))) bad('has an unexpected m365 instance');
-      if (!Array.isArray(provider.m365.endpointSetIds)) bad('needs m365.endpointSetIds');
+      // Set ids are numbered per instance: the same id is another set in another instance.
+      const setIds = provider.m365.endpointSetIds;
+      if (!isObject(setIds)) bad('needs m365.endpointSetIds as an object keyed by instance');
+      for (const instance of strings(provider.m365.instances)) {
+        const ids = Object.hasOwn(setIds, instance) ? setIds[instance] : null;
+        if (!Array.isArray(ids) || ids.length === 0 || !ids.every(Number.isInteger)) {
+          bad(`needs integer m365.endpointSetIds for instance ${instance}`);
+        }
+      }
     }
   }
 }
@@ -342,8 +350,8 @@ export async function generate({ data, psl, fetchers = null, previous = null, he
   }
 
   async function readM365(provider, instance) {
-    const ids = provider.m365.endpointSetIds;
-    // Endpoint sets are chosen by id, never by what their names look like.
+    const ids = provider.m365.endpointSetIds[instance];
+    // Endpoint sets are chosen by this instance's ids, never by what their names look like.
     const names = await readSource(provider, m365Url(instance), (sets) => (
       Array.isArray(sets)
         ? sets.filter((set) => isObject(set) && ids.includes(set.id)).flatMap((set) => strings(set.urls))

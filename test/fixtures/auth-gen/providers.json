@@ -10,7 +10,7 @@
       "entityDomains": ["alpha.test"],
       "discovery": ["https://login.alpha.test/.well-known/openid-configuration"],
       "canaries": ["https://login.alpha.test/authorize?client_id=x"],
-      "m365": { "instances": ["Worldwide"], "endpointSetIds": [56] }
+      "m365": { "instances": ["Worldwide"], "endpointSetIds": { "Worldwide": [56] } }
     },
     {
       "id": "beta",
