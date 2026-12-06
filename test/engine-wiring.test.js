@@ -43,6 +43,7 @@ function setup({ sync = {} } = {}) {
   const bg = loadBackground({ chrome, clock });
   bg.get('CJState').now = clock.now;
   return {
+    clock,
     chrome,
     bg,
     CJTabs: bg.get('CJTabs'),
@@ -440,4 +441,63 @@ test('R57: an optOutResult or autoconsentDone from a document no longer active r
   await optOutResult(TOP);
   await done(TOP);
   assert.deepEqual(removals().slice(before), [{ tabId: 1, documentIds: ['DOC-TOP'], ids }, { tabId: 1, documentIds: ['DOC-TOP'], ids }]);
+});
+
+// PC26: a live-session or presenting hold changes nothing on the page (spec 5.3), so R57
+// leaves a document's styles as they are when those holds are the only reasons that set the
+// mode. cookies-off-by-you sets none; any other reason that does (a pause of a frame's site,
+// auto-reject turned off) makes R57 apply again.
+test('R57: under a live-session or presenting hold alone, a late engine report removes no style (PC26)', async () => {
+  const h = setup();
+  await h.chrome._.emit('webNavigation.onCommitted', commit({ documentId: 'DOC-TOP', url: TOP_URL }));
+  await h.engine({ type: 'init', url: TOP_URL }, TOP);
+  const removals = () => h.scriptRuns().filter((c) => c.args[0].func.name === 'removeStyleElements')
+    .map((c) => ({ ...plain(c.args[0].target), ids: plain(c.args[0].args[0]) }));
+  const ids = ['autoconsent-css-rules', 'autoconsent-prehide'];
+  const optOutResult = (sender) => h.engine({ type: 'optOutResult', cmp: 'truyo', result: true, scheduled: false, url: sender.url }, sender);
+  const done = (sender) => h.engine({ type: 'autoconsentDone', cmp: 'truyo', isCosmetic: true, url: sender.url }, sender);
+  const reasons = async () => reasonsOf(await h.bg.get('CJPolicy').forTab(1));
+  // content.js's LIVE_STATE from the top document; Chrome's sender names the tab's page.
+  const live = () => h.engine({ type: 'LIVE_STATE', active: true, kinds: ['media'], display: false }, { ...TOP, tab: { ...TAB, url: TOP_URL } });
+  const windowState = async (state) => {
+    const win = { id: 1, incognito: false, type: 'normal', state };
+    h.chrome._.addWindow(win);
+    await h.chrome._.emit('windows.onBoundsChanged', win);
+    await flush();
+  };
+
+  // Presenting alone: the window is fullscreen.
+  await windowState('fullscreen');
+  assert.deepEqual(await reasons(), ['presenting']);
+  await optOutResult(TOP);
+  await done(TOP);
+  await optOutResult(SP);
+  assert.deepEqual(removals(), []);
+  await windowState('normal');
+  await h.clock.advance(60000);
+  assert.deepEqual(await reasons(), []);
+
+  // A call in the tab: live-session alone, then beside cookies-off-by-you, which sets no mode.
+  await live();
+  assert.deepEqual(await reasons(), ['live-session']);
+  await optOutResult(TOP);
+  await done(TOP);
+  await optOutResult(SP);
+  await h.chrome.storage.sync.set({ preferences: { autoApply: false } });
+  await flush();
+  assert.deepEqual(await reasons(), ['live-session', 'cookies-off-by-you']);
+  await optOutResult(TOP);
+  await done(TOP);
+  assert.deepEqual(removals(), []);
+
+  // Beside a reason that sets the mode, R57 applies: a frame's site paused, then auto-reject off.
+  await h.chrome.storage.sync.set({ pausedSites: ['cdn.example'] });
+  await optOutResult(SP);
+  assert.deepEqual(removals(), [{ tabId: 1, documentIds: ['DOC-SP'], ids }]);
+  await h.chrome.storage.sync.set({ preferences: { autoApply: false, autoConsent: { enabled: false } } });
+  await flush();
+  const before = removals().length; // auto-reject turned off takes the styles off every frame first (G3)
+  assert.deepEqual(await reasons(), ['live-session', 'banners-off-by-you', 'cookies-off-by-you']);
+  await optOutResult(TOP);
+  assert.deepEqual(removals().slice(before), [{ tabId: 1, documentIds: ['DOC-TOP'], ids }]);
 });

@@ -183,10 +183,13 @@ const CJEngine = (() => {
   // Frame sites again for a page back from the back/forward cache, and no engine
   // styles left on it where Cookie Jar now stands down: in all its frames when the
   // tab's policy is not active, else in the frames of paused sites. A pause made while
-  // the page sat in the cache could not reach it there, so it applies now.
+  // the page sat in the cache could not reach it there, so it applies now. A live
+  // session or presenting alone changes nothing on the page (spec 5.3): the frames of
+  // paused sites still lose theirs.
   async function onRestore(tabId, _documentId) {
     await CJTabs.refreshFrameSites(tabId);
-    if ((await CJPolicy.forTab(tabId)).mode !== 'active') await CJPauses.removeEngineStyles(tabId, 'all');
+    const { mode, reasons } = await CJPolicy.forTab(tabId);
+    if (mode !== 'active' && !CJPolicy.onlyLiveHolds(reasons)) await CJPauses.removeEngineStyles(tabId, 'all');
     else await CJPauses.removeEngineStylesInPausedFrames(tabId);
   }
 
@@ -210,10 +213,11 @@ const CJEngine = (() => {
   // no longer active. A hide that landed just after a pause, a snooze, auto-reject turned
   // off, an automatic pause or a hold, takes the engine's styles off that document. Under
   // an automatic pause the page check's gate may take them off too: a removal is idempotent,
-  // and not every report reaches the gate (an optOutResult never does).
+  // and not every report reaches the gate (an optOutResult never does). Under a live
+  // session or presenting alone the styles stay (PC26): those holds change nothing on the page.
   async function afterReport(sender) {
     const { decision } = await policyFor(sender);
-    if (decision.mode === 'active') return;
+    if (decision.mode === 'active' || CJPolicy.onlyLiveHolds(decision.reasons)) return;
     await CJPauses.removeEngineStyles(sender.tab.id, [sender.documentId]);
   }
 

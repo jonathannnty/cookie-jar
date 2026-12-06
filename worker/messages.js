@@ -153,7 +153,8 @@ const CJMessages = (() => {
     // The popup's "Turn back on" for an automatic pause of the tab's site, and its "Not
     // signing in?" for a sign-in hold, or for a sign-in page known by its shape alone
     // (structural): Cookie Jar handles the tab's site again (CJHolds; never on a listed
-    // provider's page). {ok: false} for any other reason.
+    // provider's page). Its "Not in a call?" and "Turn back on now" for a live session and
+    // presenting (CJLive). {ok: false} for any other reason.
     TURN_BACK_ON: async (msg) => {
       if (CJPageCheck.AUTO_REASONS.has(msg.reason)) {
         await CJPageCheck.turnBackOn(msg.tabId);
@@ -162,6 +163,7 @@ const CJMessages = (() => {
       if (msg.reason === 'signin-hold' || (msg.reason === 'signin-page' && await structuralPage(msg.tabId))) {
         return CJHolds.turnBackOn(msg.tabId, 'signin');
       }
+      if (msg.reason === 'live-session' || msg.reason === 'presenting') return CJLive.turnBackOn(msg.tabId, msg.reason);
       return { ok: false };
     },
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),

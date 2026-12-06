@@ -175,5 +175,9 @@ const CookieJarPolicy = (() => {
     return inList(held.narrowSites, s) || inList(held.narrowSites, p);
   }
 
-  return { decide, cookieHeld, ACTIONS };
+  // Whether a reason sets the decision's mode (stand-down or banners-off). Only
+  // cookies-off-by-you sets none.
+  const setsMode = (reason) => STAND_DOWN.has(reason) || BANNERS_OFF.has(reason);
+
+  return { decide, cookieHeld, setsMode, ACTIONS };
 })();

@@ -71,3 +71,69 @@ test('incognito holds and suppressions are purged when the last incognito window
   // The next incognito session starts with nothing held.
   assert.deepEqual([...(await bg.get('CJPauses').heldState('1')).narrowSites], []);
 });
+
+// Live-session records (session `live`, CJLive) are per tab; an incognito tab's record goes
+// with the tab, and whatever is left of incognito ones goes with the last incognito window:
+// at its windows.onRemoved, or at the next worker's first load when none is open.
+test('incognito live records go with the last incognito window', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  const tabs = [
+    { id: 1, windowId: 1, incognito: false, url: 'https://r.test/call' },
+    { id: 2, windowId: 2, incognito: true, url: 'https://i2.test/call' },
+    { id: 3, windowId: 3, incognito: true, url: 'https://i3.test/call' },
+    { id: 4, windowId: 3, incognito: true, url: 'https://i4.test/call' },
+  ];
+  for (const tab of tabs) chrome._.addTab({ ...tab, active: false });
+  const load = () => {
+    const bg = loadBackground({ chrome, clock });
+    bg.get('CJState').now = clock.now;
+    return bg.get('CJLive');
+  };
+  let CJLive = load();
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  // content.js reports a call in the tab's top document.
+  const live = (tabId) => {
+    const tab = plain(chrome._.tabs.get(tabId));
+    return emit('runtime.onMessage', { type: 'LIVE_STATE', active: true, kinds: ['media'], display: false },
+      { tab, frameId: 0, documentId: `D${tabId}`, url: tab.url, documentLifecycle: 'active' });
+  };
+  const held = async (incognito) => [...await CJLive.heldSites(incognito)].sort();
+  const stored = () => Object.keys(chrome._.storage.session.live.tabs).sort();
+  for (const tab of tabs) await live(tab.id);
+  assert.deepEqual(await held(false), ['r.test']);
+  assert.deepEqual(await held(true), ['i2.test', 'i3.test', 'i4.test']);
+  assert.deepEqual(stored(), ['1', '2', '3', '4']);
+
+  // One incognito window closes with its tab, and another is still open: only that tab's record goes.
+  chrome._.tabs.delete(2);
+  chrome._.removeWindow(2);
+  await emit('tabs.onRemoved', 2, { windowId: 2, isWindowClosing: true });
+  await emit('windows.onRemoved', 2);
+  assert.deepEqual(await held(true), ['i3.test', 'i4.test']);
+  assert.deepEqual(stored(), ['1', '3', '4']);
+
+  // The last one closes. Tab 3's removal is seen; tab 4's never is. With the window, tab 4's
+  // record goes too, from memory and from storage.
+  chrome._.tabs.delete(3);
+  chrome._.tabs.delete(4);
+  chrome._.removeWindow(3);
+  await emit('tabs.onRemoved', 3, { windowId: 3, isWindowClosing: true });
+  assert.deepEqual(stored(), ['1', '4']);
+  await emit('windows.onRemoved', 3);
+  assert.deepEqual(await held(true), []);
+  assert.deepEqual(plain(await CJLive.forTab(4)), { live: null, presenting: null });
+  assert.deepEqual(stored(), ['1']);
+  assert.deepEqual(await held(false), ['r.test'], 'the regular record stays');
+
+  // An incognito record a failed purge left in storage goes at the next worker's first load,
+  // when no incognito window is open.
+  chrome._.storage.session.live.tabs['5'] = { incognito: true, site: 'i5.test', endedAt: null, frames: { D5: { active: true, kinds: ['media'], display: false, at: clock.now() } } };
+  CJLive = load();
+  assert.deepEqual(await held(true), []);
+  await flush();
+  assert.deepEqual(stored(), ['1']);
+  assert.deepEqual(await held(false), ['r.test']);
+});

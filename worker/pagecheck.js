@@ -146,7 +146,9 @@ const CJPageCheck = (() => {
       await CJPauses.removeEngineStyles(tabId, [...new Set([...check.documentIds, top])], STYLE_IDS);
       return;
     }
-    if (mode !== 'active') return;
+    // R4 always runs: a live session or presenting alone stands the engine down, and
+    // leaves the check to run (task-12-additions item 1).
+    if (mode !== 'active' && !CJPolicy.onlyLiveHolds(reasons)) return;
     const a = await sampleWhenLoaded(tabId, top);
     if (!a || a === GONE) return;
     await wait(GAP_MS);

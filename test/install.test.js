@@ -21,14 +21,15 @@ const UPDATE = { reason: 'update', previousVersion: '1.1.2' };
 const WELCOME = { url: 'chrome-extension://cookiejar-test/fullpage/fullpage.html', active: false };
 const NORMAL = { id: 1, state: 'normal', incognito: false };
 
-// A worker whose startup work is done. windows: what chrome.windows.getAll gives; sync,
-// local: what storage holds when the worker starts.
-async function started({ windows = [NORMAL], sync = {}, local = {} } = {}) {
+// A worker whose startup work is done. windows: what chrome.windows.getAll gives; tabs: the
+// tabs open; sync, local: what storage holds when the worker starts.
+async function started({ windows = [NORMAL], tabs = [], sync = {}, local = {} } = {}) {
   const clock = createClock();
   const chrome = createChrome({ clock });
   Object.assign(chrome._.storage.sync, plain(sync));
   Object.assign(chrome._.storage.local, plain(local));
   for (const w of windows) chrome._.addWindow(w);
+  for (const t of tabs) chrome._.addTab(t);
   const bg = loadBackground({ chrome, clock });
   bg.get('CJState').now = clock.now;
   await bg.get('CJState').ready;
@@ -114,6 +115,22 @@ test('a fullscreen or locked-fullscreen window means no welcome page', async () 
     assert.deepEqual(h.opened(), [], label);
     assert.equal(h.notices(), undefined, `${label}: the popup shows its first-open view`);
   }
+});
+
+// Spec 5.11: nor while a live session is known. The worker's first start re-injects
+// content.js into the open tabs, and its start scan reports a call already running: the
+// welcome page's 5 s wait gives it the time.
+test('A4: no welcome tab while a live session is known', async () => {
+  const call = { id: 5, windowId: 1, active: true, incognito: false, url: 'https://meet.example/room' };
+  const h = await started({ tabs: [call] });
+  await h.installed(INSTALL);
+  await h.clock.advance(2000);
+  await h.chrome._.emit('runtime.onMessage', { type: 'LIVE_STATE', active: true, kinds: ['media'], display: false },
+    { tab: plain(call), frameId: 0, documentId: 'D5', url: call.url, documentLifecycle: 'active' });
+  await flush();
+  await h.clock.advance(3000);
+  assert.deepEqual(h.opened(), []);
+  assert.equal(h.notices(), undefined, 'the popup shows its first-open view');
 });
 
 test('first-open view already seen means no welcome page', async () => {

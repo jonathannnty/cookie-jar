@@ -3,10 +3,11 @@
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The worker's policy decisions: builds the CookieJarPolicy.decide input for a
 // frame or a whole tab from storage, the tab record, the person's pauses (CJPauses),
-// the snooze (CJSnooze) and the sign-in holds (CJHolds). forFrame and forTab read the
-// record through the writer, so never call them from inside a writer task. Also the
-// one home of the prefs reader, and of the 1.1.2 paused-hostname reader that the
-// cookie code in background.js uses until it is replaced.
+// the snooze (CJSnooze), the sign-in holds (CJHolds), and the live-session and
+// presenting holds (CJLive). forFrame and forTab read the record through the writer,
+// so never call them from inside a writer task. Also the one home of the prefs
+// reader, and of the 1.1.2 paused-hostname reader that the cookie code in
+// background.js uses until it is replaced.
 const CJPolicy = (() => {
   // Preferences live in sync storage; an older install kept them in local, so
   // they are copied to sync on first read.
@@ -84,9 +85,11 @@ const CJPolicy = (() => {
     // Read once the record is, behind every change queued on the writer: a pause, a
     // snooze or a hold queued before this decision counts. Incognito pauses count only
     // for an incognito tab, and an incognito tab's automatic pauses and sign-in holds are
-    // its session's own (CJPageCheck, CJHolds). The snooze is one record for every tab.
-    const [paused, autoPauses, snoozeUntil, holding] = await Promise.all([
+    // its session's own (CJPageCheck, CJHolds). The snooze is one record for every tab. A
+    // live session holds its own tab; presenting holds every tab (CJLive).
+    const [paused, autoPauses, snoozeUntil, holding, live] = await Promise.all([
       CJPauses.effective(incognito), CJPageCheck.autoPauses(incognito), CJSnooze.until(), CJHolds.current(incognito),
+      CJLive.forTab(tabId),
     ]);
     const frameUrl = url === undefined ? topUrl : url;
     const top = topUrl || frameUrl;
@@ -101,6 +104,8 @@ const CJPolicy = (() => {
       autoPauses,
       holds: holding.holds,
       holdSuppress: holding.suppress,
+      live: live.live,
+      presenting: live.presenting,
       // A sign-in page by its shape alone, in the frame or its top page (CJHolds.structuralSignin).
       structuralSignin: CJHolds.structuralSignin(frameUrl) || CJHolds.structuralSignin(top),
       tab: record && flagsApply(record, hint)
@@ -125,5 +130,19 @@ const CJPolicy = (() => {
     return CookieJarPolicy.decide(await inputFor(tabId));
   }
 
-  return { getPrefs, getPausedDomains, forFrame, forTab };
+  // The holds that change nothing on the page (spec 5.3): a live session's and presenting.
+  const LIVE_HOLDS = new Set(['live-session', 'presenting']);
+
+  // Whether a decision's reasons are only live holds (task-12-additions item 1): at least
+  // one reason sets the mode, and every reason that does is live-session or presenting. A
+  // reason that sets no mode (cookies-off-by-you) does not count. Then an engine report
+  // (CJEngine, R57's exception PC26) or a page back from the back/forward cache
+  // (CJEngine.onRestore) keeps its engine styles, and the covered-page check still runs
+  // (CJPageCheck, R4).
+  function onlyLiveHolds(reasons) {
+    const setting = (Array.isArray(reasons) ? reasons : []).filter((r) => r && CookieJarPolicy.setsMode(r.reason));
+    return setting.length > 0 && setting.every((r) => LIVE_HOLDS.has(r.reason));
+  }
+
+  return { getPrefs, getPausedDomains, forFrame, forTab, onlyLiveHolds };
 })();

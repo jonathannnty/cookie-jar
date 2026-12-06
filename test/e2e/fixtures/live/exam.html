@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Exam</title>
+<!-- A proctored exam (story A4) that records "exited fullscreen": startExam(), from [Start
+     the exam], puts the page in fullscreen, and 5 s later a Truyo-shaped consent banner,
+     which the engine's "truyo" rule knows, comes in. setTracker() sets a tracker-named
+     cookie on the site. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; background: #fff; }
+  main { padding: 24px; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Final exam</h1>
+  <p>Leaving fullscreen or switching tabs is recorded.</p>
+  <button id="start">Start the exam</button>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  function insertBanner() {
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  }
+
+  function setTracker() {
+    document.cookie = '_fbp=fb.1.exam; path=/; max-age=31536000';
+  }
+
+  async function startExam() {
+    await document.documentElement.requestFullscreen();
+    window.__fullscreenAt = Date.now();
+    setTimeout(insertBanner, 5000);
+  }
+
+  document.getElementById('start').addEventListener('click', startExam);
+</script>
+</body>
+</html>

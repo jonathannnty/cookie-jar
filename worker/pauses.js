@@ -280,19 +280,19 @@ const CJPauses = (() => {
   // What Cookie Jar holds back from deletion in cookie store storeId ('0' is the
   // regular one; any other is incognito's), in CookieJarPolicy.cookieHeld's shape: the
   // paused sites; the sites of the frames those pauses reach (G4); the top sites of
-  // tabs whose state is unknown, and the sites held for a sign-in (CJHolds), whose own
-  // cookies and those partitioned under them are held; whether local sites run; and
-  // whether Cookie Jar is snoozed, which holds every cookie of every store. A store's
-  // cookies come only from its own tabs (regular ones for '0', incognito ones
-  // otherwise), and its holds from them, so only those count.
+  // tabs whose state is unknown, the sites held for a sign-in (CJHolds), and the top
+  // sites of live tabs (CJLive), whose own cookies and those partitioned under them are
+  // held; whether local sites run; and whether Cookie Jar is snoozed, which holds every
+  // cookie of every store. A store's cookies come only from its own tabs (regular ones
+  // for '0', incognito ones otherwise), and its holds from them, so only those count.
   async function heldState(storeId) {
     const incognito = storeId !== '0';
-    const [pausedSites, prefs, records, tabs, snoozeUntil, signinSites] = await Promise.all([
+    const [pausedSites, prefs, records, tabs, snoozeUntil, signinSites, liveSites] = await Promise.all([
       effective(incognito), CJPolicy.getPrefs(), CJState.get('session', 'tabs', {}), openTabs(), CJSnooze.until(),
-      CJHolds.heldSites(incognito),
+      CJHolds.heldSites(incognito), CJLive.heldSites(incognito),
     ]);
     const pausedFrameSites = new Set();
-    const narrowSites = new Set(signinSites);
+    const narrowSites = new Set([...signinSites, ...liveSites]);
     await Promise.all(tabs.filter((tab) => Boolean(tab.incognito) === incognito).map(async (tab) => {
       for (const f of await framesReached(tab.id, pausedSites)) pausedFrameSites.add(siteOf(f.url));
       const record = records[String(tab.id)];

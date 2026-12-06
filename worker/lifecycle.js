@@ -231,11 +231,12 @@ const CJLifecycle = (() => {
 
   // The welcome page, on a true first install only: no settings have arrived through
   // sync (Cookie Jar's sync area holds no key at all, whichever settings another device
-  // keeps there), the popup's first-open view has not been answered meanwhile, and no
-  // window is fullscreen or locked fullscreen. It opens in the background, and the
-  // first-open view is then marked as seen; otherwise nothing opens, and that view
-  // welcomes the person. Never rejects: a step that fails is logged, and the first-open
-  // view still welcomes.
+  // keeps there), the popup's first-open view has not been answered meanwhile, no
+  // window is fullscreen or locked fullscreen, and no live session is known (CJLive:
+  // the 5 s wait gives content.js, injected again at the first start, time to report a
+  // call already under way). It opens in the background, and the first-open view is
+  // then marked as seen; otherwise nothing opens, and that view welcomes the person.
+  // Never rejects: a step that fails is logged, and the first-open view still welcomes.
   async function welcome() {
     try {
       const [synced, notices, windows] = await Promise.all([
@@ -244,7 +245,7 @@ const CJLifecycle = (() => {
         chrome.windows.getAll(),
       ]);
       if (Object.keys(synced).length || (notices && notices.firstOpen)
-        || windows.some((win) => FULLSCREEN_STATES.has(win.state))) return;
+        || windows.some((win) => FULLSCREEN_STATES.has(win.state)) || await CJLive.anyLive()) return;
       await chrome.tabs.create({ url: chrome.runtime.getURL('fullpage/fullpage.html'), active: false });
       await CJState.update('local', 'notices', (stored) => ({ ...stored, firstOpen: 'shown' }));
     } catch (e) {
@@ -304,7 +305,8 @@ const CJLifecycle = (() => {
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
   // over: its pauses, resumes, automatic pauses, sign-in holds and suppressions go
-  // (CJHolds.purgeIncognito), and so does the note that a reload reset them. Never rejects.
+  // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
+  // and so does the note that a reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
@@ -313,6 +315,7 @@ const CJLifecycle = (() => {
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
         await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses']);
         await CJHolds.purgeIncognito();
+        await CJLive.purgeIncognito();
       });
     } catch (e) {
       console.warn('Cookie Jar: could not end the incognito session', e);

@@ -23,6 +23,7 @@ importScripts('./worker/pauses.js');
 importScripts('./worker/snooze.js');
 importScripts('./worker/cookies.js');
 importScripts('./worker/holds.js');
+importScripts('./worker/live.js');
 importScripts('./worker/pagecheck.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
@@ -40,10 +41,22 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await CJLifecycle.onInstalled(details);
 });
 
-// The last incognito window closed: that session's pauses and sign-in holds go (CJLifecycle).
+// The last incognito window closed: that session's pauses, sign-in holds and live-session
+// records go (CJLifecycle). A window in fullscreen that closes ends its presenting (CJLive).
 chrome.windows.onRemoved.addListener(async () => {
   await CJState.ready;
-  await CJLifecycle.onWindowRemoved();
+  await Promise.all([CJLifecycle.onWindowRemoved(), CJLive.onWindowsChanged()]);
+});
+
+// A window that enters or leaves fullscreen (its bounds change), or one that opens in it:
+// presenting follows the windows in fullscreen (CJLive).
+chrome.windows.onBoundsChanged.addListener(async () => {
+  await CJState.ready;
+  await CJLive.onWindowsChanged();
+});
+chrome.windows.onCreated.addListener(async () => {
+  await CJState.ready;
+  await CJLive.onWindowsChanged();
 });
 
 // ── Tab events ─────────────────────────────────────────────────────────────
@@ -61,12 +74,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
 // A closed tab: its navigation holds nothing back any more (CJCookies), its record and
 // count go (CJTabs), and so does its sign-in record; the holds it made stay (CJHolds).
+// Its live-session record goes, and its live hold with it (CJLive).
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
   CJCookies.onTabGone(tabId);
   const holding = CJHolds.onTabRemoved(tabId);
+  const live = CJLive.onTabRemoved(tabId);
   await CJTabs.onTabRemoved(tabId);
-  await holding;
+  await Promise.all([holding, live]);
 });
 
 // A top-level navigation starts: deletions for the tab's site and the one it goes
@@ -108,13 +123,15 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
 // replaced tab's navigation holds nothing back any more (CJCookies), the record moves
-// to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does.
+// to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does;
+// so does its live-session record (CJLive).
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   CJCookies.onTabGone(replacedTabId);
   const holding = CJHolds.onTabRemoved(replacedTabId);
+  const live = CJLive.onTabRemoved(replacedTabId);
   await CJTabs.onTabReplaced(replacedTabId, tabId);
-  await holding;
+  await Promise.all([holding, live]);
 });
 
 // Auto-reject turned off in sync preferences applies live: the engine's styles leave
@@ -137,8 +154,9 @@ const SIGNIN_SIGNALS = { LOGIN_SUBMIT: 'onLoginSubmit', AUTH_FORM: 'onAuthForm',
 
 // The engine's messages go to CJEngine, which answers by tabs.sendMessage, so
 // they get no response here; nor do content.js's reports (CONTENT_READY, to
-// CJLifecycle), page events, and sign-in signals (LOGIN_SUBMIT, AUTH_FORM and
-// POPUP_EVIDENCE, to CJHolds). A failure there is logged. All others go to CJMessages;
+// CJLifecycle), page events, sign-in signals (LOGIN_SUBMIT, AUTH_FORM and
+// POPUP_EVIDENCE, to CJHolds) and live states (LIVE_STATE, to CJLive). A failure
+// there is logged. All others go to CJMessages;
 // the channel stays open (return true) only for the types it answers, and every one of
 // them gets a reply: undefined when the handler fails (logged), so no sender waits for good.
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -159,6 +177,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     CJState.ready
       .then(() => CJEngine.onPageEvent(sender, msg.kind))
       .catch((e) => console.warn('Cookie Jar: page event failed', msg.kind, e));
+    return false;
+  }
+  if (type === 'LIVE_STATE') {
+    CJState.ready
+      .then(() => CJLive.onLiveState(sender, msg))
+      .catch((e) => console.warn('Cookie Jar: live state failed', e));
     return false;
   }
   if (Object.hasOwn(SIGNIN_SIGNALS, type)) {

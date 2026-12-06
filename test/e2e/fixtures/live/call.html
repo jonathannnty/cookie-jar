@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Weekly sync</title>
+<!-- A video call (story A5). [Join] starts a call on Chrome's fake camera (the scenario's
+     fake media flags; getUserMedia needs the page's origin treated as secure): its video
+     plays in the page, or, as the query says,
+       ?shadow=1  inside an open shadow root;
+       ?blank=1   inside an about:blank frame that the page fills by script;
+       ?srcdoc=1  inside an <iframe srcdoc>;
+       ?frame=1   inside a cross-site frame granted camera and microphone (call-frame.html on
+                  meet.test), whose own [Join] starts it.
+     4 s after the call starts, a Truyo-shaped consent banner, which the engine's "truyo"
+     rule knows, comes in. hangUp() ends the call: its tracks stop and its video goes, or
+     with ?frame=1, the frame goes. setTracker() sets a tracker-named cookie on the site. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  video, iframe { display: block; width: 320px; height: 240px; border: 0; background: #000; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Weekly sync</h1>
+  <p>By clicking Join, you consent to the recording.</p>
+  <button id="join">Join</button>
+  <div id="stage"></div>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  const params = new URLSearchParams(location.search);
+  const stage = document.getElementById('stage');
+  let stream = null;
+  let video = null;
+  let frame = null;
+
+  function insertBanner() {
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  }
+
+  function setTracker() {
+    document.cookie = '_fbp=fb.1.call; path=/; max-age=31536000';
+  }
+
+  // The call is under way: the banner comes 4 s later.
+  function started() {
+    window.__startedAt = Date.now();
+    setTimeout(insertBanner, 4000);
+  }
+
+  // The stream's video, playing in doc under parent.
+  function play(doc, parent) {
+    video = doc.createElement('video');
+    video.muted = true;
+    video.width = 320;
+    video.height = 240;
+    video.srcObject = stream;
+    parent.append(video);
+    return video.play();
+  }
+
+  // A frame in the page, as the query says, ready for the call's video.
+  if (params.has('blank')) {
+    frame = document.createElement('iframe');
+    stage.append(frame);
+    frame.contentDocument.body.innerHTML = '<p>Your camera</p>';
+  } else if (params.has('srcdoc')) {
+    frame = document.createElement('iframe');
+    frame.srcdoc = '<!DOCTYPE html><p>Your camera</p>';
+    stage.append(frame);
+  } else if (params.has('frame')) {
+    frame = document.createElement('iframe');
+    frame.allow = 'camera; microphone';
+    frame.src = `http://meet.test:${location.port}/live/call-frame.html`;
+    stage.append(frame);
+    addEventListener('message', (event) => { if (event.data === 'joined') started(); });
+  }
+
+  // With ?frame=1 the call is the frame's: its own [Join] starts it.
+  async function join() {
+    if (params.has('frame')) return;
+    stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    if (params.has('shadow')) {
+      const host = document.createElement('div');
+      stage.append(host);
+      await play(document, host.attachShadow({ mode: 'open' }));
+    } else if (frame) {
+      await play(frame.contentDocument, frame.contentDocument.body);
+    } else {
+      await play(document, stage);
+    }
+    started();
+  }
+
+  function hangUp() {
+    if (params.has('frame')) {
+      frame.remove();
+      return;
+    }
+    for (const track of stream.getTracks()) track.stop();
+    video.srcObject = null;
+    video.remove();
+  }
+
+  document.getElementById('join').hidden = params.has('frame');
+  document.getElementById('join').addEventListener('click', join);
+</script>
+</body>
+</html>

@@ -8,18 +8,12 @@
 // (chrome.runtime.reload()), and the new worker gets onInstalled 'update'.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from './server.js';
-import { prepareExtension, launch, tabIdOf, readTab, waitForState, waitForSettled } from './harness.js';
-import { listShipped } from '../../scripts/ship-list.mjs';
-
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-// The block in the <style> elements 1.1.2 added to pages.
-const HIDE_BLOCK = '{display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}';
-const ROOT_PAGE = '/root-classes.html?cls=show-cookie-banner&on=root';
+import {
+  prepareExtension, launch, tabIdOf, readTab, waitForState, waitForSettled, developerMode, reloadExtension, copyWorkingTree,
+  HIDE_BLOCK, ROOT_PAGE, legacyStyles, sheetHides, badgeOf, waitForBadge,
+} from './harness.js';
 
 let server;
 
@@ -31,62 +25,10 @@ after(async () => {
   await server?.close();
 });
 
-// Chromium disables an unpacked extension that reloads itself unless developer mode
-// is on, as it is for anyone who loads one by hand.
-async function developerMode(context) {
-  const page = await context.newPage();
-  try {
-    await page.goto('chrome://extensions/');
-    await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
-  } finally {
-    await page.close();
-  }
-}
-
-// Reloads the extension and resolves with its new worker. The extension's own pages (the
-// first-run tab) close first, and the worker calls chrome.runtime.reload() once this
-// evaluate has returned: else Chromium can start the new worker in the old one's renderer
-// process, and then refuses every extension API call from it ("No SW").
-async function reloadExtension(context, sw) {
-  for (const page of context.pages()) if (page.url().startsWith('chrome-extension://')) await page.close();
-  const next = context.waitForEvent('serviceworker', { timeout: 20000 });
-  await sw.evaluate(() => { setTimeout(() => chrome.runtime.reload(), 100); });
-  return next;
-}
-
 async function open(context, host, pagePath) {
   const page = await context.newPage();
   await page.goto(server.url(host, pagePath));
   return page;
-}
-
-// 1.1.2's <style> elements in the page.
-const legacyStyles = (page) => page.evaluate((block) => (
-  [...document.querySelectorAll('style:not([id])')].filter((s) => s.textContent.includes(block)).length), HIDE_BLOCK);
-
-// Whether 1.1.2's stylesheet (insertCSS, origin USER) still hides a cookie banner: a new
-// element with a class it hides, measured at once, before 1.1.2's leftover script can
-// hide it with inline styles. Read once no 1.1.2 <style> element is left in the page.
-const sheetHides = (page) => page.evaluate(() => {
-  const probe = document.createElement('div');
-  probe.className = 'cookie-banner';
-  document.body.appendChild(probe);
-  const hidden = getComputedStyle(probe).display === 'none';
-  probe.remove();
-  return hidden;
-});
-
-const badgeOf = (sw, tabId) => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
-
-// Polls the tab's badge text until ok(text); the badge follows a record change a moment later.
-async function waitForBadge(sw, tabId, ok, timeout = 5000) {
-  const deadline = Date.now() + timeout;
-  for (;;) {
-    const text = await badgeOf(sw, tabId);
-    if (ok(text)) return text;
-    if (Date.now() >= deadline) throw new Error(`Timed out waiting on the badge of tab ${tabId}; it reads ${JSON.stringify(text)}`);
-    await sleep(100);
-  }
 }
 
 test('update-cleanup: tabs open on 1.1.2 lose its styles, and ask for a reload where its hiding remains', { timeout: 150000 }, async (t) => {
@@ -115,13 +57,7 @@ test('update-cleanup: tabs open on 1.1.2 lose its styles, and ask for a reload w
   }, HIDE_BLOCK);
 
   // The update: the extension's files become the working tree's, then it reloads.
-  for (const entry of fs.readdirSync(dir)) {
-    fs.rmSync(path.join(dir, entry), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  }
-  for (const file of listShipped(REPO)) {
-    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-    fs.copyFileSync(path.join(REPO, file), path.join(dir, file));
-  }
+  copyWorkingTree(dir);
   const reloadedAt = Date.now();
   const sw = await reloadExtension(context, ctx.sw);
   assert.equal(await sw.evaluate(() => typeof CJLifecycle), 'object', 'the new version runs');

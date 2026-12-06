@@ -131,14 +131,17 @@ async function cleanUp(context, profile, extensionDir) {
 // open: a URL the browser's first tab starts loading at once, before the worker is
 // acquired, so the page is open when the worker first starts. Launch then also waits
 // for it to load, and gives that tab as `page` (null without open).
+// args: more Chromium flags (the fake media devices, say).
 // close() closes the browser and removes the profile and the prepared extension dir;
 // it never throws (see cleanUp).
-export async function launch({ extensionDir, withExtension = true, bfcache = false, firstRun = false, waitReady = true, open = null } = {}) {
+export async function launch({
+  extensionDir, withExtension = true, bfcache = false, firstRun = false, waitReady = true, open = null, args: extraArgs = [],
+} = {}) {
   if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
     throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
   }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cj-profile-'));
-  const args = ['--host-resolver-rules=MAP *.test 127.0.0.1'];
+  const args = ['--host-resolver-rules=MAP *.test 127.0.0.1', ...extraArgs];
   if (withExtension) args.unshift(`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`);
   const options = { channel: 'chromium', headless: true, args };
   if (bfcache) options.ignoreDefaultArgs = ['--disable-back-forward-cache'];
@@ -250,3 +253,87 @@ export function waitForSettled(sw, tabId, { timeout = 45000, stableMs = 1000 } =
     );
   }, { timeout });
 }
+
+// ── Updates and reloads (stories H1, H2) ───────────────────────────────────
+// The block in the <style> elements 1.1.2 added to pages.
+export const HIDE_BLOCK = '{display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;}';
+// An app whose root (#root) carries a cookie-ish class: 1.1.2 hides it with inline styles.
+export const ROOT_PAGE = '/root-classes.html?cls=show-cookie-banner&on=root';
+
+// Chromium disables an unpacked extension that reloads itself unless developer mode
+// is on, as it is for anyone who loads one by hand.
+export async function developerMode(context) {
+  const page = await context.newPage();
+  try {
+    await page.goto('chrome://extensions/');
+    await page.evaluate(() => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }));
+  } finally {
+    await page.close();
+  }
+}
+
+// Reloads the extension and resolves with its new worker. The extension's own pages (the
+// first-run tab) close first, and the worker calls chrome.runtime.reload() once this
+// evaluate has returned: else Chromium can start the new worker in the old one's renderer
+// process, and then refuses every extension API call from it ("No SW").
+export async function reloadExtension(context, sw) {
+  for (const page of context.pages()) if (page.url().startsWith('chrome-extension://')) await page.close();
+  const next = context.waitForEvent('serviceworker', { timeout: 20000 });
+  await sw.evaluate(() => { setTimeout(() => chrome.runtime.reload(), 100); });
+  return next;
+}
+
+// An update's files: the extension in dir (one from prepareExtension) becomes the working
+// tree's shipped files. Chrome then reloads it (reloadExtension), and the new worker gets
+// onInstalled 'update'.
+export function copyWorkingTree(dir) {
+  for (const entry of fs.readdirSync(dir)) removeDir(path.join(dir, entry));
+  for (const file of listShipped(REPO)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.copyFileSync(path.join(REPO, file), path.join(dir, file));
+  }
+}
+
+// 1.1.2's <style> elements in the page.
+export const legacyStyles = (page) => page.evaluate((block) => (
+  [...document.querySelectorAll('style:not([id])')].filter((s) => s.textContent.includes(block)).length), HIDE_BLOCK);
+
+// Whether 1.1.2's stylesheet (insertCSS, origin USER) still hides a cookie banner: a new
+// element with a class it hides, measured at once, before 1.1.2's leftover script can
+// hide it with inline styles. Read once no 1.1.2 <style> element is left in the page.
+export const sheetHides = (page) => page.evaluate(() => {
+  const probe = document.createElement('div');
+  probe.className = 'cookie-banner';
+  document.body.appendChild(probe);
+  const hidden = getComputedStyle(probe).display === 'none';
+  probe.remove();
+  return hidden;
+});
+
+export const badgeOf = (sw, tabId) => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+
+// Polls the tab's badge text until ok(text); the badge follows a record change a moment later.
+export async function waitForBadge(sw, tabId, ok, timeout = 5000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const text = await badgeOf(sw, tabId);
+    if (ok(text)) return text;
+    if (Date.now() >= deadline) throw new Error(`Timed out waiting on the badge of tab ${tabId}; it reads ${JSON.stringify(text)}`);
+    await sleep(100);
+  }
+}
+
+// ── The popup ──────────────────────────────────────────────────────────────
+// The popup, as a page in an inactive tab of the window whose active tab is page's, once
+// its status line shows; ctx is launch's. The caller closes it.
+export async function openPopup(ctx, page) {
+  await page.bringToFront();
+  const opened = ctx.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup/popup.html') });
+  await ctx.sw.evaluate(() => chrome.tabs.create({ url: chrome.runtime.getURL('popup/popup.html'), active: false }));
+  const popup = await opened;
+  await popup.waitForSelector('#statusRows .status-row');
+  return popup;
+}
+
+// The status line's texts, top first.
+export const statusOf = (popup) => popup.locator('#statusRows .status-text').allTextContents();
