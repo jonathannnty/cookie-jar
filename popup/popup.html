@@ -62,6 +62,21 @@
     <!-- The three rows (CookieJarRows.ROWS), rendered by popup.js -->
     <div class="toggle-list" id="rows"></div>
 
+    <!-- The fourth row: Snooze, in every tab of this Chrome profile. Its menu sits right
+         after its button; popup.js places it, shows the snooze's end on the button, and
+         labels Resume now. -->
+    <div class="snooze-row" id="snoozeRow">
+      <button type="button" class="snooze-btn" id="btnSnooze" aria-haspopup="menu" aria-expanded="false" popovertarget="snoozeMenu">Snooze…</button>
+      <div class="snooze-menu" id="snoozeMenu" popover="auto" role="menu" aria-labelledby="btnSnooze">
+        <button type="button" role="menuitem" tabindex="-1" data-choice="1h">1 hour</button>
+        <button type="button" role="menuitem" tabindex="-1" data-choice="3h">3 hours</button>
+        <button type="button" role="menuitem" tabindex="-1" data-choice="tomorrow">Until tomorrow</button>
+        <button type="button" role="menuitem" tabindex="-1" class="snooze-resume hidden" id="snoozeResume"></button>
+      </div>
+      <span class="snooze-scope">everywhere, in this Chrome profile</span>
+      <button type="button" class="info-btn" id="infoSnooze"><img src="../figma/svg/InfoIcon.svg" alt="Info"></button>
+    </div>
+
     <!-- First open: in place of the rows until "Got it" -->
     <section class="notice hidden" id="firstOpen" aria-labelledby="firstOpenTitle">
       <h2 class="notice-title" id="firstOpenTitle">Welcome to Cookie Jar</h2>
@@ -105,6 +120,7 @@
 <script src="../utils/prefs.js"></script>
 <script src="../utils/status-copy.js"></script>
 <script src="../utils/pref-rows.js"></script>
+<script src="../utils/snooze.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

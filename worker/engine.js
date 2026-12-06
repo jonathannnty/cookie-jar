@@ -20,6 +20,9 @@ const CJEngine = (() => {
   // then counts as not typing.
   const INPUT_TIMEOUT_MS = 500;
 
+  // The policy reasons a banner left alone for counts as 'holding' (standDownWhy).
+  const HOLDING = ['signin-page', 'signin-hold', 'live-session', 'presenting'];
+
   let compactRules = null;
 
   // The decisions under way, by documentId: one at a time for a document.
@@ -102,12 +105,18 @@ const CJEngine = (() => {
     await CJPageCheck.snapshot(tabId);
   }
 
-  // Why Cookie Jar stands down for the document at url, or null when it is active:
-  // 'paused' when the person paused the site, else the first reason.
+  // Why Cookie Jar stands down for the document at url, or null when it is active. In
+  // this order: 'snoozed' when the person snoozed Cookie Jar; 'paused' when they paused
+  // the site; 'holding' when Cookie Jar holds still for a sign-in, a call or a
+  // presentation; else the first reason.
   async function standDownWhy(tabId, url) {
     const { mode, reasons } = await CJPolicy.forFrame(tabId, url);
     if (mode === 'active') return null;
-    return reasons.some((r) => r.reason === 'paused-by-you') ? 'paused' : reasons[0].reason;
+    const has = (names) => reasons.some((r) => names.includes(r.reason));
+    if (has(['snoozed'])) return 'snoozed';
+    if (has(['paused-by-you'])) return 'paused';
+    if (has(HOLDING)) return 'holding';
+    return reasons[0].reason;
   }
 
   // Whether a document has seen the person type, as its content.js answers. One that

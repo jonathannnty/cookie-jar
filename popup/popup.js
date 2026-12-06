@@ -2,7 +2,8 @@
 
 // The popup: what Cookie Jar is doing on the active tab and why (the status line,
 // from GET_SITE_STATUS), with an action for each reason; the three rows, which act on
-// all sites (CookieJarRows); and "Something broken?". The tab is resolved once, and
+// all sites (CookieJarRows); Snooze, which stops Cookie Jar in every tab of the profile
+// for a while (CookieJarSnooze); and "Something broken?". The tab is resolved once, and
 // every message carries it. The popup is never an incognito page itself, even when
 // opened from an incognito window: incognito is the tab's, from the status.
 
@@ -15,6 +16,9 @@ const COOKIE_INFO = {
   },
   functional: {
     body: 'On all sites: functional cookies remember your preferences, like your language or layout, so you don\'t have to set them again every visit. Turn this off and Cookie Jar deletes them too.',
+  },
+  snooze: {
+    body: 'Snooze stops Cookie Jar in every tab of this Chrome profile: no banners answered, no cookies deleted. Use it for calls, presentations and screen mirroring that Cookie Jar cannot see.',
   },
 };
 
@@ -120,6 +124,8 @@ async function changeRow(id, checked) {
 // whose preference write fails says so, as a row does, and goes no further; the status
 // line then shows what is stored (runAction renders).
 const ACTIONS = {
+  // Ends the snooze in every tab; the snooze menu's Resume now runs it too.
+  'resume-now': () => bg({ type: 'UNSNOOZE' }),
   resume: () => bg({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
   'turn-back-on': (reason) => bg({ type: 'TURN_BACK_ON', tabId, reason }),
   'run-on-local-sites': async () => {
@@ -144,17 +150,23 @@ async function runAction(action, reason) {
   }
 }
 
+// Whether a status action gets a button: "Something broken?" is the one link on the
+// right, and an action the popup has no handler for gets none (its reason's text shows).
+const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
+
 // One row per reason, top first ('active' when there is none): the dot, the text and
-// the reason's actions. Each text knows whether other reasons show beside it. The rows
-// are in a live region, so they are replaced only when what they show changes.
-// "Something broken?" is the one link on the right, in every state.
+// the reason's actions. Each text knows whether other reasons show beside it, and the
+// reason's end, if it has one. The rows are in a live region, so they are replaced only
+// when what they show changes. "Something broken?" is the one link on the right, in
+// every state.
 function renderStatus() {
   const { mode, reasons, actions, site, incognito } = status;
-  const shown = reasons.length ? reasons.map((r) => r.reason) : ['active'];
-  const rows = shown.map((reason) => ({
+  const shown = reasons.length ? reasons : [{ reason: 'active', until: null }];
+  const now = Date.now();
+  const rows = shown.map(({ reason, until }) => ({
     reason,
-    text: CookieJarStatus.text(reason, { site, incognito, others: shown.length > 1 }),
-    actions: actions.filter((a) => a.reason === reason && a.action !== 'something-broken').map((a) => a.action),
+    text: CookieJarStatus.text(reason, { site, incognito, others: shown.length > 1, until, now }),
+    actions: actions.filter((a) => a.reason === reason && hasButton(a.action)).map((a) => a.action),
   }));
   const rowsKey = JSON.stringify([mode, rows]);
   if (rowsKey !== shownRows) {
@@ -205,7 +217,7 @@ async function siteLabel({ site, url }) {
 // shows: it can pause the site all the same.
 async function render() {
   const seq = ++renders;
-  const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId }), renderRows()]);
+  const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId }), renderRows(), renderSnooze()]);
   if (seq !== renders) return;
   if (!next) {
     byId('btnBroken').classList.remove('hidden');
@@ -251,6 +263,124 @@ chrome.storage.onChanged.addListener((changes, area) => {
   recordTimer = setTimeout(render, 200);
 });
 
+// ── Snooze (every tab of this Chrome profile) ──────────
+// A menu button: 1 hour, 3 hours or until tomorrow, and Resume now while snoozed. The
+// worker keeps the snooze (SNOOZE, UNSNOOZE); the popup reads its end from storage, as
+// the worker does, so the row shows it on any page, the worker answering or not.
+const snoozeBtn = byId('btnSnooze');
+const snoozeMenu = byId('snoozeMenu');
+// The button's label while not snoozed, "Snooze…", as the markup gives it.
+const SNOOZE_LABEL = snoozeBtn.textContent;
+// The room the menu keeps from its button and from the edges of the popup.
+const MENU_GAP = 4;
+
+// The snooze's end while one runs, else null. A junk value, or one past, is no snooze
+// (CookieJarSnooze.activeUntil), so only a finite end is ever shown.
+async function snoozedUntil() {
+  try {
+    const { snoozeUntil } = await chrome.storage.local.get('snoozeUntil');
+    return CookieJarSnooze.activeUntil(snoozeUntil, Date.now());
+  } catch {
+    return null;
+  }
+}
+
+// "Snooze…", or "Snoozed until 14:32" while snoozed; Resume now is in the menu only then.
+async function renderSnooze() {
+  const until = await snoozedUntil();
+  snoozeBtn.textContent = until === null ? SNOOZE_LABEL : `Snoozed until ${CookieJarStatus.clock(until, Date.now())}`;
+  byId('snoozeResume').classList.toggle('hidden', until === null);
+}
+
+// A length from the menu: the snooze runs until then, in every tab. One that gets no
+// answer, or is refused, says so.
+async function snoozeFor(choice) {
+  try {
+    const reply = await bg({ type: 'SNOOZE', until: CookieJarSnooze.untilFor(choice, Date.now()) });
+    if (!reply) toast(NO_REPLY);
+    else if (!reply.ok) toast(NOT_SAVED);
+  } finally {
+    await render();
+  }
+}
+
+// The menu's items that show now.
+const menuItems = () => [...snoozeMenu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.classList.contains('hidden'));
+
+// A keyboard open enters the menu; a pointer open leaves focus on the button. The
+// button opens the menu itself (popovertarget), and a click that Enter, Space or
+// ArrowDown makes has no click count.
+let enterOnOpen = false;
+snoozeBtn.addEventListener('click', (event) => { enterOnOpen = event.detail === 0; });
+
+// ArrowDown on the button opens the menu if it is closed, and enters it at once, so a
+// key pressed straight after it lands in the menu.
+snoozeBtn.addEventListener('keydown', (event) => {
+  if (event.key !== 'ArrowDown') return;
+  event.preventDefault();
+  if (!snoozeMenu.matches(':popover-open')) snoozeBtn.click();
+  menuItems()[0].focus();
+});
+
+// The menu opens above its button, at the foot of the popup, in the height there is
+// room for. Placed before it shows, so it never shows anywhere else first.
+snoozeMenu.addEventListener('beforetoggle', (event) => {
+  if (event.newState !== 'open') return;
+  const rect = snoozeBtn.getBoundingClientRect();
+  snoozeMenu.style.left = `${Math.max(MENU_GAP, rect.left)}px`;
+  snoozeMenu.style.bottom = `${window.innerHeight - rect.top + MENU_GAP}px`;
+  snoozeMenu.style.maxHeight = `${Math.max(0, rect.top - 2 * MENU_GAP)}px`;
+});
+
+// aria-expanded follows the menu, set here only. A keyboard open enters the menu here,
+// unless focus has left the button since.
+snoozeMenu.addEventListener('toggle', (event) => {
+  const open = event.newState === 'open';
+  snoozeBtn.setAttribute('aria-expanded', String(open));
+  if (open && enterOnOpen && document.activeElement === snoozeBtn) menuItems()[0].focus();
+  enterOnOpen = false;
+});
+
+// In the menu, ArrowDown and ArrowUp move through the items that show, round the ends,
+// and Home and End go to the first and the last. Escape closes it, as the browser
+// closes any popover, and focus goes back to the button.
+snoozeMenu.addEventListener('keydown', (event) => {
+  const items = menuItems();
+  const last = items.length - 1;
+  const at = items.indexOf(document.activeElement);
+  const next = { ArrowDown: at < last ? at + 1 : 0, ArrowUp: at > 0 ? at - 1 : last, Home: 0, End: last }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  items[next].focus();
+});
+
+// The item under the pointer is the focused one.
+snoozeMenu.addEventListener('pointermove', (event) => {
+  const item = event.target.closest('[role="menuitem"]');
+  if (item && item !== document.activeElement) item.focus();
+});
+
+// An item chosen: the menu closes, which gives focus back to the button, and the snooze
+// starts, or ends with Resume now.
+snoozeMenu.addEventListener('click', (event) => {
+  const item = event.target.closest('[role="menuitem"]');
+  if (!item) return;
+  snoozeMenu.hidePopover();
+  if (item.dataset.choice) snoozeFor(item.dataset.choice);
+  else runAction('resume-now', 'snoozed');
+});
+
+// Focus that leaves the menu and its button (Tab, say) closes the menu.
+document.addEventListener('focusin', (event) => {
+  if (snoozeMenu.matches(':popover-open') && !snoozeMenu.contains(event.target) && event.target !== snoozeBtn) {
+    snoozeMenu.hidePopover();
+  }
+});
+
+const snoozeInfo = byId('infoSnooze');
+snoozeInfo.addEventListener('mouseenter', () => showPopover('snooze', snoozeInfo));
+snoozeInfo.addEventListener('mouseleave', hidePopover);
+
 // ── One-time notices ───────────────────────────────────
 // The first-open view, then the notice that banners stay visible, each in place of
 // the rows until it is answered.
@@ -261,6 +391,7 @@ async function renderNotices() {
   byId('firstOpen').classList.toggle('hidden', !firstOpen);
   byId('noticeBanners').classList.toggle('hidden', !bannersVisible);
   byId('rows').classList.toggle('hidden', firstOpen || bannersVisible);
+  byId('snoozeRow').classList.toggle('hidden', firstOpen || bannersVisible);
 }
 
 async function noticeShown(key) {
@@ -356,7 +487,7 @@ function showPopover(cat, btn) {
   popover.classList.add('visible');
 
   requestAnimationFrame(() => {
-    const row   = btn.closest('.toggle-row');
+    const row   = btn.closest('.toggle-row, .snooze-row');
     const rect  = row.getBoundingClientRect();
     const popH  = popover.offsetHeight;
     const viewH = window.innerHeight;
@@ -394,6 +525,7 @@ byId('btnFullPage').addEventListener('click', () => {
   const brokenLabel = CookieJarStatus.actionLabel('something-broken');
   byId('btnBroken').textContent = brokenLabel;
   byId('brokenTitle').textContent = brokenLabel;
+  byId('snoozeResume').textContent = CookieJarStatus.actionLabel('resume-now');
   buildRows();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab ? tab.id : null;

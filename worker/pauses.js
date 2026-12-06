@@ -7,9 +7,9 @@
 // resumed in incognito is lifted for that incognito session only, in session
 // `incognitoResumes`: nothing learned in incognito is written to disk. 1.1.2's sync
 // `pausedDomains` still counts, and is kept for devices on 1.1.2. Each change is one
-// task on the writer. A pause, or auto-reject turned off, takes the engine's own
-// style elements (style#autoconsent-*) out of the pages it covers; nothing else on a
-// page is touched.
+// task on the writer. A pause, a snooze (CJSnooze), or auto-reject turned off, takes
+// the engine's own style elements (style#autoconsent-*) out of the pages it covers;
+// nothing else on a page is touched.
 const CJPauses = (() => {
   const P = CookieJarPauses;
   const { listOf } = P;
@@ -259,6 +259,12 @@ const CJPauses = (() => {
     await removeEngineStyles(tabId, (await framesReached(tabId, sites)).map((f) => f.documentId));
   }
 
+  // A snooze (CJSnooze): the engine's style elements leave every frame of every open
+  // tab, regular and incognito. A tab that cannot be scripted is skipped.
+  async function removeEngineStylesEverywhere() {
+    await Promise.all((await openTabs()).map((tab) => removeEngineStyles(tab.id, 'all')));
+  }
+
   const autoRejectOn = (prefs) => Boolean(CookiePrefs.mergePrefs(prefs).autoConsent.enabled);
 
   // storage.onChanged. Auto-reject turned off applies live (G3): engine styles leave
@@ -273,13 +279,13 @@ const CJPauses = (() => {
   // What Cookie Jar holds back from deletion in cookie store storeId ('0' is the
   // regular one; any other is incognito's), in CookieJarPolicy.cookieHeld's shape: the
   // paused sites; the sites of the frames those pauses reach (G4); the top sites of
-  // tabs whose state is unknown; and whether local sites run. A store's cookies come
-  // only from its own tabs (regular ones for '0', incognito ones otherwise), so only
-  // those count.
+  // tabs whose state is unknown; whether local sites run; and whether Cookie Jar is
+  // snoozed, which holds every cookie of every store. A store's cookies come only from
+  // its own tabs (regular ones for '0', incognito ones otherwise), so only those count.
   async function heldState(storeId) {
     const incognito = storeId !== '0';
-    const [pausedSites, prefs, records, tabs] = await Promise.all([
-      effective(incognito), CJPolicy.getPrefs(), CJState.get('session', 'tabs', {}), openTabs(),
+    const [pausedSites, prefs, records, tabs, snoozeUntil] = await Promise.all([
+      effective(incognito), CJPolicy.getPrefs(), CJState.get('session', 'tabs', {}), openTabs(), CJSnooze.until(),
     ]);
     const pausedFrameSites = new Set();
     const narrowSites = new Set();
@@ -290,11 +296,13 @@ const CJPauses = (() => {
       const site = record && record.unknown ? (record.topSite || siteOf(tab.url)) : null;
       if (site) narrowSites.add(site);
     }));
-    return { pausedSites, pausedFrameSites, narrowSites, runOnLocalSites: prefs.runOnLocalSites === true };
+    return {
+      pausedSites, pausedFrameSites, narrowSites, runOnLocalSites: prefs.runOnLocalSites === true, snoozed: snoozeUntil !== null,
+    };
   }
 
   return {
     migrate, effective, list, pause, resume, importSites, removeEngineStyles, removeEngineStylesForSite,
-    removeEngineStylesForTopSite, removeEngineStylesInPausedFrames, onStorageChanged, heldState,
+    removeEngineStylesForTopSite, removeEngineStylesInPausedFrames, removeEngineStylesEverywhere, onStorageChanged, heldState,
   };
 })();

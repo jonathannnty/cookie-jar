@@ -160,10 +160,11 @@ test('auto-reject turned off after init leaves a later banner alone', async () =
   assert.deepEqual([doc.engine.state, doc.leftAlone], ['left-alone', 'banners-off-by-you']);
 });
 
-test("a banner on a page that stands down is left alone: 'paused', or the top reason", async () => {
+test("a banner on a page that stands down is left alone: 'paused', 'holding', or the top reason", async () => {
   const cases = [
     { url: 'http://localhost:3000/', expect: 'local-site' },
-    { url: 'https://accounts.google.com/signin', expect: 'signin-page' },
+    // On a sign-in page Cookie Jar holds still (snooze.test.js has 'snoozed' first).
+    { url: 'https://accounts.google.com/signin', expect: 'holding' },
     { url: TOP_URL, flags: { needsReload: true }, expect: 'needs-reload' },
     // 'needs-reload' is the top reason here, but a pause by the person names it.
     { url: TOP_URL, flags: { needsReload: true }, sync: { pausedDomains: ['shop.example'] }, expect: 'paused' },

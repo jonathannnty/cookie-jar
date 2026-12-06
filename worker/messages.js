@@ -69,7 +69,7 @@ const CJMessages = (() => {
   }
 
   // Why a banner was left alone, in the order spec 5.9 names them.
-  const LEFT_ALONE = ['typing', 'paused'];
+  const LEFT_ALONE = ['typing', 'paused', 'snoozed', 'holding'];
 
   // The notes under the status line: each reason a banner on the page was left alone
   // for; while the site is paused, the other sites the tab's frames show now
@@ -150,6 +150,11 @@ const CJMessages = (() => {
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.
     IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),
+    // The snooze, one record for every tab of the profile, from any window, incognito
+    // too (CJSnooze). Like a pause, each is queued on the writer as the message arrives.
+    // SNOOZE {until}: {ok: true, until}, or {ok: false} for an end outside the window.
+    SNOOZE: (msg) => CJSnooze.snooze(msg.until),
+    UNSNOOZE: () => CJSnooze.unsnooze(),
   };
 
   // The types answered here. Any other message (CONTENT_READY, PAGE_EVENT, ...) gets no reply.
