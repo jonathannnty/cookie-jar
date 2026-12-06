@@ -2,7 +2,8 @@
 // A4, A5, A7 and A8): pure helpers that tell which tracks and states count as live, and DOM
 // readers that only read (test/lint-content.test.js holds the file to that). The readers find
 // every media element and allow-carrying frame of the light tree with querySelectorAll, and
-// those inside open shadow roots with a walk that stops after 2,000 elements.
+// those inside open shadow roots with a walk that searches at most 50,000 light elements for
+// shadow hosts and visits at most 2,000 elements inside shadow trees.
 // Injected after utils/login-signals.js and before content.js, into the same isolated world;
 // one IIFE that sets CookieJarLive once, so a second injection changes nothing.
 (() => {
@@ -25,8 +26,10 @@
   const CANVAS_LABEL = /^[A-Za-z0-9+/]{86}==$/;
   // LIVE_STATE's kinds, in this order.
   const KINDS = ['fullscreen', 'pointer-lock', 'pip', 'media', 'frame-allow'];
-  // How many elements a walk through open shadow roots visits at most.
+  // How many elements inside open shadow trees a walk visits at most.
   const MAX_ELEMENTS = 2000;
+  // How many light-tree elements a walk searches for shadow hosts at most.
+  const HOST_SEARCH_LIMIT = 50000;
   const MEDIA = new Set(['video', 'audio']);
 
   // How many scans this frame has run: mediaIn's calls, one in each of content.js's scans.
@@ -101,11 +104,15 @@
 
   // ── DOM readers ────────────────────────────────────────────────────────────
 
-  // Walks root's tree in tree order, each element's open shadow tree before its children,
-  // and calls onShadowElement(el) for each element inside a shadow tree. Stops after visiting
-  // limit elements, light or shadow.
+  // Walks root's tree in document order, each element's open shadow tree before its children,
+  // and calls onShadowElement(el) for each element inside a shadow tree. Two bounds: it
+  // searches at most HOST_SEARCH_LIMIT light-tree elements for shadow hosts, and visits at
+  // most limit elements inside shadow trees, nested ones included. A light element is never
+  // taken from the stack before the shadow trees found ahead of it, so the walk can stop at
+  // either bound.
   function walkShadowTrees(root, limit, onShadowElement) {
-    let left = limit;
+    let lightLeft = HOST_SEARCH_LIMIT;
+    let shadowLeft = limit;
     const stack = [[root, false]];
     while (stack.length) {
       const [node, inShadow] = stack.pop();
@@ -114,8 +121,12 @@
         if (node.firstElementChild) stack.push([node.firstElementChild, inShadow]); // a document
         continue;
       }
-      if (left-- <= 0) return;
-      if (inShadow) onShadowElement(node);
+      if (inShadow) {
+        if (shadowLeft-- <= 0) return;
+        onShadowElement(node);
+      } else if (lightLeft-- <= 0) {
+        return;
+      }
       if (node.firstElementChild) stack.push([node.firstElementChild, inShadow]);
       const shadow = node.shadowRoot;
       if (shadow && shadow.firstElementChild) stack.push([shadow.firstElementChild, true]);
@@ -123,7 +134,8 @@
   }
 
   // Every video and audio element in root's light tree (querySelectorAll, unbounded), then
-  // those in its open shadow trees, as far as a walk of limit elements reaches.
+  // those in its open shadow trees, within the walk's two bounds (limit for the elements
+  // inside shadow trees).
   function mediaIn(root, limit = MAX_ELEMENTS) {
     scans++;
     const found = [...root.querySelectorAll('video, audio')];
@@ -145,5 +157,5 @@
   // How many scans this frame has run. Only perf-budget's typing variant reads it.
   const scanCount = () => scans;
 
-  globalThis.CookieJarLive = { trackKind, isLiveMedia, allowGrants, state, mediaIn, framesWithAllow, scanCount };
+  globalThis.CookieJarLive = { trackKind, isLiveMedia, allowGrants, state, mediaIn, framesWithAllow, scanCount, HOST_SEARCH_LIMIT };
 })();

@@ -143,7 +143,16 @@ function mediaElement(dom, tag, tracks, { width = 640, height = 480, paused = fa
   return Object.assign(dom.el(tag), { srcObject: { getTracks: () => tracks }, paused, muted, volume, getBoundingClientRect: () => ({ width, height }) });
 }
 
-const htmlWith = (dom, ...children) => dom.el('html', { children: [dom.el('body', { children })] });
+// html whose body holds these children: an array (htmlOf), for pages too large to pass as
+// arguments, or the arguments themselves (htmlWith).
+const htmlOf = (dom, children) => dom.el('html', { children: [dom.el('body', { children })] });
+const htmlWith = (dom, ...children) => htmlOf(dom, children);
+// A document of the fake DOM whose root element is html, for the readers alone.
+function documentOf(dom, html) {
+  const { document } = dom.page(html);
+  document.querySelectorAll = (selector) => select(html, selector);
+  return document;
+}
 const LIVE = (kinds, display = false) => ({ type: 'LIVE_STATE', active: true, kinds, display });
 const MEDIA = LIVE(['media']);
 const ENDED = { type: 'LIVE_STATE', active: false, kinds: [], display: false };
@@ -395,42 +404,81 @@ test('LIVE_STATE goes 500 ms after a change and every 10 s while active; never w
 
 test('every light-DOM video and audio is found; the shadow-root walk stops at 2000 elements', () => {
   const dom = createDom();
-  // In tree order, counting each element the walk visits: html (1), body (2), a host (3)
-  // whose shadow tree holds a video (4) and a host (5) with an audio in its own (6); 1,992
-  // empty divs (7 to 1998); a host (1999) whose shadow tree holds a video at 2,000 and one at
-  // 2,001; then 3,000 media elements in the light tree.
+  // Only elements inside shadow trees count, in tree order: a host whose shadow tree holds a
+  // video (1) and a span (2) with an audio in its own (3); 2,500 light divs, which do not
+  // count; a host whose shadow tree holds 1,996 divs (4 to 1,999); a host whose shadow tree
+  // holds a video at 2,000 and one at 2,001; then 3,000 media elements in the light tree.
   const videoA = dom.el('video');
   const audioB = dom.el('audio');
   const hostA = dom.el('div', { shadow: [videoA, dom.el('span', { shadow: [audioB] })] });
+  const hostB = dom.el('div', { shadow: Array.from({ length: 1996 }, () => dom.el('div')) });
   const at2000 = dom.el('video');
   const at2001 = dom.el('video');
   const hostC = dom.el('div', { shadow: [at2000, at2001] });
   const light = Array.from({ length: 3000 }, (_, i) => dom.el(i % 2 ? 'audio' : 'video'));
-  const fillers = Array.from({ length: 1992 }, () => dom.el('div'));
-  const html = htmlWith(dom, hostA, ...fillers, hostC, ...light);
-  const { document } = dom.page(html);
-  document.querySelectorAll = (selector) => select(html, selector);
+  const lightDivs = Array.from({ length: 2500 }, () => dom.el('div'));
+  const document = documentOf(dom, htmlOf(dom, [hostA, ...lightDivs, hostB, hostC, ...light]));
 
   const found = L.mediaIn(document);
   assert.equal(new Set(found).size, found.length, 'each once');
   assert.deepEqual(found.slice(0, 3000), light, 'every light-DOM media element, first, in tree order');
-  assert.deepEqual(found.slice(3000), [videoA, audioB, at2000], 'then the shadow trees, as far as element 2,000');
-  assert.deepEqual(L.mediaIn(document, 5).slice(3000), [videoA], 'a smaller limit: element 5');
+  assert.deepEqual(found.slice(3000), [videoA, audioB, at2000], 'then the shadow trees, as far as their element 2,000');
+  assert.deepEqual(L.mediaIn(document, 2).slice(3000), [videoA], 'a limit of 2 ends at the span');
+  assert.deepEqual(L.mediaIn(document, 3).slice(3000), [videoA, audioB], 'a nested shadow tree counts too');
 
   // framesWithAllow walks the same way, for iframes with an allow attribute.
   const light2 = [dom.el('iframe', { attrs: { allow: 'camera' } }), dom.el('iframe'), dom.el('iframe', { attrs: { allow: '' } })];
   const early = dom.el('iframe', { attrs: { allow: 'microphone' } });
+  const at2000Frame = dom.el('iframe', { attrs: { allow: 'camera' } });
   const late = dom.el('iframe', { attrs: { allow: 'microphone' } });
-  const html2 = htmlWith(dom,
-    dom.el('div', { shadow: [early, dom.el('iframe')] }),
-    ...Array.from({ length: 1996 }, () => dom.el('div')),
-    dom.el('div', { shadow: [late] }),
-    ...light2);
-  const page2 = dom.page(html2);
-  page2.document.querySelectorAll = (selector) => select(html2, selector);
-  // html (1), body (2), host (3), early (4), its sibling (5), divs (6 to 2001), the late host past 2,000.
-  assert.deepEqual(L.framesWithAllow(page2.document), [light2[0], light2[2], early]);
-  assert.deepEqual(L.framesWithAllow(page2.document, 3), [light2[0], light2[2]]);
+  const document2 = documentOf(dom, htmlOf(dom, [
+    dom.el('div', { shadow: [early, dom.el('iframe')] }), // 1 and 2
+    ...Array.from({ length: 2500 }, () => dom.el('div')),
+    dom.el('div', { shadow: [...Array.from({ length: 1997 }, () => dom.el('div')), at2000Frame, late] }), // 3 to 2,001
+    ...light2,
+  ]));
+  assert.deepEqual(L.framesWithAllow(document2), [light2[0], light2[2], early, at2000Frame]);
+  assert.deepEqual(L.framesWithAllow(document2, 1), [light2[0], light2[2], early]);
+});
+
+test('a shadow host after 5,000 light elements is still searched, and its media and allow-frames are found', async () => {
+  const dom = createDom();
+  // A call widget appended at the end of a large page, as call SDKs append theirs.
+  const tile = dom.el('video');
+  const frame = dom.el('iframe', { attrs: { allow: 'camera; microphone' } });
+  const widget = dom.el('call-widget', { shadow: [tile, frame] });
+  const document = documentOf(dom, htmlOf(dom, [...Array.from({ length: 5000 }, () => dom.el('div')), widget]));
+  assert.deepEqual(L.mediaIn(document), [tile]);
+  assert.deepEqual(L.framesWithAllow(document), [frame]);
+
+  // content.js reports the call in it.
+  const call = mediaElement(dom, 'video', [track('remoteVideo')]);
+  const callFrame = dom.el('iframe', { attrs: { allow: 'camera; microphone' } });
+  const callWidget = dom.el('call-widget', { shadow: [call, callFrame] });
+  const page = livePage(dom, htmlOf(dom, [...Array.from({ length: 5000 }, () => dom.el('div')), callWidget]), { hasBeenActive: true });
+  await page.clock.advance(500);
+  assert.deepEqual(page.sent(), [LIVE(['media', 'frame-allow'])]);
+});
+
+test('the light search for shadow hosts stops at HOST_SEARCH_LIMIT elements', () => {
+  assert.equal(L.HOST_SEARCH_LIMIT, 50000);
+  const dom = createDom();
+  // Light elements in tree order: html (1), body (2), divs (3 to 49,999), a host at 50,000,
+  // searched, and a host at 50,001, not; then a video and a frame in the light tree, which
+  // querySelectorAll finds however late they come.
+  const inVideo = dom.el('video');
+  const inFrame = dom.el('iframe', { attrs: { allow: 'camera' } });
+  const lateVideo = dom.el('video');
+  const lateFrame = dom.el('iframe', { attrs: { allow: 'microphone' } });
+  const document = documentOf(dom, htmlOf(dom, [
+    ...Array.from({ length: L.HOST_SEARCH_LIMIT - 3 }, () => dom.el('div')),
+    dom.el('div', { shadow: [inVideo, inFrame] }),
+    dom.el('div', { shadow: [dom.el('video'), dom.el('iframe', { attrs: { allow: 'camera' } })] }),
+    lateVideo,
+    lateFrame,
+  ]));
+  assert.deepEqual(L.mediaIn(document), [lateVideo, inVideo]);
+  assert.deepEqual(L.framesWithAllow(document), [lateFrame, inFrame]);
 });
 
 test('content.js injected into a page whose call already plays sends LIVE_STATE within 1 s', async () => {
