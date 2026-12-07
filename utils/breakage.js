@@ -125,23 +125,21 @@ const CookieJarBreakage = (() => {
     return cookies.filter((c) => starts.has(c.site) && c.at >= starts.get(c.site));
   }
 
-  // The sites of the counted visits that are in no cycle yet: visited once, and neither the
-  // site the tab is on nor the one it came from. A looping site is visited again and again.
-  function bystanders(chain, at) {
-    const visits = countedVisits(chain, at);
-    const lastTwo = new Set(visits.slice(-2).map((c) => c.site));
-    const sites = visits.map((c) => c.site);
-    return new Set(sites.filter((site) => !lastTwo.has(site) && sites.indexOf(site) === sites.lastIndexOf(site)));
+  // The sites the tab has left behind: MAX_CYCLE_SITES or more counted visits have followed
+  // their last one. In a cycle of 2 or 3 sites, at most 2 visits pass before a site's next.
+  function leftBehind(chain, at) {
+    const sites = countedVisits(chain, at).map((c) => c.site);
+    return new Set(sites.filter((site) => sites.length - 1 - sites.lastIndexOf(site) >= MAX_CYCLE_SITES));
   }
 
-  // The cookie events cut to MAX_COOKIES, a whole cookie at a time. A bystander's cookies
-  // go first. Of the cookies that may go, the one with the fewest events does, and of
+  // The cookie events cut to MAX_COOKIES, a whole cookie at a time. The cookies of a site
+  // left behind go first. Of the cookies that may go, the one with the fewest events does, and of
   // those the one heard of last: the cookies furthest towards deleted, set, deleted keep
   // their whole history (16 of them fit), and cookies deleted once cannot push them out,
   // however many there are.
   const cookieKey = (c) => JSON.stringify([c.site, c.name]);
   function fitted(cookies, chain, at) {
-    const aside = bystanders(chain, at);
+    const aside = leftBehind(chain, at);
     let kept = cookies;
     while (kept.length > MAX_COOKIES) {
       const counts = new Map();

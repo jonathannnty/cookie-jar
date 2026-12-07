@@ -338,10 +338,11 @@ test('R2(b): plain link and form_submit commits with no qualifiers form a cycle 
 // must pause a.test on A's third visit (the commit of step 4, or a cookie event of that
 // visit), with no other site paused before it.
 
-// Runs a loop: `before(t)` first, then up to `steps` commits, with onA(t, at, visit) after
-// each commit on a.test and onB after each on b.test. A site that trips stands down from
-// then on, as it would. Stops when a.test trips. Returns every trip as { site, step }.
-function runLoop({ before = () => {}, onA = () => {}, onB = () => {}, steps = 12 }) {
+// Runs a loop: `before(t)` first, then up to `steps` commits round `sites`, with
+// onA(t, at, visit) after each commit on a.test, onB after each on b.test and onC after each
+// on c.test. A site that trips stands down from then on, as it would. Stops when a.test
+// trips. Returns every trip as { site, step }.
+function runLoop({ before = () => {}, onA = () => {}, onB = () => {}, onC = () => {}, sites = ['a.test', 'b.test'], steps = 12 }) {
   const down = new Set();
   const trips = [];
   let step = -1;
@@ -350,10 +351,10 @@ function runLoop({ before = () => {}, onA = () => {}, onB = () => {}, steps = 12
   const feed = { visit: (...args) => noted(t.visit(...args)), cookie: (...args) => noted(t.cookie(...args)) };
   before(feed);
   for (step = 0; step < steps && !down.has('a.test'); step++) {
-    const site = step % 2 ? 'b.test' : 'a.test';
+    const site = sites[step % sites.length];
     const at = T0 + step * SEC;
     feed.visit(site, '/', at);
-    (site === 'a.test' ? onA : onB)(feed, at, Math.floor(step / 2));
+    ({ 'a.test': onA, 'b.test': onB, 'c.test': onC })[site](feed, at, Math.floor(step / sites.length));
   }
   return trips;
 }
@@ -453,6 +454,27 @@ test('R2(b) R3-3: A deletes 30 or 40 cookies once on its first loop visit, ahead
 test("R2(b) R3-4: 16 and 40 trackers on A's own two earlier pages, then a commit the person drove, then the loop", () => {
   for (const m of [16, 40]) {
     assert.deepEqual(runLoop({ before: all(twoPages('a.test', m, T0 - 30 * SEC), typedSite()), onA: sid }), ON_THIRD_VISIT, `m = ${m}`);
+  }
+});
+
+test('R2(b) R3-5: a three-site loop in which B and C each set 5 to 25 trackers again: A trips on its third visit, and neither B nor C before it', () => {
+  for (const nb of [5, 16, 25]) {
+    const trips = runLoop({ sites: ['a.test', 'b.test', 'c.test'], onA: sid,
+      onB: setAgain('b.test', named('tracker', nb)), onC: setAgain('c.test', named('tracker', nb)) });
+    assert.deepEqual(trips, [{ site: 'a.test', step: 6 }], `nb = ${nb}`);
+  }
+});
+
+test('R2(b) R3-6: s, t, s by links, s setting 15 to 40 trackers again on each of its pages, then a link into the loop', () => {
+  for (const n of [15, 16, 19, 40]) {
+    const before = (t) => {
+      t.visit('s.test', '/one', T0 - 9 * SEC);
+      setAgain('s.test', named('tracker', n))(t, T0 - 9 * SEC);
+      t.visit('t.test', '/', T0 - 6 * SEC);
+      t.visit('s.test', '/two', T0 - 3 * SEC);
+      setAgain('s.test', named('tracker', n))(t, T0 - 3 * SEC);
+    };
+    assert.deepEqual(runLoop({ before, onA: sid }), ON_THIRD_VISIT, `${n} trackers`);
   }
 });
 
