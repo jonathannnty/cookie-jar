@@ -54,6 +54,8 @@ function tab(parts) {
   const loaded = (site, path, at) => send({ type: 'loaded', site, at, key: `https://${site}${path}` });
   return {
     get win() { return plain(win); },
+    // The window as onEvent returned it, with no copy: for a check after every event of a long run.
+    get raw() { return win; },
     send,
     commit,
     loaded,
@@ -934,6 +936,14 @@ test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cook
   // The most seen of: reloads, chain entries, pools, events in one pool, cookie events in
   // all, engine results.
   let fullest = [0, 0, 0, 0, 0, 0];
+  // After every cookie event, not only between rounds: at most 3 pools, at most 50 events in
+  // a pool, at most 150 in all.
+  const cookie = (n, ...args) => {
+    t.cookie(...args);
+    const sizes = t.raw.cookies.map((pool) => pool.events.length);
+    assert.ok(sizes.length <= 3 && sizes.every((size) => size <= 50) && sizes.reduce((sum, size) => sum + size, 0) <= 150,
+      `cookie events after a cookie event at event ${n}: ${sizes}`);
+  };
   for (let n = 0; n < 10000; n++) {
     at += 150;
     const site = `site${n % 37}.test`;
@@ -945,8 +955,8 @@ test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cook
       // Thirty cookies of the page just reloaded are deleted, then set again: only the
       // cookies of a site the tab went through are kept at all, and each such site's 60
       // events fill its pool.
-      case 3: for (let k = 0; k < 30; k++) t.cookie(`site${(n - 2) % 37}.test`, `name${(n + k) % 91}${big}`, 'deleted', at); break;
-      case 4: for (let k = 0; k < 30; k++) t.cookie(`site${(n - 3) % 37}.test`, `name${(n - 1 + k) % 91}${big}`, 'set', at); break;
+      case 3: for (let k = 0; k < 30; k++) cookie(n, `site${(n - 2) % 37}.test`, `name${(n + k) % 91}${big}`, 'deleted', at); break;
+      case 4: for (let k = 0; k < 30; k++) cookie(n, `site${(n - 3) % 37}.test`, `name${(n - 1 + k) % 91}${big}`, 'set', at); break;
       default: t.engineDone(site, `platform${n % 13}`, at);
     }
     const win = t.win;
