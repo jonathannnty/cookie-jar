@@ -152,10 +152,11 @@ const CookieJarBreakage = (() => {
   }
 
   // At most MAX_POOLS pools: past that, the pool of the site whose last counted visit is
-  // oldest goes. That loses nothing R2(b) could count. A cycle that counts an event of a site
-  // starts at one of the site's visits, and runs through every site visited since; once
-  // MAX_POOLS other sites were visited after the site's last visit, that is more than
-  // MAX_CYCLE_SITES sites.
+  // oldest goes. That loses nothing R2(b) could count. A cycle starts at one of the site's
+  // visits and counts its events from there on, so a cycle that could count an event already
+  // kept starts at or before the site's last visit so far, and runs through every site
+  // visited since. Once MAX_POOLS other sites were visited after that visit, that is more
+  // than MAX_CYCLE_SITES sites.
   function pooled(pools, visits) {
     const sites = visits.map((c) => c.site);
     const last = (pool) => sites.lastIndexOf(pool.site);
@@ -163,11 +164,12 @@ const CookieJarBreakage = (() => {
     return pools.filter((pool) => newest.includes(pool));
   }
 
-  // The pools after one more cookie event. It changes its own site's pool only, except that
-  // a fourth pool costs the site visited longest ago its own (pooled). A set is kept only
-  // when it follows a deletion of that cookie, and a deletion right after a deletion replaces
-  // it, so that a page setting many cookies, or one cookie again and again, cannot push the
-  // evidence out.
+  // The pools after one more cookie event. The event goes into its own site's pool, and only
+  // that pool is cut (fitted). Every pool loses the events that can no longer count
+  // (countable), and when a fourth site needs a pool, the site whose last counted visit is
+  // oldest loses its own (pooled). A set is kept only when it follows a deletion of that
+  // cookie, and a deletion right after a deletion replaces it, so that a page setting many
+  // cookies, or one cookie again and again, cannot push the evidence out.
   function cookiesAfter(pools, { site, name, change, at }, chain) {
     const visits = countedVisits(chain, at);
     const kept = countable(pools, visits);
