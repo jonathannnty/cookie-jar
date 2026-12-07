@@ -973,6 +973,48 @@ test('a tab whose window was dropped starts again from an empty window, and its 
   assert.equal(Object.keys(h.windows()).length, 20);
 });
 
+// task-14-round-1-findings, finding 2: Resume ends the automatic pauses as Turn back on does,
+// lastEnd recorded, but starts no cool-down.
+test('Resume after a trip records its end, so a re-trip of the kind within 30 days is a repeat: no expiry, the site marked "breaks repeatedly"', async () => {
+  const h = setup();
+  await h.commit(1, A_URL);
+  await h.deleted([cookie('_fbp', '.a.test')]);
+  await h.error(1, A_URL);
+  const first = h.autoPauses()[A].standDown;
+  assert.equal(first.until, first.since + WEEK, 'a first pause lasts 7 days');
+  // The person resumes the site: the pause ends now, and no rule cools down.
+  await h.clock.advance(MIN);
+  const resumed = h.clock.now();
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: A, incognito: false }), { ok: true });
+  assert.deepEqual(h.autoPauses(), {});
+  assert.deepEqual(h.records()[A], record(resumed, { standDown: { lastEnd: resumed } }));
+  // A day later the site breaks the same way again.
+  await h.clock.advance(DAY);
+  await h.commit(1, A_NEXT);
+  await h.deleted([cookie('_fbp', '.a.test')]);
+  const at = h.clock.now();
+  await h.error(1, A_URL);
+  assert.deepEqual(h.autoPauses(), { [A]: { standDown: { reason: 'auto-redirect-loop', since: at, until: null, repeat: true } } });
+  assert.deepEqual(h.records()[A].names, ['_fbp'], 'the names a site marked "breaks repeatedly" keeps');
+});
+
+test("Resume drops the site's stored names, and records the end of each kind of automatic pause it ends", async () => {
+  const since = T0 - DAY;
+  const pauses = {
+    [A]: {
+      standDown: { reason: 'auto-redirect-loop', since, until: null, repeat: true },
+      banners: { reason: 'auto-banner-loop', since, until: null, repeat: true },
+    },
+    [B]: { standDown: { reason: 'auto-reloads', since, until: since + WEEK } },
+  };
+  const h = setup({ local: { autoPauses: pauses, breakage: { [A]: record(since, { names: ['_fbp', 'ajs_x'] }) } } });
+  await h.ready();
+  const now = h.clock.now();
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: A, incognito: false }), { ok: true });
+  assert.deepEqual(h.autoPauses(), { [B]: pauses[B] });
+  assert.deepEqual(h.records(), { [A]: record(now, { standDown: { lastEnd: now }, banners: { lastEnd: now } }) });
+});
+
 // PC14.
 test('markShown stamps shownAt on the kind named, once', async () => {
   const since = T0 - HOUR;

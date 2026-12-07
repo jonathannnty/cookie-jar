@@ -148,8 +148,11 @@ const CJBreakage = (() => {
       .filter(([site, pauses]) => inForce(kindsOf(pauses).standDown, records, incognito, site, now)).map(([site]) => site));
   }
 
-  // RESUME_SITE: the site's automatic pauses end, both kinds, and its record drops the cookie
-  // names kept for a report. One writer task, queued as this is called.
+  // RESUME_SITE: the site's automatic pauses end, both kinds, each recorded as ended now
+  // (CookieJarBreakage.ended), so the kind's next trip within 30 days is a repeat (F6); no
+  // rule cools down, as only Turn back on does that (F5). The record drops the cookie names
+  // kept for a report. One write, in one writer task queued as this is called
+  // (task-14-round-1-findings, finding 2).
   function clearSite(site, incognito) {
     return CJState.writer.run(async () => {
       const s = CookieJarSite.siteOf(site);
@@ -158,15 +161,19 @@ const CJBreakage = (() => {
       const stored = await chrome.storage[area].get([pausesKey, recordsKey]);
       const write = {};
       const pauses = stored[pausesKey];
+      const records = isObject(stored[recordsKey]) ? stored[recordsKey] : {};
+      let record = records[s];
       if (isObject(pauses) && Object.hasOwn(pauses, s)) {
-        const { [s]: _ended, ...rest } = pauses;
+        const { [s]: ended, ...rest } = pauses;
         write[pausesKey] = rest;
+        const now = CJState.now();
+        for (const kind of Object.keys(kindsOf(ended))) record = B.ended(record, kind, now);
       }
-      const records = stored[recordsKey];
-      if (isObject(records) && isObject(records[s]) && Object.hasOwn(records[s], 'names')) {
-        const { names: _names, ...record } = records[s];
-        write[recordsKey] = { ...records, [s]: record };
+      if (isObject(record) && Object.hasOwn(record, 'names')) {
+        const { names: _names, ...rest } = record;
+        record = rest;
       }
+      if (record !== records[s]) write[recordsKey] = capped({ ...records, [s]: record });
       if (Object.keys(write).length) await chrome.storage[area].set(write);
     });
   }
