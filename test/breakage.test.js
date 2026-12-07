@@ -334,8 +334,7 @@ test('R2(b): plain link and form_submit commits with no qualifiers form a cycle 
 // The loop A, B, A, B, A, B, A, a commit a second. `onA(t, at, visit)` is what happens to
 // a.test's cookies on each visit to A. Returns the index of the commit or visit that
 // tripped a.test (0, 2, 4 or 6 for A's visits), or null.
-function loopOnA(onA) {
-  const t = tab();
+function loopOnA(onA, t = tab()) {
   for (let step = 0; step < 7; step++) {
     const site = step % 2 ? 'b.test' : 'a.test';
     const at = T0 + step * SEC;
@@ -360,7 +359,7 @@ test('R2(b): with 30 cookies looping, the trip comes on the visit where it comes
   for (const n of [2, 16, 17, 30, 100]) assert.equal(loopOnA(setAndDeleted(n)), one, `${n} cookies`);
 });
 
-test('R2(b): a flood of one-off deletions and sets does not hide one cookie that keeps being deleted and set again', () => {
+test('R2(b): a flood of one-off deletions and sets after the looping cookie, on each visit, does not hide the cookie that keeps being deleted and set again', () => {
   // On each visit: sid is set again and deleted, then 80 cookies never seen before are
   // deleted once each, and 80 others are set and never deleted. The same on B, of its own.
   let serial = 0;
@@ -375,6 +374,48 @@ test('R2(b): a flood of one-off deletions and sets does not hide one cookie that
     return trips;
   };
   assert.equal(loopOnA(flooded), 4, "A's third visit, as with no flood");
+});
+
+test('R2(b): two pages of a site whose 16 or more trackers are deleted and set again, then a link into a loop: the loop trips on the third visit', () => {
+  for (const n of [15, 16, 18, 19, 25, 40]) {
+    const t = tab();
+    // Two pages of s.test, 10 s apart: each tracker is deleted on the first, and set again and
+    // deleted on the second, so the window is full of complete histories of a site in no cycle.
+    for (const [page, at] of [['/one', T0 - 20 * SEC], ['/two', T0 - 10 * SEC]]) {
+      t.visit('s.test', page, at);
+      for (let i = 0; i < n; i++) {
+        t.cookie('s.test', `tracker${i}`, 'set', at + 10 + i);
+        t.cookie('s.test', `tracker${i}`, 'deleted', at + 100 + i);
+      }
+    }
+    assert.equal(loopOnA(setAndDeleted(1), t), 4, `${n} trackers`);
+  }
+});
+
+test('R2(b): 50 one-off deletions of the other site ahead of the looping cookie, on each visit, do not hide it', () => {
+  for (const flood of [50, 80]) {
+    let serial = 0;
+    const behind = (t, at) => {
+      const trips = [];
+      for (let i = 0; i < flood; i++) { serial += 1; trips.push(t.cookie('b.test', `once${serial}`, 'deleted', at + 10 + i)); }
+      return [...trips, t.cookie('a.test', 'sid', 'set', at + 200), t.cookie('a.test', 'sid', 'deleted', at + 201)];
+    };
+    assert.equal(loopOnA(behind), 4, `${flood} one-offs`);
+  }
+  // The other site setting its own trackers again on each of its visits does not hide it either.
+  for (const n of [16, 25]) {
+    const t = tab();
+    const trips = [];
+    for (let step = 0; step < 7 && tripsOf(trips).length === 0; step++) {
+      const site = step % 2 ? 'b.test' : 'a.test';
+      const at = T0 + step * SEC;
+      trips.push(t.visit(site, '/', at));
+      const names = site === 'a.test' ? ['sid'] : Array.from({ length: n }, (_, i) => `tracker${i}`);
+      for (const name of names) trips.push(t.cookie(site, name, 'set', at + 10), t.cookie(site, name, 'deleted', at + 100));
+      if (tripsOf(trips).length) assert.equal(step, 4, `${n} trackers on b.test`);
+    }
+    assert.deepEqual(tripsOf(trips), [R2('a.test')], `${n} trackers on b.test`);
+  }
 });
 
 test('B10: SSO and 3-D Secure chains never trip', () => {

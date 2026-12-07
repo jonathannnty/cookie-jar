@@ -19,7 +19,8 @@
 //                                          site now
 //   cookies: [{ site, name, change, at }]  Cookie Jar's deletions, and the sets that
 //                                          followed one; at most 50, three for a cookie.
-//                                          Past 50, whole cookies go, the least complete first
+//                                          Past 50, whole cookies go: the least complete
+//                                          one of the site with the most events
 //   engine:  [{ site, platform, at }]      banners the engine finished; at most 10
 //   acted:   { [site]: at }                Cookie Jar's last action on a site, from the last
 //                                          2 minutes only; at most 10 sites
@@ -104,18 +105,25 @@ const CookieJarBreakage = (() => {
     return [...chain.slice(0, -1), { ...last, signal: last.signal || signal, driven: last.driven || driven }];
   }
 
-  // The cookie events cut to MAX_COOKIES, a whole cookie at a time: the cookie with the
-  // fewest events goes first, and of those the one heard of last. So the cookies furthest
-  // towards deleted, set, deleted keep their whole history (16 of them fit), and cookies
-  // deleted once cannot push them out, however many there are.
+  // The cookie events cut to MAX_COOKIES, a whole cookie at a time. The site with the most
+  // events gives one up (of equal sites, the one heard of last), so one site's cookies,
+  // however many and however complete, cannot keep another site's out. Within that site
+  // the cookie with the fewest events goes, and of those the one heard of last: the cookies
+  // furthest towards deleted, set, deleted keep their whole history, and cookies deleted
+  // once cannot push them out.
   const cookieKey = (c) => JSON.stringify([c.site, c.name]);
   function fitted(cookies) {
     let kept = cookies;
     while (kept.length > MAX_COOKIES) {
       const counts = new Map();
       for (const c of kept) counts.set(cookieKey(c), (counts.get(cookieKey(c)) || 0) + 1);
-      const fewest = Math.min(...counts.values());
-      const victim = cookieKey(kept.findLast((c) => counts.get(cookieKey(c)) === fewest));
+      const perSite = new Map();
+      for (const c of kept) perSite.set(c.site, (perSite.get(c.site) || 0) + 1);
+      const most = Math.max(...perSite.values());
+      const { site } = kept.findLast((c) => perSite.get(c.site) === most);
+      const own = kept.filter((c) => c.site === site);
+      const fewest = Math.min(...own.map((c) => counts.get(cookieKey(c))));
+      const victim = cookieKey(own.findLast((c) => counts.get(cookieKey(c)) === fewest));
       kept = kept.filter((c) => cookieKey(c) !== victim);
     }
     return kept;
