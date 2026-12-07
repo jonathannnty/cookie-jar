@@ -556,6 +556,26 @@ test('RESET_SITE deletes every cookie of the top site in its store, partitions i
   assert.deepEqual(h.reloads(), [1]);
 });
 
+// task-14-round-1-findings, finding 1.
+test("RESET_SITE on Chrome's error page after a redirect loop resets the record's top site, not the site of the tab's URL", async () => {
+  const since = T0 - MIN;
+  const pauses = { [A]: { standDown: { reason: 'auto-redirect-loop', since, until: since + WEEK } } };
+  const h = setup({
+    local: { autoPauses: pauses },
+    cookies: [cookie('sid', 'www.a.test', { secure: true, httpOnly: true }), cookie('sid', 'b.test')],
+  });
+  await h.ready();
+  await h.commit(1, A_URL);
+  // A loop from A fails: the tab shows Chrome's error page, at the URL of the redirect Chrome
+  // refused, on B. Nothing commits, so the tab's record still shows A.
+  h.chrome._.addTab({ ...h.chrome._.tabs.get(1), url: B_URL });
+  assert.equal((await h.record(1)).topSite, A);
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }), { ok: true });
+  assert.deepEqual(h.cookieNames(), ['sid@b.test:0'], "A's cookies go, and B's stay");
+  assert.deepEqual(h.autoPauses(), pauses, 'the pause stays');
+  assert.deepEqual(h.reloads(), [1]);
+});
+
 test('events from a prerendering page are ignored until it activates', async () => {
   const h = setup();
   await h.commit(1, A_URL);

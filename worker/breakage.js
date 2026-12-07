@@ -289,11 +289,16 @@ const CJBreakage = (() => {
 
   // RESET_SITE: every cookie of the tab's site in the tab's store goes, its own and those
   // partitioned under it (CJCookies.clearSiteCookies), and the tab reloads. The automatic
-  // pause stays. {ok: false} for a tab that is gone or not on a web page.
+  // pause stays. The site is the record's top site, else the tab's, as the policy and Turn
+  // back on find it: on Chrome's error page after a redirect loop the tab's URL is the
+  // redirect Chrome refused, often on the other site, while the record still shows the site
+  // the person was on (task-14-round-1-findings, finding 1). {ok: false} for a tab that is
+  // gone, or that has neither.
   async function reset(tabId) {
     let tab;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { return { ok: false }; }
-    const site = webSiteOf(tab.url);
+    const record = await CJState.writer.run(() => CJTabs.getTab(tabId));
+    const site = (record && record.topSite) || webSiteOf(tab.url);
     if (!site) return { ok: false };
     await CJCookies.clearSiteCookies(site, await CJCookies.storeIdFor(tabId));
     try {
