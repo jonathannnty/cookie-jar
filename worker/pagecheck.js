@@ -7,19 +7,16 @@
 // while the policy is active, the top document is sampled once it has loaded, and
 // again 3 s later. When both samples find it covered by the same layer of the
 // snapshot, or both find it locked after a cosmetic (hide-only) action, Cookie Jar
-// steps back: the engine's style leaves, so the banner returns for the person; banner
-// handling is off for the site for 7 days (`autoPauses`), and the tab shows '!'. The
-// engine's style also leaves the other open tabs whose top page is on the site, as a
-// pause of the person's would; a tab whose engine acted too late for that sweep takes
-// its own style off when its check starts. A local site gets the style removal only:
-// no automatic pause, so no mark. The page's own styles are never touched, and
-// nothing unlocks it.
-// An automatic pause made in incognito lives in session `incognitoAutoPauses` only; the
-// store is the tab's as Chrome reports it (incognitoOf).
+// steps back: the engine's style leaves, so the banner returns for the person. That
+// follows the verdict alone. The verdict then goes to the breakage rules
+// (CJBreakage.pageVerdict): when R4 trips, banner handling is off for the site
+// automatically (a first time for 7 days), the engine's style leaves the other open
+// tabs whose top page is on the site, as a pause of the person's would, and the tab
+// shows '!'. A tab whose engine acted too late for that sweep takes its own style off
+// when its check starts. R4 never trips on a local site, or on one whose banner
+// handling is already off: there the style removal is all. The page's own styles are
+// never touched, and nothing unlocks it.
 const CJPageCheck = (() => {
-  const LOCAL_KEY = 'autoPauses';
-  const SESSION_KEY = 'incognitoAutoPauses';
-  const AUTO_REASONS = new Set(['auto-page-covered', 'auto-page-locked']);
   // How long a page has to answer GET_PAGE_STATE.
   const ANSWER_TIMEOUT_MS = 500;
   // After autoconsentDone, how long until the check starts.
@@ -29,7 +26,6 @@ const CJPageCheck = (() => {
   const LOAD_WAIT_MS = 10000;
   // From sample A to sample B.
   const GAP_MS = 3000;
-  const PAUSE_MS = 7 * 86400000;
   // Only this style returns the banner; the prehide style is not the engine's action.
   const STYLE_IDS = ['autoconsent-css-rules'];
 
@@ -37,7 +33,6 @@ const CJPageCheck = (() => {
   const checks = new Map();
 
   const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
-  const areaOf = (incognito) => (incognito ? ['session', SESSION_KEY] : ['local', LOCAL_KEY]);
 
   // A message to the tab's document gone, or a page that cannot be reached.
   const GONE = Symbol('gone');
@@ -91,37 +86,20 @@ const CJPageCheck = (() => {
     }
   }
 
-  // Whether tabId is incognito, as Chrome reports it now: the store of an automatic pause
-  // made or ended in it. Not the tab record's flag, false by default (CJTabs.newTab). A
-  // tab that cannot be read counts as incognito, so nothing goes to disk on a guess.
-  async function incognitoOf(tabId) {
-    try {
-      return Boolean((await chrome.tabs.get(tabId)).incognito);
-    } catch (_) {
-      return true;
-    }
-  }
-
-  // The site's automatic pause, written in the writer: in session storage for an
-  // incognito tab, else in local storage.
-  function writeAutoPause(site, incognito, reason) {
-    const [area, key] = areaOf(incognito);
-    const since = CJState.now();
-    return CJState.update(area, key, (all) => ({ ...all, [site]: { kind: 'banner', reason, since, until: since + PAUSE_MS } }));
-  }
-
-  // Cookie Jar steps back from the page whose top document is top: the engine's style
-  // leaves the documents it acted in and the top one. Then banner handling is off for
-  // the site, and the tab shows '!' while it shows that page. The engine's style also
-  // leaves every frame of the store's other tabs whose top page is on the site, where
-  // the pause now holds too: their own checks stop at the policy, and they get no mark
-  // (the policy's reason explains). A local site never gets an automatic pause (spec
-  // 5.3), and the mark comes only with one (5.8): it gets the style removal alone.
-  async function stepBack(tabId, top, record, documentIds, reason) {
+  // Cookie Jar steps back from the page whose top document is top, on the check's verdict
+  // ('covered' or 'locked'): the engine's style leaves the documents it acted in and the
+  // top one. Then the verdict goes to R4 (CJBreakage.pageVerdict). When it trips, banner
+  // handling is off for the site, in the tab's store, and the engine's style has left
+  // every frame of the store's other tabs whose top page is on the site, where the pause
+  // now holds too: their own checks stop at the policy, and they get no mark (the
+  // policy's reason explains). This tab shows '!' while it shows that page. No trip (a
+  // local site, banners already off, R4 cooling down) leaves the style removal alone,
+  // and no mark.
+  async function stepBack(tabId, top, record, documentIds, verdict) {
     await CJPauses.removeEngineStyles(tabId, [...new Set([...documentIds, top])], STYLE_IDS);
-    if (CookieJarSite.isLocal(record.topUrl) || !record.topSite) return;
-    const incognito = await incognitoOf(tabId);
-    await writeAutoPause(record.topSite, incognito, reason);
+    if (!record.topSite) return;
+    const trip = await CJBreakage.pageVerdict(tabId, record.topSite, verdict);
+    if (!trip) return;
     let marked = false;
     await CJTabs.updateTab(tabId, (tab) => {
       if (tab.topDocumentId === top) {
@@ -131,18 +109,16 @@ const CJPageCheck = (() => {
       return tab;
     });
     if (marked) await CJTabs.refreshBadge(tabId);
-    await CJPauses.removeEngineStylesForTopSite(record.topSite, incognito, STYLE_IDS, tabId);
   }
 
   async function run(tabId, top, check) {
     await wait(SETTLE_MS);
     const { mode, reasons } = await CJPolicy.forTab(tabId);
-    // The site's banners went off automatically (another tab's check stepped back) after
-    // the engine here was let act: its style leaves this tab's documents too, as the
-    // step back's sweep would have taken it had it come later. A stand-down reason
-    // beside the pause changes nothing. Nothing is recorded and no mark comes: the
-    // policy's reason explains.
-    if (reasons.some((r) => AUTO_REASONS.has(r.reason))) {
+    // The site was paused automatically (another tab's trip) after the engine here was
+    // let act: its style leaves this tab's documents too, as the trip's sweep would have
+    // taken it had it come later. A stand-down reason beside the pause changes nothing.
+    // Nothing is recorded and no mark comes: the policy's reason explains.
+    if (reasons.some((r) => CJBreakage.AUTO_REASONS.has(r.reason))) {
       await CJPauses.removeEngineStyles(tabId, [...new Set([...check.documentIds, top])], STYLE_IDS);
       return;
     }
@@ -167,7 +143,7 @@ const CJPageCheck = (() => {
     // its own, which stops at the gate above once the pause is written, and takes its
     // style off. Joining this one, its style would stay.
     end(top, check);
-    await stepBack(tabId, top, record, check.documentIds, covered ? 'auto-page-covered' : 'auto-page-locked');
+    await stepBack(tabId, top, record, check.documentIds, covered ? 'covered' : 'locked');
   }
 
   // The check under way for the page whose top document is top ends, if it is check.
@@ -203,60 +179,5 @@ const CJPageCheck = (() => {
     }
   }
 
-  // The automatic pauses the policy reads (CJPolicy): an incognito tab's, or a regular one's.
-  function autoPauses(incognito) {
-    const [area, key] = areaOf(incognito);
-    return CJState.get(area, key, {});
-  }
-
-  // The site's automatic pause ends. One writer task.
-  function clearSite(site, incognito) {
-    const s = CookieJarSite.siteOf(site);
-    const [area, key] = areaOf(incognito);
-    return CJState.update(area, key, (all) => {
-      if (!s || !all || !all[s]) return all;
-      const { [s]: _ended, ...rest } = all;
-      return rest;
-    });
-  }
-
-  // TURN_BACK_ON: the automatic pause of the tab's top site ends, in the tab's store
-  // (incognitoOf). The site is the record's, else the tab's, as the policy finds it
-  // (CJPolicy).
-  async function turnBackOn(tabId) {
-    const record = await recordOf(tabId);
-    let tab = null;
-    try { tab = await chrome.tabs.get(tabId); } catch (_) { /* gone, or cannot be read */ }
-    const site = (record && record.topSite) || (tab && tab.url);
-    return site ? clearSite(site, tab ? Boolean(tab.incognito) : true) : undefined;
-  }
-
-  // A top-level commit at now on site in tabId (CJTabs.onTopCommit, which has recorded
-  // it). The site's automatic pause holds in a tab until the tab's next commit after its
-  // until (CookieJarPolicy.decide), so the record goes once until has come, unless an
-  // open tab of the same cookie store shows a page of the site committed before until:
-  // there it still holds, and a later commit on the site ends it once no tab relies on
-  // it. (The committing tab's own page counts only when the commit did not change it: a
-  // late commit for the page it already shows.) The store is the tab's (incognitoOf).
-  // The tab records and the pause are read in one writer task. A tab closed since
-  // changes nothing.
-  async function expireOnCommit(tabId, site, now) {
-    if (!site) return;
-    const incognito = await incognitoOf(tabId);
-    await CJState.writer.run(async () => {
-      const tabs = await CJTabs.getTabs();
-      if (!tabs[String(tabId)]) return;
-      const [area, key] = areaOf(incognito);
-      const all = (await CJState.get(area, key, {})) || {};
-      const pause = all[site];
-      if (!pause || typeof pause.until !== 'number' || now < pause.until) return;
-      const reliedOn = Object.values(tabs).some((tab) => Boolean(tab.incognito) === incognito
-        && tab.topSite === site && typeof tab.topCommittedAt === 'number' && tab.topCommittedAt < pause.until);
-      if (reliedOn) return;
-      const { [site]: _ended, ...rest } = all;
-      await chrome.storage[area].set({ [key]: rest });
-    });
-  }
-
-  return { AUTO_REASONS, snapshot, afterDone, autoPauses, clearSite, turnBackOn, expireOnCommit };
+  return { snapshot, afterDone };
 })();

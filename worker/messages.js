@@ -143,21 +143,22 @@ const CJMessages = (() => {
     },
     // A pause or resume is one writer task, queued as the message arrives (nothing is
     // awaited first), so a resume sent right after a pause, unawaited, ends resumed. A
-    // resume ends the site's automatic pause too (CJPageCheck), queued with it.
+    // resume ends the site's automatic pauses too, both kinds (CJBreakage), queued with it.
     PAUSE_SITE: (msg) => CJPauses.pause(msg.tabId),
     RESUME_SITE: async (msg) => {
       const incognito = Boolean(msg.incognito);
-      await Promise.all([CJPauses.resume(msg.site, incognito), CJPageCheck.clearSite(msg.site, incognito)]);
+      await Promise.all([CJPauses.resume(msg.site, incognito), CJBreakage.clearSite(msg.site, incognito)]);
       return { ok: true };
     },
-    // The popup's "Turn back on" for an automatic pause of the tab's site, and its "Not
-    // signing in?" for a sign-in hold, or for a sign-in page known by its shape alone
+    // The popup's "Turn back on" for an automatic pause of the tab's site (the pause of
+    // that reason's kind ends, and the rule that made it cools down: CJBreakage), and its
+    // "Not signing in?" for a sign-in hold, or for a sign-in page known by its shape alone
     // (structural): Cookie Jar handles the tab's site again (CJHolds; never on a listed
     // provider's page). Its "Not in a call?" and "Turn back on now" for a live session and
     // presenting (CJLive). {ok: false} for any other reason.
     TURN_BACK_ON: async (msg) => {
-      if (CJPageCheck.AUTO_REASONS.has(msg.reason)) {
-        await CJPageCheck.turnBackOn(msg.tabId);
+      if (CJBreakage.AUTO_REASONS.has(msg.reason)) {
+        await CJBreakage.turnBackOn(msg.tabId, msg.reason);
         return { ok: true };
       }
       if (msg.reason === 'signin-hold' || (msg.reason === 'signin-page' && await structuralPage(msg.tabId))) {
@@ -166,6 +167,10 @@ const CJMessages = (() => {
       if (msg.reason === 'live-session' || msg.reason === 'presenting') return CJLive.turnBackOn(msg.tabId, msg.reason);
       return { ok: false };
     },
+    // The popup's "Reset" for an automatically paused site (PC13): every cookie of the tab's
+    // site goes, in the tab's store, and the tab reloads; the pause stays (CJBreakage.reset).
+    // {ok: false} when no tab is named, or it is gone or not on a web page.
+    RESET_SITE: (msg) => (Number.isInteger(msg.tabId) ? CJBreakage.reset(msg.tabId) : { ok: false }),
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.
     IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),

@@ -14,11 +14,20 @@
 // frame sites (spec 5.5, "Badge"), is the site of the cookie's own domain. Its
 // partition plays no part. Batches run one at a time. The queue is in memory: a worker
 // that stops drops it, and the next time the site sets the cookie it is queued again.
+// The breakage rules (CJBreakage) hear of every confirmed deletion, and whether Cookie
+// Jar made it as the site set the cookie ('real-time') or judged cookies already there
+// ('sweep'); of every cookie set after a deletion on its site; and of each tab whose own
+// site lost a cookie outside analytics and advertising (F2). A stand-down automatic
+// pause holds its site's cookies, as a sign-in hold does (spec 5.8, "Scope").
 const CJCookies = (() => {
   const LOG_CAP = 50000;
+  // F2: a deletion of these is no action on the site (B10's Check: _ga's deletions pause nothing).
+  const NOT_ACTED = new Set(['analytics', 'advertising']);
 
   const queue = CookieJarQueue.create();
-  // A queued key -> the cookie it stands for: {name, domain, path, secure, storeId, partitionKey}.
+  // A queued key -> the cookie it stands for: {name, domain, path, secure, storeId,
+  // partitionKey, source}. source: 'real-time' when the site set it while queued, else
+  // 'sweep' (task-14-additions item 11).
   const refs = new Map();
   // The one timer, set for the next item due; null while nothing waits.
   let timer = null;
@@ -93,18 +102,31 @@ const CJCookies = (() => {
     return { classification, del };
   }
 
-  // The store's holds (CJPauses.heldState), for queueing only: a read in flight is
-  // shared. A deletion re-checks against a read of its own (process).
+  // What Cookie Jar holds back from deletion in a store (CJPauses.heldState), with the sites
+  // a stand-down automatic pause holds there (CJBreakage.heldSites): their own cookies and
+  // those partitioned under them, as a sign-in hold's. For queueing, an expired automatic
+  // pause that a tab still relies on holds nothing: the deletion judges that (process).
+  async function heldFor(storeId, { queueing = false } = {}) {
+    const [held, autoSites] = await Promise.all([
+      CJPauses.heldState(storeId), CJBreakage.heldSites(storeId, { reliance: !queueing }),
+    ]);
+    return { ...held, narrowSites: new Set([...held.narrowSites, ...autoSites]) };
+  }
+
+  // The store's holds (heldFor), for queueing only: a read in flight is shared. A deletion
+  // re-checks against a read of its own (process).
   function holdsForQueueing(storeId) {
     if (!holdReads.has(storeId)) {
-      holdReads.set(storeId, CJPauses.heldState(storeId).finally(() => holdReads.delete(storeId)));
+      holdReads.set(storeId, heldFor(storeId, { queueing: true }).finally(() => holdReads.delete(storeId)));
     }
     return holdReads.get(storeId);
   }
 
-  // Queues the cookies the rule deletes and nothing holds, as seen now. The timer is
-  // set even when a later cookie fails, for those queued before it.
-  async function consider(cookies) {
+  // Queues the cookies the rule deletes and nothing holds, as seen now; source says why
+  // they are judged ('real-time': the site has just set it; 'sweep': already there). A
+  // cookie queued as the site set it stays so. The timer is set even when a later cookie
+  // fails, for those queued before it.
+  async function consider(cookies, source) {
     const now = CJState.now();
     if (!cookies.length) return;
     try {
@@ -117,9 +139,11 @@ const CJCookies = (() => {
         if (!holds.has(storeId)) holds.set(storeId, holdsForQueueing(storeId));
         if (CookieJarPolicy.cookieHeld(cookie, await holds.get(storeId))) continue;
         const key = keyOf(cookie);
+        const queued = refs.get(key);
         refs.set(key, {
           name: cookie.name, domain: cookie.domain, path: cookie.path || '/', secure: Boolean(cookie.secure),
           storeId, partitionKey: cookie.partitionKey,
+          source: queued && queued.source === 'real-time' ? 'real-time' : source,
         });
         queue.add(key, CookieJarSite.siteOf(hostOfCookie(cookie)), now);
       }
@@ -147,34 +171,35 @@ const CJCookies = (() => {
   }
 
   // A cookie set (a removal changes nothing): queued if the rule deletes it and nothing
-  // holds it. Never rejects.
+  // holds it, as the site's set ('real-time'). The breakage rules hear of the set first: a
+  // cookie set again after Cookie Jar deleted one of its site's is a loop's evidence
+  // (R2(b)). Never rejects.
   async function onChanged({ removed, cookie } = {}) {
     if (removed || !cookie) return;
+    CJBreakage.cookieEvent(cookie.storeId || '0', CookieJarSite.siteOf(hostOfCookie(cookie)), cookie.name, 'set');
     try {
-      await consider([cookie]);
+      await consider([cookie], 'real-time');
     } catch (e) {
       console.warn('Cookie Jar: could not queue a cookie', e);
     }
   }
 
   // The cookies a request to the page carries, from the tab's store and every
-  // partition, queued as a set cookie is; none on a sign-in provider's page.
+  // partition, queued as a set cookie is, as a sweep; none on a sign-in provider's page.
   async function applyPreferences(url, tabId) {
     if (!/^https?:\/\//i.test(url || '') || CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url))) return;
     try {
       const storeId = await storeIdFor(tabId);
-      await consider(await chrome.cookies.getAll({ url, storeId, partitionKey: {} }));
+      await consider(await chrome.cookies.getAll({ url, storeId, partitionKey: {} }), 'sweep');
     } catch (e) {
       console.warn('Cookie Jar: could not apply the preferences', e);
     }
   }
 
-  // A site's cookies in one store, whatever tab shows them, queued as set cookies are: its
-  // own, on any of its hosts and paths, and those partitioned under it, for https and http.
-  // A sign-in hold's end has them judged again (CJHolds): while it held, nothing queued
-  // them. Never rejects.
-  async function applyToSite(site, storeId) {
-    // A partition key Chrome refuses (an http one, in some versions) reads nothing.
+  // A site's cookies in one store: its own, on any of its hosts and paths, and those
+  // partitioned under it, for https and http. A partition key Chrome refuses (an http one,
+  // in some versions) reads nothing.
+  async function siteCookies(site, storeId) {
     const partitioned = async (topLevelSite) => {
       try {
         return await chrome.cookies.getAll({ partitionKey: { topLevelSite }, storeId });
@@ -182,13 +207,54 @@ const CJCookies = (() => {
         return [];
       }
     };
+    const lists = await Promise.all([
+      chrome.cookies.getAll({ domain: site, storeId }), partitioned(`https://${site}`), partitioned(`http://${site}`),
+    ]);
+    return lists.flat();
+  }
+
+  // A site's cookies in one store (siteCookies), whatever tab shows them, queued as set
+  // cookies are, as a sweep. A sign-in hold's end has them judged again (CJHolds): while it
+  // held, nothing queued them. Never rejects.
+  async function applyToSite(site, storeId) {
     try {
-      const lists = await Promise.all([
-        chrome.cookies.getAll({ domain: site, storeId }), partitioned(`https://${site}`), partitioned(`http://${site}`),
-      ]);
-      await consider(lists.flat());
+      await consider(await siteCookies(site, storeId), 'sweep');
     } catch (e) {
       console.warn("Cookie Jar: could not judge a site's cookies again", e);
+    }
+  }
+
+  // RESET_SITE (CJBreakage.reset; PC13): every cookie of a site in one store goes
+  // (siteCookies), whatever holds it, so a site still looping while paused starts clean. A
+  // cookie whose removal would take one of another site's too stays. Each confirmed deletion
+  // reaches the breakage rules as Reset's ('reset': no loop's evidence, no name kept); none
+  // is counted on a badge or in the log. Never rejects.
+  async function clearSiteCookies(site, storeId) {
+    // A cookie of the site: its own, or one partitioned under it.
+    const ofSite = (c) => CookieJarSite.siteOf(c.partitionKey ? c.partitionKey.topLevelSite : hostOfCookie(c)) === site;
+    let cookies = [];
+    try {
+      cookies = await siteCookies(site, storeId);
+    } catch (e) {
+      console.warn("Cookie Jar: could not read a site's cookies", e);
+    }
+    for (const cookie of cookies) {
+      try {
+        const details = detailsOf({
+          name: cookie.name, domain: cookie.domain, path: cookie.path || '/', secure: Boolean(cookie.secure),
+          storeId: cookie.storeId || storeId, partitionKey: cookie.partitionKey,
+        });
+        const reach = await reachOf(details);
+        // Gone already (the removal of one of its siblings took it), or not the site's alone.
+        if (!reach.some((c) => keyOf(c) === keyOf(cookie)) || !reach.every(ofSite)) continue;
+        await chrome.cookies.remove(details);
+        const left = new Set((await reachOf(details)).map(keyOf));
+        for (const c of reach) {
+          if (!left.has(keyOf(c))) CJBreakage.cookieEvent(c.storeId || storeId, CookieJarSite.siteOf(hostOfCookie(c)), c.name, 'deleted', 'reset');
+        }
+      } catch (e) {
+        console.warn('Cookie Jar: could not delete a cookie', e);
+      }
     }
   }
 
@@ -218,33 +284,47 @@ const CJCookies = (() => {
     }).catch(() => {});
   }
 
-  // The sites a tab's deletions are counted for (spec 5.5, "Badge"): its top site, the
-  // record's (else its URL's, when the record does not know its page yet), and the sites
-  // its frames show (the record's frameSites).
-  function sitesOf(tab, records) {
+  // A tab's top site: the record's, else its URL's, when the record does not know its page yet.
+  function topSiteOf(tab, records) {
     const record = records[String(tab.id)];
-    const top = (record && record.topSite) || CookieJarSite.siteOf(tab.url);
-    return new Set([top, ...((record && record.frameSites) || [])].filter(Boolean));
+    return (record && record.topSite) || CookieJarSite.siteOf(tab.url);
   }
 
-  // Confirmed deletions ({cookie, category}): on the badge of each tab of the cookie's
-  // store (regular tabs for '0', incognito ones otherwise) whose top site, or one of
-  // whose frame sites, is the cookie's site, one refresh per tab (showDeleted joins
-  // them), and, for the regular store only, in the log (time now).
+  // The sites a tab's deletions are counted for (spec 5.5, "Badge"): its top site
+  // (topSiteOf), and the sites its frames show (the record's frameSites).
+  function sitesOf(tab, records) {
+    const record = records[String(tab.id)];
+    return new Set([topSiteOf(tab, records), ...((record && record.frameSites) || [])].filter(Boolean));
+  }
+
+  // Confirmed deletions ({cookie, category, source}): to the breakage rules, each with the
+  // source of the removal that took it; on the badge of each tab of the cookie's store
+  // (regular tabs for '0', incognito ones otherwise) whose top site, or one of whose frame
+  // sites, is the cookie's site, one refresh per tab (showDeleted joins them); as Cookie
+  // Jar's action on each such tab whose top site it is, outside analytics and advertising
+  // (F2), once per tab; and, for the regular store only, in the log (time now).
   async function count(deleted, now) {
     if (!deleted.length) return;
+    for (const { cookie, source } of deleted) {
+      CJBreakage.cookieEvent(cookie.storeId || '0', CookieJarSite.siteOf(hostOfCookie(cookie)), cookie.name, 'deleted', source);
+    }
     let tabs = [];
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* no badge to count on */ }
     let records = {};
     try { records = (await CJTabs.getTabs()) || {}; } catch (_) { /* their URLs tell */ }
     const sites = new Map(tabs.map((tab) => [tab.id, sitesOf(tab, records)]));
-    for (const { cookie } of deleted) {
+    // tabId -> the tab's top site, where a deletion was an action.
+    const acted = new Map();
+    for (const { cookie, category } of deleted) {
       const incognito = (cookie.storeId || '0') !== '0';
       const site = CookieJarSite.siteOf(cookie.domain);
       for (const tab of tabs) {
-        if (Boolean(tab.incognito) === incognito && site && sites.get(tab.id).has(site)) showDeleted(tab.id, 1);
+        if (Boolean(tab.incognito) !== incognito || !site) continue;
+        if (sites.get(tab.id).has(site)) showDeleted(tab.id, 1);
+        if (!NOT_ACTED.has(category) && topSiteOf(tab, records) === site) acted.set(tab.id, site);
       }
     }
+    for (const [tabId, site] of acted) CJBreakage.acted(tabId, site, 'deletion');
     await appendBlockedLog(deleted.filter(({ cookie }) => (cookie.storeId || '0') === '0')
       .map(({ cookie, category }) => ({ ts: now, domain: hostOfCookie(cookie), category })));
   }
@@ -275,7 +355,7 @@ const CJCookies = (() => {
           const details = detailsOf(ref);
           const fresh = await chrome.cookies.get(details);
           if (!fresh) continue;
-          if (!holds.has(ref.storeId)) holds.set(ref.storeId, CJPauses.heldState(ref.storeId));
+          if (!holds.has(ref.storeId)) holds.set(ref.storeId, heldFor(ref.storeId));
           const held = await holds.get(ref.storeId);
           if (CookieJarPolicy.cookieHeld(fresh, held)) continue;
           const { classification, del } = judge(fresh, prefs, rules, compiledPatterns, now);
@@ -299,7 +379,7 @@ const CJCookies = (() => {
           await chrome.cookies.remove(details);
           const left = new Set((await reachOf(details)).map(keyOf));
           for (const c of reach) {
-            if (!left.has(keyOf(c))) deleted.push({ cookie: c, category: categories.get(keyOf(c)) });
+            if (!left.has(keyOf(c))) deleted.push({ cookie: c, category: categories.get(keyOf(c)), source: ref.source });
           }
         } catch (e) {
           console.warn('Cookie Jar: could not delete a cookie', e);
@@ -348,7 +428,7 @@ const CJCookies = (() => {
   }
 
   return {
-    getCustomRules, storeIdFor, onChanged, applyPreferences, applyToSite,
+    getCustomRules, storeIdFor, onChanged, applyPreferences, applyToSite, clearSiteCookies,
     onBeforeNavigate, onNavigationCommitted, onNavigationFailed,
     // tabs.onRemoved, and webNavigation.onTabReplaced for the tab replaced.
     onTabGone: endNavigation,

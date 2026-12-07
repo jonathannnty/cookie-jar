@@ -85,10 +85,10 @@ const CJPolicy = (() => {
     // Read once the record is, behind every change queued on the writer: a pause, a
     // snooze or a hold queued before this decision counts. Incognito pauses count only
     // for an incognito tab, and an incognito tab's automatic pauses and sign-in holds are
-    // its session's own (CJPageCheck, CJHolds). The snooze is one record for every tab. A
+    // its session's own (CJBreakage, CJHolds). The snooze is one record for every tab. A
     // live session holds its own tab; presenting holds every tab (CJLive).
     const [paused, autoPauses, snoozeUntil, holding, live] = await Promise.all([
-      CJPauses.effective(incognito), CJPageCheck.autoPauses(incognito), CJSnooze.until(), CJHolds.current(incognito),
+      CJPauses.effective(incognito), CJBreakage.autoPauses(incognito), CJSnooze.until(), CJHolds.current(incognito),
       CJLive.forTab(tabId),
     ]);
     const frameUrl = url === undefined ? topUrl : url;

@@ -26,6 +26,7 @@ importScripts('./worker/cookies.js');
 importScripts('./worker/holds.js');
 importScripts('./worker/live.js');
 importScripts('./worker/pagecheck.js');
+importScripts('./worker/breakage.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
 importScripts('./worker/messages.js');
@@ -71,42 +72,59 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.status === 'complete' && tab.url) {
     CJCookies.applyPreferences(tab.url, tabId);
   }
+  // A tab Chrome discarded: its next commit is a restore, which counts as no reload (CJBreakage).
+  await CJBreakage.onTabUpdated(tabId, changeInfo);
 });
 
 // A closed tab: its navigation holds nothing back any more (CJCookies), its record and
 // count go (CJTabs), and so does its sign-in record; the holds it made stay (CJHolds).
-// Its live-session record goes, and its live hold with it (CJLive).
+// Its live-session record goes, and its live hold with it (CJLive). Its breakage window
+// goes (CJBreakage).
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
   CJCookies.onTabGone(tabId);
   const holding = CJHolds.onTabRemoved(tabId);
   const live = CJLive.onTabRemoved(tabId);
+  const breaking = CJBreakage.onTabRemoved(tabId);
   await CJTabs.onTabRemoved(tabId);
-  await Promise.all([holding, live]);
+  await Promise.all([holding, live, breaking]);
 });
 
 // A top-level navigation starts: deletions for the tab's site and the one it goes
-// to wait until it commits or fails (CJCookies, 30 s at most).
+// to wait until it commits or fails (CJCookies, 30 s at most), and the URL it starts at is
+// kept for a redirect loop's error (CJBreakage, R2(a)). After the worker's start, as the
+// commits and errors are, so all three are taken in the order Chrome sent them.
 chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   await CJState.ready;
+  CJBreakage.onBeforeNavigate(details);
   await CJCookies.onBeforeNavigate(details);
 });
 
 // A new top-level page: the tab's navigation has ended (CJCookies), the tab record
-// follows it (CJTabs.onTopCommit), a sign-in URL holds its site (CJHolds), and the old
-// page's live-session reports end with it (CJLive). A page back from the back/forward
-// cache is restored (CJEngine.onRestore). A sub-frame's site joins the record's frame
-// sites (CJTabs.onFrameCommit). All are called before anything is awaited, so their
-// writes queue on the writer in the order the commits came: a page's top commit and its
-// frames' commits can wait for the worker's start together.
+// follows it (CJTabs.onTopCommit), a sign-in URL holds its site (CJHolds), the tab's
+// breakage window hears of it (CJBreakage), and the old page's live-session reports end
+// with it (CJLive). A page back from the back/forward cache is restored
+// (CJEngine.onRestore). A sub-frame's site joins the record's frame sites
+// (CJTabs.onFrameCommit). All are called before anything is awaited, so their writes
+// queue on the writer in the order the commits came: a page's top commit and its frames'
+// commits can wait for the worker's start together. CJBreakage's comes before the tab
+// record's, so it reads the record as it was before this commit.
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationCommitted(details);
   const frameSite = CJTabs.onFrameCommit(details);
   const holding = CJHolds.onCommitted(details);
+  const breaking = CJBreakage.onCommitted(details);
   const live = CJLive.onTopCommit(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
-  await Promise.all([frameSite, holding, live]);
+  await Promise.all([frameSite, holding, breaking, live]);
+});
+
+// A top-level page has loaded (CJBreakage: a reload counts only after the page it reloads).
+// Chrome sends it after the page's commit.
+chrome.webNavigation.onCompleted.addListener(async (details) => {
+  await CJState.ready;
+  await CJBreakage.onCompleted(details);
 });
 
 // A page opened a tab: one in a popup window is a sign-in popup to judge at its first web page
@@ -117,23 +135,26 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
   await CJHolds.onCreatedNavigationTarget(details);
 });
 
-// A top-level navigation that failed has ended too, if it is the one in flight (CJCookies).
+// A top-level navigation that failed has ended too, if it is the one in flight (CJCookies);
+// a redirect loop after a deletion on its site pauses the site (CJBreakage).
 chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationFailed(details);
+  await CJBreakage.onErrorOccurred(details);
 });
 
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
 // replaced tab's navigation holds nothing back any more (CJCookies), the record moves
 // to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does;
-// so does its live-session record (CJLive).
+// so do its live-session record (CJLive) and its breakage window (CJBreakage).
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   CJCookies.onTabGone(replacedTabId);
   const holding = CJHolds.onTabRemoved(replacedTabId);
   const live = CJLive.onTabRemoved(replacedTabId);
+  const breaking = CJBreakage.onTabRemoved(replacedTabId);
   await CJTabs.onTabReplaced(replacedTabId, tabId);
-  await Promise.all([holding, live]);
+  await Promise.all([holding, live, breaking]);
 });
 
 // Auto-reject turned off in sync preferences applies live: the engine's styles leave

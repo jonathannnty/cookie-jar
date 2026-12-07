@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Desk</title>
+<!-- slow-loop (story B10): an app that needs a tracker-named cookie, and sends the tab to its
+     login on another site whenever the cookie is gone.
+     - ?gate=<host>: the app. It sets _fbp as it loads, and reads its cookies every 500 ms;
+       once _fbp is gone it sends the tab to this page on <host> (same port), at ?back=<the
+       app's URL>.
+     - ?back=<url>: the login, which knows the person already: 300 ms after it loads, it
+       sends the tab back to <url>.
+     Neither URL is a sign-in URL to Cookie Jar. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Desk</h1>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  const gate = params.get('gate');
+  const back = params.get('back');
+  const has = (name) => document.cookie.split('; ').some((pair) => pair.split('=')[0] === name);
+  if (gate) {
+    document.cookie = `_fbp=fb.1.${Date.now()}.1; path=/; max-age=${60 * 60 * 24 * 365}`;
+    const poll = setInterval(() => {
+      if (has('_fbp')) return;
+      clearInterval(poll);
+      location.href = `http://${gate}:${location.port}${location.pathname}?back=${encodeURIComponent(location.href)}`;
+    }, 500);
+  } else if (back) {
+    document.getElementById('title').textContent = 'Signing in';
+    setTimeout(() => location.replace(back), 300);
+  }
+</script>
+</body>
+</html>

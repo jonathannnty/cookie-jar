@@ -236,7 +236,7 @@ const CJPauses = (() => {
     return removeStylesReached(new Set([site]), incognitoOnly);
   }
 
-  // A new automatic pause of site (CJPageCheck): the engine's style elements (ids) leave
+  // A new automatic pause of site (a CJBreakage trip): the engine's style elements (ids) leave
   // every showing frame of each open tab of its store (incognito or not) whose top page
   // is on the site, but exceptTabId's. Unlike a pause of the person's, it does not reach
   // a page where the site is only a frame (spec 5.8 "Scope").

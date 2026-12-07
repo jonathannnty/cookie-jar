@@ -412,7 +412,7 @@ const CJTabs = (() => {
   // takes it, with its frames' docs) or already has as its shown top document.
   // The new page drops the tab's mark, and the badge follows, and the tab's
   // topCommittedAt is now (takeTop). An automatic pause of its site whose 7 days are
-  // over ends, unless an open tab still relies on it (CJPageCheck.expireOnCommit).
+  // over ends, unless an open tab still relies on it (CJBreakage.expireOnCommit).
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
   // back/forward cache), else false. The sites onFrameCommit knows for the tab start
@@ -442,7 +442,7 @@ const CJTabs = (() => {
     }
     if (markChanged) await refreshBadge(details.tabId);
     try {
-      await CJPageCheck.expireOnCommit(details.tabId, siteOf(details.url), CJState.now());
+      await CJBreakage.expireOnCommit(details.tabId, siteOf(details.url), CJState.now());
     } catch (e) {
       console.warn('Cookie Jar: could not end an automatic pause', e);
     }

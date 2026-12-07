@@ -137,3 +137,89 @@ test('incognito live records go with the last incognito window', async () => {
   assert.deepEqual(stored(), ['1']);
   assert.deepEqual(await held(false), ['r.test']);
 });
+
+// Automatic pauses and breakage records (CJBreakage): an incognito tab's trip, its record
+// and the cookie names it keeps live in session storage only (session `incognitoAutoPauses`,
+// `incognitoBreakage`), and so does all the worker remembers of the incognito store's
+// deletions and sign-ins; nothing of them reaches local storage. They go with the last
+// incognito window; the regular ones stay.
+test('incognito automatic pauses and breakage records, names included, stay in session and go with the last incognito window', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  const DAY = 86400000;
+  const REDIRECTS = 'net::ERR_TOO_MANY_REDIRECTS';
+  // Each site's last stand-down pause ended yesterday: its next trip is a repeat, which keeps names.
+  const repeat = {
+    at: clock.now() - DAY, standDown: { lastEnd: clock.now() - DAY, cool: { R1: null, R2: null } }, banners: { lastEnd: null, cool: { R3: null, R4: null } },
+  };
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  chrome._.storage.local.breakage = { 'r.test': plain(repeat) };
+  chrome._.storage.session.incognitoBreakage = { 'i2.test': plain(repeat), 'i3.test': plain(repeat) };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  const tabs = [
+    { id: 1, windowId: 1, incognito: false, site: 'r.test' },
+    { id: 2, windowId: 2, incognito: true, site: 'i2.test' },
+    { id: 3, windowId: 3, incognito: true, site: 'i3.test' },
+  ];
+  for (const { site, ...tab } of tabs) chrome._.addTab({ ...tab, active: false, url: 'https://start.test/' });
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  let documents = 0;
+
+  // Each tab's site sets a tracker, which Cookie Jar deletes in the tab's store; then the
+  // site's next navigation ends at the redirect limit.
+  for (const { id, incognito, site } of tabs) {
+    const url = `https://${site}/account`;
+    chrome._.addTab({ ...chrome._.tabs.get(id), url });
+    await emit('webNavigation.onCommitted', {
+      tabId: id, frameId: 0, parentFrameId: -1, documentId: `D${++documents}`, url, documentLifecycle: 'active',
+      frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
+    });
+    const tracker = {
+      name: '_fbp', value: '1', domain: `.${site}`, path: '/', secure: false, httpOnly: false, hostOnly: false,
+      session: false, expirationDate: 1_800_000_000, sameSite: 'lax', storeId: incognito ? '1' : '0',
+    };
+    chrome._.cookies.push(plain(tracker));
+    await emit('cookies.onChanged', { removed: false, cookie: plain(tracker), cause: 'explicit' });
+    await clock.advance(5000);
+    await emit('webNavigation.onErrorOccurred', {
+      tabId: id, frameId: 0, parentFrameId: -1, url, error: REDIRECTS, documentLifecycle: 'active', frameType: 'outermost_frame', timeStamp: 0,
+    });
+  }
+  assert.deepEqual(chrome._.cookies, [], 'each tracker was deleted');
+  const repeated = (pauses, site) => plain(pauses[site]).standDown;
+  const local = () => plain(chrome._.storage.local);
+  const session = () => plain(chrome._.storage.session);
+  assert.deepEqual(Object.keys(local().autoPauses), ['r.test']);
+  assert.equal(repeated(local().autoPauses, 'r.test').repeat, true);
+  assert.deepEqual(local().breakage['r.test'].names, ['_fbp']);
+  assert.deepEqual(Object.keys(session().incognitoAutoPauses).sort(), ['i2.test', 'i3.test']);
+  for (const site of ['i2.test', 'i3.test']) {
+    assert.equal(repeated(session().incognitoAutoPauses, site).repeat, true, site);
+    assert.deepEqual(session().incognitoBreakage[site].names, ['_fbp'], site);
+  }
+  const regularLocal = local();
+  // Nothing learned in incognito is on disk.
+  assert.equal(/i[23]\.test/.test(JSON.stringify(regularLocal)), false, 'no incognito site in local storage');
+
+  // One incognito window closes with its tab, and another is still open: nothing goes.
+  chrome._.tabs.delete(2);
+  chrome._.removeWindow(2);
+  await emit('tabs.onRemoved', 2, { windowId: 2, isWindowClosing: true });
+  await emit('windows.onRemoved', 2);
+  assert.deepEqual(Object.keys(session().incognitoAutoPauses).sort(), ['i2.test', 'i3.test']);
+  assert.deepEqual(Object.keys(session().incognitoBreakage).sort(), ['i2.test', 'i3.test']);
+
+  // The last one closes: every incognito record goes from session storage, and nothing of
+  // the incognito sites is left there. The regular ones are as they were.
+  chrome._.tabs.delete(3);
+  chrome._.removeWindow(3);
+  await emit('tabs.onRemoved', 3, { windowId: 3, isWindowClosing: true });
+  await emit('windows.onRemoved', 3);
+  assert.equal(chrome._.storage.session.incognitoAutoPauses, undefined);
+  assert.equal(chrome._.storage.session.incognitoBreakage, undefined);
+  assert.equal(/i[23]\.test/.test(JSON.stringify(session())), false, 'no incognito site in session storage');
+  assert.deepEqual(local(), regularLocal);
+  assert.ok(/r\.test/.test(JSON.stringify(session().breakageTabs)), "the regular tab's window stays");
+});

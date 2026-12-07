@@ -28,13 +28,13 @@ after(async () => {
   }
 });
 
-// The site's automatic pause in local storage, or null.
+// The site's automatic pauses in local storage ({standDown?, banners?}), or null.
 const autoPauseOf = (site) => ctx.sw.evaluate(async (s) => {
   const { autoPauses } = await chrome.storage.local.get('autoPauses');
   return (autoPauses && autoPauses[s]) || null;
 }, site);
 
-// The site's automatic pause once it is written; an error if there is none after timeout ms.
+// The site's automatic pauses once they are written; an error if there are none after timeout ms.
 async function waitForAutoPause(site, timeout = 15000) {
   const deadline = Date.now() + timeout;
   for (;;) {
@@ -88,8 +88,8 @@ async function openDone(t, host, path, cmp) {
 // The page stepped back from: the banner shows again, the engine's style is gone, the
 // site's banners are off for 7 days with reason, and the tab shows '!'.
 async function assertSteppedBack(page, tabId, site, reason) {
-  const pause = await waitForAutoPause(site);
-  assert.deepEqual([pause.kind, pause.reason, pause.until - pause.since], ['banner', reason, WEEK]);
+  const pauses = await waitForAutoPause(site);
+  assert.deepEqual([Object.keys(pauses), pauses.banners.reason, pauses.banners.until - pauses.banners.since], [['banners'], reason, WEEK]);
   assert.equal(await hasEngineStyle(page), false, "the engine's style is gone");
   assert.equal(await page.locator('#cwarn-box').isVisible(), true, 'the banner is back');
   assert.equal((await readTab(ctx.sw, tabId)).mark, '!');

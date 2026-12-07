@@ -166,6 +166,8 @@ const CJEngine = (() => {
       await CJTabs.recordDecision(tabId, documentId, 'left-alone', 'gone');
       return 'left-alone';
     }
+    // Cookie Jar acted on the tab's site: the reloads that follow can count (R1, F2).
+    if (record.topSite) CJBreakage.acted(tabId, record.topSite, 'engine');
     return 'opt-out';
   }
 
@@ -238,8 +240,11 @@ const CJEngine = (() => {
       case 'popupFound':
         await onPopupFound(sender, msg);
         return;
-      // The page checks run behind it, for seconds (CJPageCheck.afterDone never rejects).
+      // The page checks run behind it, for seconds (CJPageCheck.afterDone never rejects). A
+      // banner handled on the tab's site counts toward a banner loop (R3), unless its page is
+      // still prerendering.
       case 'autoconsentDone':
+        if (sender.documentLifecycle !== 'prerender') CJBreakage.engineDone(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
         await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
         CJPageCheck.afterDone(sender.tab.id, sender.documentId);
         await afterReport(sender);

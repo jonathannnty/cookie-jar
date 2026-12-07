@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Free games</title>
+<!-- hostile-bounce (story B10, task-14-additions item 10): a page, on hostile.test, that
+     drives its tab through an innocent site from a window of its own, as a loop would.
+     - No view: as it loads, the page opens a popup window, this page at ?view=driver.
+     - ?view=driver: sets opener.location to the victim (?victim=<host>, victim.test by
+       default: its /trackers.html, which sets a tracker-named cookie, _fbp, on each load),
+       then back to this page at ?view=home, ?rounds=<n> times (3 by default), one step
+       every ?gap=<ms> (7 s by default, so that Cookie Jar deletes the victim's tracker on
+       each visit). Its title becomes "done" after the last step.
+     - ?view=home: the page again, without a popup. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Free games</h1>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  const view = params.get('view');
+  const numberOr = (name, fallback) => (Number(params.get(name)) > 0 ? Number(params.get(name)) : fallback);
+  const keep = ['victim', 'rounds', 'gap'].filter((name) => params.has(name))
+    .map((name) => `&${name}=${encodeURIComponent(params.get(name))}`).join('');
+  if (!view) {
+    addEventListener('load', () => {
+      window.open(`${location.pathname}?view=driver${keep}`, 'driver', 'popup,width=360,height=240');
+    });
+  }
+  if (view === 'home') document.getElementById('title').textContent = 'Welcome back';
+  if (view === 'driver') {
+    document.getElementById('title').textContent = 'Loading games';
+    const victim = `http://${params.get('victim') || 'victim.test'}:${location.port}/trackers.html`;
+    const home = `${location.origin}${location.pathname}?view=home${keep}`;
+    const steps = [];
+    for (let i = 0; i < numberOr('rounds', 3); i += 1) steps.push(victim, home);
+    const step = () => {
+      if (!steps.length) {
+        document.title = 'done';
+        return;
+      }
+      opener.location = steps.shift();
+      setTimeout(step, numberOr('gap', 7000));
+    };
+    step();
+  }
+</script>
+</body>
+</html>

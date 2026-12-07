@@ -181,15 +181,17 @@ const CJLifecycle = (() => {
 
   // The startup work every listener waits for (CJState.ready): 1.1.2's paused hostnames
   // merge into pausedSites, its per-site rules are keyed by site, and a key the popup
-  // no longer needs goes. A start without session `meta` comes after a reload of the
-  // extension or of the browser: it notes whether an incognito window is open (its
-  // pauses were lost), and re-injects content.js into the open tabs. Never rejects: a
-  // step that fails is logged, and the listeners run.
+  // no longer needs goes. The automatic pauses that have expired with no tab relying on
+  // them end, and old breakage records go (CJBreakage.sweep). A start without session
+  // `meta` comes after a reload of the extension or of the browser: it notes whether an
+  // incognito window is open (its pauses were lost), and re-injects content.js into the
+  // open tabs. Never rejects: a step that fails is logged, and the listeners run.
   async function start() {
     try {
       await CJPauses.migrate();
       await migrateCustomRules();
       await CJState.writer.run(() => chrome.storage.local.remove('_originTabUrl'));
+      await CJBreakage.sweep();
       const fresh = await CJState.writer.run(async () => {
         if (await CJState.get('session', 'meta', null)) return false;
         const incognitoReset = await incognitoOpen().catch(() => false);
@@ -304,18 +306,21 @@ const CJLifecycle = (() => {
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
-  // over: its pauses, resumes, automatic pauses, sign-in holds and suppressions go
-  // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
-  // and so does the note that a reload reset them. Never rejects.
+  // over: its pauses, resumes, automatic pauses and breakage records, sign-in holds and
+  // suppressions go (CJHolds.purgeIncognito), its tabs' live-session records too
+  // (CJLive.purgeIncognito), so do the deletions, names and windows of its tabs that
+  // breakage keeps (CJBreakage.purgeIncognito), and the note that a reload reset them.
+  // Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
         if (await incognitoOpen()) return;
         const { meta } = await chrome.storage.session.get('meta');
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
-        await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses']);
+        await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'incognitoBreakage']);
         await CJHolds.purgeIncognito();
         await CJLive.purgeIncognito();
+        await CJBreakage.purgeIncognito();
       });
     } catch (e) {
       console.warn('Cookie Jar: could not end the incognito session', e);

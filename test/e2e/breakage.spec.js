@@ -1,0 +1,307 @@
+// Breakage in the worker (spec 5.8; stories B10, E4 and F6). A server's redirect loop
+// after Cookie Jar deleted a cookie it needs pauses its site, in a tab in front or not, and
+// the next attempt signs in; a page that sends the tab to its login whenever a polled cookie
+// is gone is paused within 2 minutes; a page that drives its tab through another site from a
+// window of its own gets that site alone paused, for the standard 7 days (an accepted limit);
+// a banner that reloads the page after each answer turns banner handling off for its site;
+// and an automatic pause that expires while a tab is open on its site, then trips again. The
+// worker's own record of top-frame navigation starts, commits and errors, and of cookie
+// changes, is kept as each scenario runs (trace), and shown when one fails.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { startServer } from './server.js';
+import { prepareExtension, launch, tabIdOf, openPopup, statusOf } from './harness.js';
+
+const SEC = 1000;
+const MIN = 60 * SEC;
+const WEEK = 7 * 24 * 60 * MIN;
+const REDIRECTS = 'net::ERR_TOO_MANY_REDIRECTS';
+// Past the 5 s a deletion waits after a cookie is set, with time to spare.
+const GRACE_WAIT = 7 * SEC;
+
+let server;
+let ctx;
+
+before(async () => {
+  server = await startServer();
+  ctx = await launch({ extensionDir: await prepareExtension() });
+  // From now on the worker notes each top-frame navigation start, commit and error, and each
+  // cookie change, in order (self.cjTrace).
+  await ctx.sw.evaluate(() => {
+    self.cjTrace = [];
+    const note = (entry) => self.cjTrace.push({ t: Date.now(), ...entry });
+    chrome.webNavigation.onBeforeNavigate.addListener((d) => {
+      if (d.frameId === 0) note({ event: 'before', tabId: d.tabId, url: d.url });
+    });
+    chrome.webNavigation.onCommitted.addListener((d) => {
+      if (d.frameId !== 0) return;
+      note({ event: 'commit', tabId: d.tabId, url: d.url, transitionType: d.transitionType, transitionQualifiers: d.transitionQualifiers });
+    });
+    chrome.webNavigation.onErrorOccurred.addListener((d) => {
+      if (d.frameId === 0) note({ event: 'error', tabId: d.tabId, url: d.url, error: d.error });
+    });
+    chrome.cookies.onChanged.addListener(({ removed, cookie, cause }) => {
+      note({ event: removed ? 'cookie-removed' : 'cookie-set', name: cookie.name, domain: cookie.domain, cause });
+    });
+  });
+});
+
+after(async () => {
+  try {
+    await ctx?.close();
+  } finally {
+    await server?.close();
+  }
+});
+
+// A new tab, closed when the scenario ends.
+async function newPage(t) {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  return page;
+}
+
+// The trace from `since` on (Date.now()), times relative to `since`: [ms, event, details].
+// With a tab or hosts, only what the tab did and what came of the hosts' URLs and cookies.
+async function traceOf(since, { tabId = null, hosts = [] } = {}) {
+  const trace = await ctx.sw.evaluate(() => self.cjTrace);
+  const ofHosts = (text) => hosts.some((host) => String(text || '').includes(host));
+  const all = tabId === null && hosts.length === 0;
+  return trace.filter((e) => e.t >= since && (all || e.tabId === tabId || ofHosts(e.url) || ofHosts(e.domain)))
+    .map(({ t, event, ...rest }) => [t - since, event, rest]);
+}
+
+// Polls read() every 200 ms until ok(value); then the value. Fails after timeout ms, with
+// what more() gives, if anything.
+async function waitFor(what, read, ok, timeout, more = async () => '') {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() >= deadline) throw new Error(`Timed out after ${timeout} ms waiting for ${what}; last: ${JSON.stringify(value)} ${await more()}`);
+    await sleep(200);
+  }
+}
+
+// The site's automatic pauses in local storage ({standDown?, banners?}), or null.
+const autoPausesOf = (site) => ctx.sw.evaluate(async (s) => {
+  const { autoPauses } = await chrome.storage.local.get('autoPauses');
+  return (autoPauses && autoPauses[s]) || null;
+}, site);
+
+// Every site's automatic pauses in local storage.
+const allAutoPauses = () => ctx.sw.evaluate(async () => (await chrome.storage.local.get('autoPauses')).autoPauses || {});
+
+// The site's record in local storage, or null.
+const recordOf = (site) => ctx.sw.evaluate(async (s) => {
+  const { breakage } = await chrome.storage.local.get('breakage');
+  return (breakage && breakage[s]) || null;
+}, site);
+
+// The cookies of that name Chrome has for the site's hosts.
+const cookiesOf = (site, name) => ctx.sw.evaluate(({ s, n }) => chrome.cookies.getAll({ domain: s, name: n }), { s: site, n: name });
+
+const policyOf = (tabId) => ctx.sw.evaluate(async (id) => {
+  const { mode, reasons } = await CJPolicy.forTab(id);
+  return { mode, reasons: reasons.map((r) => r.reason) };
+}, tabId);
+
+// The login-loop fixture on site, with `other` as the loop's other host: the page sets _fbp,
+// Cookie Jar deletes it, and "Continue" runs the server's loop until Chrome gives up. Resolves
+// with the error Chrome reported, and the trace from the page's load.
+async function loopAfterDeletion(page, site, other) {
+  const since = Date.now();
+  await page.goto(server.url(site, `/breakage/login-loop.html?other=${other}`));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const trace = () => traceOf(since, { tabId, hosts: [site, other] }).then((list) => `trace: ${JSON.stringify(list)}`);
+  await waitFor(`_fbp to go on ${site}`, () => cookiesOf(site, '_fbp'), (list) => list.length === 0, 15 * SEC, trace);
+  await page.click('#continue', { noWaitAfter: true });
+  const errors = await waitFor(`the loop's error in tab ${tabId}`, () => traceOf(since, { tabId }),
+    (list) => list.some(([, event]) => event === 'error'), 15 * SEC, trace);
+  const [, , error] = errors.find(([, event]) => event === 'error');
+  return { tabId, error, trace };
+}
+
+test('redirect-loop-302: a server that 302-loops once Cookie Jar deleted the cookie it set at sign-in pauses its site, and the next attempt signs in', { timeout: 120000 }, async (t) => {
+  const page = await newPage(t);
+  const { tabId, error, trace } = await loopAfterDeletion(page, 'bank.test', 'portal.test');
+  t.diagnostic(`Chrome reported the loop's error at ${error.url} (${error.error})`);
+  assert.equal(error.error, REDIRECTS);
+  const pauses = await waitFor('a pause of bank.test', () => autoPausesOf('bank.test'), (p) => Boolean(p && p.standDown), 10 * SEC, trace);
+  const { reason, since, until } = pauses.standDown;
+  assert.deepEqual([Object.keys(pauses), reason, until - since], [['standDown'], 'auto-redirect-loop', WEEK]);
+  assert.equal(await autoPausesOf('portal.test'), null, 'only the site whose cookie was deleted is paused');
+  assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['auto-redirect-loop'] });
+
+  // The next attempt: the cookie set at sign-in stays, and the loop lets the person in.
+  await page.goto(server.url('bank.test', '/breakage/login-loop.html?other=portal.test'));
+  await sleep(GRACE_WAIT);
+  assert.equal((await cookiesOf('bank.test', '_fbp')).length, 1, 'the paused site keeps its cookie');
+  await page.click('#continue');
+  await page.waitForSelector('#signed-in', { timeout: 15 * SEC });
+});
+
+// Chrome reports the loop's error at the redirect it refused (here clerk.test's URL), and it
+// retries a failed navigation by itself only in a tab in front. R2(a) also judges the URL the
+// navigation started at, so the site is paused at the first error (task-14-rulings-1, Q1).
+test('redirect-loop-302, in a tab that is not in front: the site is paused at the first error, with no retry and the tab left where it is', { timeout: 120000 }, async (t) => {
+  const page = await newPage(t);
+  await page.goto(server.url('teller.test', '/breakage/login-loop.html?other=clerk.test'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  await waitFor('_fbp to go on teller.test', () => cookiesOf('teller.test', '_fbp'), (list) => list.length === 0, 15 * SEC);
+  // Another tab comes to the front, and the loop starts out of sight.
+  const front = await newPage(t);
+  await front.goto(server.url('front.test', '/plain.html'));
+  await front.bringToFront();
+  const since = Date.now();
+  await ctx.sw.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id: tabId, url: server.url('teller.test', '/_/loop?other=clerk.test&cookie=_fbp') });
+  const trace = () => traceOf(since, { tabId }).then((list) => `trace: ${JSON.stringify(list)}`);
+  const pauses = await waitFor('a pause of teller.test', () => autoPausesOf('teller.test'), (p) => Boolean(p && p.standDown), 5 * SEC, trace);
+  assert.deepEqual([Object.keys(pauses), pauses.standDown.reason, pauses.standDown.until - pauses.standDown.since],
+    [['standDown'], 'auto-redirect-loop', WEEK]);
+  // One navigation and one error came before the pause: no retry. The error names clerk.test.
+  const events = (await traceOf(since, { tabId })).filter(([ms]) => since + ms <= pauses.standDown.since + SEC);
+  assert.deepEqual(events.filter(([, event]) => event === 'before').map(([, , e]) => new URL(e.url).hostname), ['teller.test'], await trace());
+  assert.deepEqual(events.filter(([, event]) => event === 'error').map(([, , e]) => [new URL(e.url).hostname, e.error]), [['clerk.test', REDIRECTS]]);
+  assert.equal(await autoPausesOf('clerk.test'), null, 'clerk.test had no deletion');
+  assert.equal(await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId), false, 'the tab stayed behind');
+});
+
+test('slow-loop: a page that sends the tab to its login on another site whenever a polled tracker is gone is paused within 2 minutes', { timeout: 180000 }, async (t) => {
+  const page = await newPage(t);
+  const start = Date.now();
+  await page.goto(server.url('desk.test', '/breakage/slow-loop.html?gate=gate.test'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const trace = () => traceOf(start, { tabId, hosts: ['desk.test', 'gate.test'] }).then((list) => `trace: ${JSON.stringify(list)}`);
+  const pauses = await waitFor('a pause of desk.test', () => autoPausesOf('desk.test'), (p) => Boolean(p && p.standDown), 2 * MIN, trace);
+  t.diagnostic(`desk.test was paused ${Date.now() - start} ms after the first load`);
+  assert.deepEqual([Object.keys(pauses), pauses.standDown.reason, pauses.standDown.until - pauses.standDown.since],
+    [['standDown'], 'auto-redirect-loop', WEEK]);
+  assert.equal(await autoPausesOf('gate.test'), null, 'the login site is not paused');
+
+  // The loop has stopped: the app keeps its cookie, and the tab stays on it.
+  await waitFor('the tab back on desk.test', () => page.url(), (url) => url.includes('desk.test'), 10 * SEC);
+  await page.waitForLoadState('load');
+  const url = page.url();
+  await sleep(GRACE_WAIT);
+  assert.equal(page.url(), url, 'the tab stays on the app');
+  assert.equal((await cookiesOf('desk.test', '_fbp')).length, 1, 'the app keeps its cookie');
+});
+
+// An accepted limit (spec 5.8, B10; task-14-rulings-1, Q2). A page that drives its tab through
+// victim.test from a window of its own, paced to Cookie Jar's deletions, gives R2(b) the same
+// commits and cookie events as a real loop, and no API without webRequest tells who started a
+// navigation. So victim.test is paused: this pins the bounded outcome. Cookie Jar deleted
+// victim.test's tracker on each visit before the trip (a real oscillation, as R2(b) needs);
+// victim.test alone is paused, with R2(b)'s standard stand-down; hostile.test never is. A
+// later guard against such pages changes this test on purpose.
+test('hostile-bounce (an accepted limit): a page that drives its tab through victim.test from a popup of its own gets victim.test alone paused, for the standard 7 days', { timeout: 180000 }, async (t) => {
+  const page = await newPage(t);
+  const start = Date.now();
+  const pausedBefore = Object.keys(await allAutoPauses());
+  // The page opens its driver as it loads: the only page this scenario does not open itself.
+  const opened = ctx.context.waitForEvent('page', { timeout: 15 * SEC });
+  await page.goto(server.url('hostile.test', '/breakage/bounce.html'));
+  const driver = await opened;
+  t.after(() => driver.close());
+  await driver.waitForURL(/view=driver/);
+  // Three visits to victim.test, 7 s each, and three back to hostile.test.
+  await driver.waitForFunction(() => document.title === 'done', null, { timeout: 2 * MIN });
+  await sleep(3 * SEC);
+  const tabId = (await traceOf(start)).find(([, event, e]) => event === 'commit' && /bounce\.html$/.test(e.url))[2].tabId;
+  const trace = await traceOf(start, { tabId, hosts: ['victim.test'] });
+  t.diagnostic(`trace: ${JSON.stringify(trace)}`);
+  const commits = trace.filter(([, event, e]) => event === 'commit' && e.tabId === tabId);
+  const visits = commits.filter(([, , e]) => e.url.includes('victim.test'));
+  assert.equal(visits.length, 3, 'the tab went through victim.test three times');
+
+  // victim.test alone is paused, with R2(b)'s standard stand-down: a first trip, 7 days.
+  const paused = await allAutoPauses();
+  assert.deepEqual(Object.keys(paused).filter((site) => !pausedBefore.includes(site)), ['victim.test'], `trace: ${JSON.stringify(trace)}`);
+  assert.equal(paused['hostile.test'], undefined, 'hostile.test is never paused');
+  const pause = paused['victim.test'];
+  assert.deepEqual([Object.keys(pause), pause.standDown.reason, pause.standDown.until - pause.standDown.since, 'repeat' in pause.standDown],
+    [['standDown'], 'auto-redirect-loop', WEEK, false]);
+
+  // Before the trip, each visit's tracker was deleted by Cookie Jar before the tab moved on.
+  const before = visits.filter(([ms]) => start + ms < pause.standDown.since - SEC);
+  assert.ok(before.length >= 2, `the trip came after two visits at least: ${before.length}`);
+  for (const [ms] of before) {
+    const next = commits.find(([at]) => at > ms);
+    const deleted = trace.some(([at, event, e]) => event === 'cookie-removed' && e.name === '_fbp' && e.cause === 'explicit'
+      && at > ms && (!next || at < next[0]));
+    assert.ok(deleted, `Cookie Jar deleted victim.test's tracker on the visit ${ms} ms in`);
+  }
+});
+
+test('cmp-reload-loop: a banner that reloads the page after each answer turns banner handling off for its site after the third time', { timeout: 120000 }, async (t) => {
+  const page = await newPage(t);
+  const start = Date.now();
+  await page.goto(server.url('reload.test', '/breakage/reload-cmp.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const trace = () => traceOf(start, { tabId }).then((list) => `trace: ${JSON.stringify(list)}`);
+  const pauses = await waitFor('banners off on reload.test', () => autoPausesOf('reload.test'), (p) => Boolean(p && p.banners), MIN, trace);
+  assert.deepEqual([Object.keys(pauses), pauses.banners.reason, pauses.banners.until - pauses.banners.since],
+    [['banners'], 'auto-banner-loop', WEEK]);
+
+  // The engine stops acting on the site: the banner stays for the person, and the page stops reloading.
+  await waitFor('the page to stop reloading', async () => {
+    const before = await page.locator('#loads').textContent();
+    await sleep(3 * SEC);
+    return [before, await page.locator('#loads').textContent()];
+  }, ([before, after]) => before === after, 30 * SEC, trace);
+  assert.equal(await page.locator('#loads').textContent(), '4', 'three answers, three reloads, and the fourth load is left alone');
+  assert.equal(await page.locator('#truyo-consent-module').isVisible(), true, 'the banner is left to the person');
+  assert.deepEqual(await policyOf(tabId), { mode: 'banners-off', reasons: ['auto-banner-loop'] });
+
+  // The popup gives the reason.
+  const popup = await openPopup(ctx, page);
+  t.after(() => popup.close());
+  assert.ok((await statusOf(popup)).includes('Banner handling off here: banner kept returning'), 'the popup gives the reason');
+
+  // Cookie handling goes on: a tracker set now is deleted within 10 s.
+  await page.evaluate(() => { document.cookie = `_fbp=fb.1.${Date.now()}.1; path=/; max-age=31536000`; });
+  await waitFor('_fbp to go on reload.test', () => cookiesOf('reload.test', '_fbp'), (list) => list.length === 0, 10 * SEC);
+});
+
+test('auto-pause-expiry: the open tab keeps working across the expiry, and a second trip leaves the site paused with no expiry', { timeout: 180000 }, async (t) => {
+  const page = await newPage(t);
+  const { tabId, trace } = await loopAfterDeletion(page, 'ledger.test', 'gateway.test');
+  const first = await waitFor('a pause of ledger.test', () => autoPausesOf('ledger.test'), (p) => Boolean(p && p.standDown), 10 * SEC, trace);
+  assert.equal(first.standDown.until - first.standDown.since, WEEK);
+
+  // Signed in, in the open tab.
+  await page.goto(server.url('ledger.test', '/breakage/login-loop.html?other=gateway.test'));
+  await sleep(GRACE_WAIT);
+  await page.click('#continue');
+  await page.waitForSelector('#signed-in', { timeout: 15 * SEC });
+
+  // The harness moves the expiry into the past: just after the open tab's page came.
+  const until = await ctx.sw.evaluate(({ site, id }) => CJState.writer.run(async () => {
+    const { tabs } = await chrome.storage.session.get('tabs');
+    const { autoPauses } = await chrome.storage.local.get('autoPauses');
+    const end = tabs[String(id)].topCommittedAt + 1;
+    autoPauses[site].standDown.until = end;
+    await chrome.storage.local.set({ autoPauses });
+    return end;
+  }), { site: 'ledger.test', id: tabId });
+  assert.ok(until <= Date.now(), 'the pause has expired');
+
+  // The open tab keeps working: Cookie Jar still stands down there, and deletes nothing.
+  assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['auto-redirect-loop'] });
+  await page.evaluate(() => { document.cookie = `_fbp=fb.1.${Date.now()}.2; path=/; max-age=31536000`; });
+  await sleep(GRACE_WAIT);
+  assert.equal((await cookiesOf('ledger.test', '_fbp')).length, 1, 'the open tab keeps its cookie across the expiry');
+  assert.equal(await page.locator('#signed-in').isVisible(), true, 'still signed in');
+
+  // The site's next top-level page ends the pause, which ended at its until; the loop comes
+  // back, and trips again: a repeat, with no expiry.
+  const second = await loopAfterDeletion(page, 'ledger.test', 'gateway.test');
+  assert.equal(second.error.error, REDIRECTS);
+  const again = await waitFor('a second pause of ledger.test', () => autoPausesOf('ledger.test'),
+    (p) => Boolean(p && p.standDown && p.standDown.since > first.standDown.since), 10 * SEC, second.trace);
+  assert.deepEqual([again.standDown.reason, again.standDown.until, again.standDown.repeat], ['auto-redirect-loop', null, true]);
+  assert.equal((await recordOf('ledger.test')).standDown.lastEnd, until, 'the first pause ended at its until');
+  assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['auto-redirect-loop'] });
+});

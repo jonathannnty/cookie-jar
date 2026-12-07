@@ -165,7 +165,7 @@ test('covered twice by the same layer: styles removed, 7-day banners-off record,
   await h.clock.advance(1);
   const since = doneAt + 4500;
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: [['autoconsent-css-rules']] }]);
-  assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + 604800000 } });
+  assert.deepEqual(h.autoPauses(), { [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + 604800000 } } });
   assert.equal((await h.record()).mark, '!');
   assert.equal(h.badges().at(-1), '!');
   const decision = await h.policy();
@@ -191,7 +191,7 @@ test('locked in both samples after a cosmetic action: the same, with auto-page-l
   const since = h.clock.now() + 4500;
   await h.clock.advance(4500);
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: [['autoconsent-css-rules']] }]);
-  assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-locked', since, until: since + WEEK } });
+  assert.deepEqual(h.autoPauses(), { [SITE]: { banners: { reason: 'auto-page-locked', since, until: since + WEEK } } });
   assert.equal((await h.record()).mark, '!');
 
   // Covered and locked: covered names it.
@@ -199,7 +199,7 @@ test('locked in both samples after a cosmetic action: the same, with auto-page-l
   both.samples.push({ ...COVERED(3), locked: true }, { ...COVERED(3), locked: true });
   await both.bannerDone(both.A, true);
   await both.clock.advance(4500);
-  assert.equal(both.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.equal(both.autoPauses()[SITE].banners.reason, 'auto-page-covered');
 });
 
 test('locked, but the engine clicked (not cosmetic), or locked in one sample only: nothing happens', async () => {
@@ -267,7 +267,7 @@ test('the automatic pause takes the engine style off every frame of the other ta
     { target: { tabId: 2, documentIds: ['T2'] }, args: STYLE },
   ], 'not tab 3, where the site is only a frame, nor tab 4, in incognito');
   // The record and tab 1's mark are as tab 1's step back left them.
-  assert.deepEqual(h.autoPauses(), { [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + WEEK } });
+  assert.deepEqual(h.autoPauses(), { [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } } });
   assert.equal((await h.record()).mark, '!');
   // Tab 2's own check found the site's banners off, so it sampled nothing. It gets no
   // mark: its popup explains through the policy.
@@ -366,7 +366,7 @@ test("a document's done that comes while its tab steps back reaches the gate, no
   assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: STYLE }]);
   await h.clock.advance(20000);
   assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2, "A's check sampled twice; B's sampled nothing");
-  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.equal(h.autoPauses()[SITE].banners.reason, 'auto-page-covered');
   assert.equal(h.badges().filter((text) => text === '!').length, 1, 'one mark');
 });
 
@@ -379,7 +379,7 @@ test("the automatic pause goes to the store of the tab as Chrome reports it, not
   await h.bg.get('CJTabs').updateTab(1, (tab) => Object.assign(tab, { incognito: false }));
   await h.clock.advance(4500);
   assert.equal(h.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
-  assert.equal(plain(h.chrome._.storage.session.incognitoAutoPauses)[SITE].reason, 'auto-page-covered');
+  assert.equal(plain(h.chrome._.storage.session.incognitoAutoPauses)[SITE].banners.reason, 'auto-page-covered');
   assert.equal((await h.record()).mark, '!');
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'auto-page-covered' }), { ok: true });
   assert.deepEqual(plain(h.chrome._.storage.session.incognitoAutoPauses), {});
@@ -392,7 +392,7 @@ test("the automatic pause goes to the store of the tab as Chrome reports it, not
   gone.chrome._.tabs.delete(1);
   await gone.clock.advance(500);
   assert.equal(gone.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
-  assert.equal(plain(gone.chrome._.storage.session.incognitoAutoPauses)[SITE].reason, 'auto-page-covered');
+  assert.equal(plain(gone.chrome._.storage.session.incognitoAutoPauses)[SITE].banners.reason, 'auto-page-covered');
 
   // The same at expiry: a commit after until in a tab Chrome cannot read, whose record
   // says regular, ends the session record.
@@ -400,7 +400,7 @@ test("the automatic pause goes to the store of the tab as Chrome reports it, not
   expired.samples.push(COVERED(3), COVERED(3));
   await expired.bannerDone();
   await expired.clock.advance(4500);
-  const { until } = plain(expired.chrome._.storage.session.incognitoAutoPauses)[SITE];
+  const { until } = plain(expired.chrome._.storage.session.incognitoAutoPauses)[SITE].banners;
   await expired.bg.get('CJTabs').updateTab(1, (tab) => Object.assign(tab, { incognito: false }));
   expired.chrome._.tabs.delete(1);
   await expired.clock.advance(until - expired.clock.now());
@@ -424,14 +424,14 @@ test('the record ends only at a top-level commit after until; Turn back on and R
   h.samples.push(COVERED(3), COVERED(3));
   await h.bannerDone();
   await h.clock.advance(4500);
-  const { until } = h.autoPauses()[SITE];
+  const { until } = h.autoPauses()[SITE].banners;
   await h.clock.advance(until - 1 - h.clock.now());
   await h.commit('C', NEXT_URL);
-  assert.equal(h.autoPauses()[SITE].until, until, 'a commit at until - 1 keeps it');
+  assert.equal(h.autoPauses()[SITE].banners.until, until, 'a commit at until - 1 keeps it');
   assert.equal((await h.policy()).mode, 'banners-off');
   await h.clock.advance(1);
   await h.commit('D', 'https://www.other.example/');
-  assert.equal(h.autoPauses()[SITE].until, until, "another site's commit leaves it");
+  assert.equal(h.autoPauses()[SITE].banners.until, until, "another site's commit leaves it");
   await h.commit('E', 'https://shop.example/e');
   assert.deepEqual(h.autoPauses(), {}, 'a commit on the site at until ends it');
 
@@ -441,7 +441,7 @@ test('the record ends only at a top-level commit after until; Turn back on and R
   await t.bannerDone();
   await t.clock.advance(4500);
   assert.deepEqual(await t.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'paused-by-you' }), { ok: false });
-  assert.equal(t.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.equal(t.autoPauses()[SITE].banners.reason, 'auto-page-covered');
   assert.deepEqual(await t.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'auto-page-covered' }), { ok: true });
   assert.deepEqual(t.autoPauses(), {});
   assert.equal((await t.policy()).mode, 'active');
@@ -451,7 +451,7 @@ test('the record ends only at a top-level commit after until; Turn back on and R
   r.samples.push(LOCKED, LOCKED);
   await r.bannerDone();
   await r.clock.advance(4500);
-  assert.equal(r.autoPauses()[SITE].reason, 'auto-page-locked');
+  assert.equal(r.autoPauses()[SITE].banners.reason, 'auto-page-locked');
   assert.deepEqual(await r.message({ type: 'RESUME_SITE', site: SITE, incognito: false }), { ok: true });
   assert.deepEqual(r.autoPauses(), {});
 
@@ -467,7 +467,7 @@ test('the record ends only at a top-level commit after until; Turn back on and R
     await i.clock.advance(4500);
     assert.equal(i.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
     assert.deepEqual(plain(i.chrome._.storage.session.incognitoAutoPauses), {
-      [SITE]: { kind: 'banner', reason: 'auto-page-covered', since, until: since + WEEK },
+      [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } },
     });
     assert.equal((await i.policy()).mode, 'banners-off');
     await end(i);
@@ -482,11 +482,11 @@ test('a tab left open past until, with no commit, still shows the automatic paus
   h.samples.push(COVERED(3), COVERED(3));
   await h.bannerDone();
   await h.clock.advance(4500);
-  const { until } = h.autoPauses()[SITE];
+  const { until } = h.autoPauses()[SITE].banners;
   await h.clock.advance(until + 3600000 - h.clock.now()); // an hour past until
   const decision = await h.policy();
   assert.deepEqual([decision.mode, names(decision)], ['banners-off', ['auto-page-covered']]);
-  assert.equal(h.autoPauses()[SITE].until, until, 'the record is still stored');
+  assert.equal(h.autoPauses()[SITE].banners.until, until, 'the record is still stored');
 });
 
 test('a commit at until keeps the record while another tab on the site relies on it; once that tab leaves, the next commit on the site ends it', async () => {
@@ -498,10 +498,10 @@ test('a commit at until keeps the record while another tab on the site relies on
     h.samples.push(COVERED(3), COVERED(3));
     await h.bannerDone();
     await h.clock.advance(4500);
-    const { until } = h.autoPauses()[SITE];
+    const { until } = h.autoPauses()[SITE].banners;
     await h.clock.advance(until - h.clock.now());
     await h.commit('C', NEXT_URL);
-    assert.equal(h.autoPauses()[SITE] && h.autoPauses()[SITE].until, until, `${leave}: tab 2 still relies on it`);
+    assert.equal(h.autoPauses()[SITE] && h.autoPauses()[SITE].banners.until, until, `${leave}: tab 2 still relies on it`);
     assert.deepEqual(names(await h.policy(2)), ['auto-page-covered'], `${leave}: tab 2 keeps the automatic pause`);
     assert.equal((await h.policy(1)).mode, 'active', `${leave}: tab 1's new page, committed at until, is past it`);
 
@@ -513,7 +513,7 @@ test('a commit at until keeps the record while another tab on the site relies on
     if (leave === 'closes') await h.chrome._.emit('tabs.onRemoved', 2, { windowId: 1, isWindowClosing: false });
     else await h.commit('T2-next', 'https://www.other.example/', 2);
     await flush();
-    assert.equal(h.autoPauses()[SITE].until, until, `${leave}: it stays until a commit on the site`);
+    assert.equal(h.autoPauses()[SITE].banners.until, until, `${leave}: it stays until a commit on the site`);
     await h.commit('D', 'https://shop.example/d');
     assert.deepEqual(h.autoPauses(), {}, `${leave}: the next commit on the site ends it`);
   }
@@ -524,10 +524,10 @@ test('a late commit for the page the tab already shows does not end the pause th
   h.samples.push(COVERED(3), COVERED(3));
   await h.bannerDone();
   await h.clock.advance(4500);
-  const { until } = h.autoPauses()[SITE];
+  const { until } = h.autoPauses()[SITE].banners;
   await h.clock.advance(until + 1000 - h.clock.now());
   await h.commit('A', TOP_URL); // document A again: the tab still shows the page committed before until
-  assert.equal(h.autoPauses()[SITE].until, until);
+  assert.equal(h.autoPauses()[SITE].banners.until, until);
   assert.deepEqual(names(await h.policy()), ['auto-page-covered']);
   await h.commit('C', NEXT_URL);
   assert.deepEqual(h.autoPauses(), {}, 'a new page on the site ends it');
@@ -544,14 +544,14 @@ test('in incognito the same rules hold in session storage, and only incognito ta
   await h.bannerDone();
   await h.clock.advance(4500);
   const session = () => plain(h.chrome._.storage.session.incognitoAutoPauses);
-  const { until } = session()[SITE];
+  const { until } = session()[SITE].banners;
   assert.equal(h.chrome._.storage.local.autoPauses, undefined, 'nothing on disk');
   await h.clock.advance(until + 1000 - h.clock.now());
   assert.deepEqual(names(await h.policy()), ['auto-page-covered'], 'tab 1, open past until, keeps it');
   assert.equal((await h.policy(2)).mode, 'active', 'a regular tab does not see an incognito pause');
 
   await h.commit('C', NEXT_URL);
-  assert.equal(session()[SITE].until, until, 'incognito tab 3 still relies on it');
+  assert.equal(session()[SITE].banners.until, until, 'incognito tab 3 still relies on it');
   assert.deepEqual(names(await h.policy(3)), ['auto-page-covered']);
   assert.equal((await h.policy()).mode, 'active', "tab 1's new page is past until");
 
@@ -590,7 +590,7 @@ test('sample A waits for the page to have loaded: asked every 500 ms, for 10 s a
   assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 3);
   await h.clock.advance(1);
   assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 4, 'sample B, 3 s after A');
-  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.equal(h.autoPauses()[SITE].banners.reason, 'auto-page-covered');
 
   // A page that never completes: no verdict.
   const slow = setup();
@@ -651,7 +651,7 @@ test("a sub-frame's banner: the top document is checked, and the style leaves bo
   await h.clock.advance(4500);
   assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample').map((s) => s.options), [{ documentId: 'A' }, { documentId: 'A' }]);
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
-  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-covered');
+  assert.equal(h.autoPauses()[SITE].banners.reason, 'auto-page-covered');
 });
 
 test('one check per page: a second autoconsentDone joins the one under way', async () => {
@@ -666,7 +666,7 @@ test('one check per page: a second autoconsentDone joins the one under way', asy
   assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2);
   // The top frame's cosmetic action counts for the lock, and the style leaves both.
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
-  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-locked');
+  assert.equal(h.autoPauses()[SITE].banners.reason, 'auto-page-locked');
 });
 
 test('frames that come and go while a check runs leave the docs it needs', async () => {
@@ -685,7 +685,7 @@ test('frames that come and go while a check runs leave the docs it needs', async
   await h.clock.advance(4500);
   // B's cosmetic action counts for the lock.
   assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: [['autoconsent-css-rules']] }]);
-  assert.equal(h.autoPauses()[SITE].reason, 'auto-page-locked');
+  assert.equal(h.autoPauses()[SITE].banners.reason, 'auto-page-locked');
 });
 
 test('a late autoconsentDone from a page the tab has left starts no check', async () => {

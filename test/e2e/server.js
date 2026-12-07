@@ -6,6 +6,9 @@
 //     a year; HttpOnly with httponly=1), then redirects to `to`, or answers a small page
 //   /_/needs?cookie=<name>&ok=<url>&fail=<url>   redirects to ok when the request carries the
 //     cookie, else to fail
+//   /_/loop?other=<host>&cookie=<name>   while the request lacks the cookie, 302s to the same
+//     path on `other` (same port), naming this host as its `other`: two hosts that lack it
+//     redirect to each other until the browser gives up; a "Signed in" page when it carries it
 //   POST /_/post?to=<url>&status=302|303   ignores the body and redirects (303 by default)
 //   /_/status?code=<n>   that status, no body
 // No answer of theirs is cached.
@@ -28,6 +31,9 @@ const TYPES = {
 
 const YEAR_S = 60 * 60 * 24 * 365;
 const NO_STORE = { 'cache-control': 'no-store' };
+
+// Whether the request carries a cookie of that name.
+const carries = (req, name) => (req.headers.cookie || '').split(/;\s*/).some((pair) => pair.split('=')[0] === name);
 
 // A redirect to `to` with status (one of allowed, else the first of them); 400 without `to`.
 function redirect(res, to, status, allowed, headers = {}) {
@@ -68,10 +74,24 @@ function route(req, res, url) {
       res.end('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Cookie set</title></head><body><p>Cookie set.</p></body></html>');
       return;
     }
-    case '/_/needs': {
+    case '/_/needs':
+      redirect(res, q.get(carries(req, q.get('cookie')) ? 'ok' : 'fail'), 302, [302]);
+      return;
+    case '/_/loop': {
       const name = q.get('cookie');
-      const carried = (req.headers.cookie || '').split(/;\s*/).some((pair) => pair.split('=')[0] === name);
-      redirect(res, q.get(carried ? 'ok' : 'fail'), 302, [302]);
+      const other = q.get('other');
+      if (!name || !other) {
+        res.writeHead(400, NO_STORE).end();
+        return;
+      }
+      if (carries(req, name)) {
+        res.writeHead(200, { ...NO_STORE, 'content-type': 'text/html; charset=utf-8' });
+        res.end('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Signed in</title></head><body><h1 id="signed-in">Signed in</h1></body></html>');
+        return;
+      }
+      const here = String(req.headers.host || '').replace(/:\d+$/, '');
+      const next = `/_/loop?other=${encodeURIComponent(here)}&cookie=${encodeURIComponent(name)}`;
+      redirect(res, `http://${other}:${req.socket.localPort}${next}`, 302, [302]);
       return;
     }
     case '/_/status': {
