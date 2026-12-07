@@ -1015,6 +1015,38 @@ test("Resume drops the site's stored names, and records the end of each kind of 
   assert.deepEqual(h.records(), { [A]: record(now, { standDown: { lastEnd: now }, banners: { lastEnd: now } }) });
 });
 
+// task-14-round-1-findings, finding 3.
+test('session.breakageRecent stays bounded: 250 sites of 12 long names each and 250 discards in one store keep 200 sites, 10 names of 128 characters a site, and 200 discards', async (t) => {
+  const h = setup();
+  await h.ready();
+  for (let n = 0; n < 250; n += 1) {
+    const site = `s${n}.test`;
+    // Names that differ in their first 128 characters, each longer than that.
+    await Promise.all(Array.from({ length: 12 }, (_, i) => h.CJBreakage.cookieEvent('0', site, `${site}-${i}-${'x'.repeat(150)}`, 'deleted', 'real-time')));
+    await h.clock.advance(10);
+  }
+  for (let id = 1000; id < 1250; id += 1) {
+    h.chrome._.addTab({ id, windowId: 1, active: false, incognito: false, url: START });
+    await h.emit('tabs.onUpdated', id, { discarded: true }, plain(h.chrome._.tabs.get(id)));
+  }
+  const recent = plain(h.chrome._.storage.session.breakageRecent);
+  const sites = Object.keys(recent.regular);
+  assert.equal(sites.length, 200);
+  assert.deepEqual(sites.sort(), Array.from({ length: 200 }, (_, i) => `s${i + 50}.test`).sort(), 'the latest 200 sites');
+  for (const site of sites) {
+    const { names } = recent.regular[site];
+    assert.equal(names.length, 10, site);
+    assert.ok(names.every(([name]) => name.length === 128), site);
+  }
+  assert.deepEqual(recent.incognito, {});
+  assert.deepEqual(recent.discarded, Array.from({ length: 200 }, (_, i) => 1050 + i), 'the latest 200 discards');
+  // 200 sites x 10 names x 128 characters is 256,000; with the times, the keys and the tab
+  // ids, a store at its caps stays under 320,000 characters, about 0.3 MB of session storage.
+  const size = JSON.stringify(recent).length;
+  t.diagnostic(`session.breakageRecent: ${size} characters`);
+  assert.ok(size < 320_000, `${size} characters`);
+});
+
 // PC14.
 test('markShown stamps shownAt on the kind named, once', async () => {
   const since = T0 - HOUR;
