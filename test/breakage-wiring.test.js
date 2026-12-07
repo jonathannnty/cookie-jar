@@ -159,16 +159,18 @@ function setup({ tabs = [{ id: 1, url: START }], sync = {}, local = {}, session 
       await h.message({ type: 'popupFound', cmp: 'cwarn', url: s.url }, s);
       assert.equal(h.sent('optOut').length, before + 1, 'optOut was sent');
     },
-    // The engine in the tab's top document reports the banner of platform cmp done.
-    done(tabId, cmp = 'cwarn') {
+    // The engine in the tab's top document reports the banner of platform cmp done: hidden
+    // only (isCosmetic, the default), or answered (isCosmetic: false).
+    done(tabId, cmp = 'cwarn', isCosmetic = true) {
       const s = h.sender(tabId);
-      return h.message({ type: 'autoconsentDone', cmp, isCosmetic: true, url: s.url }, s);
+      return h.message({ type: 'autoconsentDone', cmp, isCosmetic, url: s.url }, s);
     },
-    // A new page at url whose banner the engine handles: optOut, then done. Resolves with its documentId.
-    async bannerDone(tabId, url) {
+    // A new page at url whose banner the engine handles: optOut, then done (hidden only, unless
+    // isCosmetic is false). Resolves with its documentId.
+    async bannerDone(tabId, url, { isCosmetic = true } = {}) {
       await h.commit(tabId, url);
       await h.optOut(tabId);
-      await h.done(tabId);
+      await h.done(tabId, 'cwarn', isCosmetic);
       return tops.get(tabId);
     },
     // A page sets a cookie: the store holds it, in place of the one it replaces, and
@@ -330,16 +332,16 @@ test('F5: Turn back on cools only the rule that fired; a covered page still has 
   assert.deepEqual(h.autoPauses(), {}, 'no pause');
   assert.equal((await h.record(1)).mark, null, 'no mark');
 
-  // R3 stays armed: the same platform handled 3 times within 60 s turns banners off, a repeat
-  // of the kind within 30 days of its last pause, with no expiry.
+  // R3 stays armed: the same platform's banner answered 3 times within 60 s turns banners off,
+  // a repeat of the kind within 30 days of its last pause, with no expiry.
   await h.clock.advance(MIN);
   for (let i = 0; i < 2; i += 1) {
-    await h.bannerDone(1, `https://a.test/p${i}`);
+    await h.bannerDone(1, `https://a.test/p${i}`, { isCosmetic: false });
     await h.clock.advance(SEC);
   }
   assert.deepEqual(h.autoPauses(), {});
   const at = h.clock.now();
-  await h.bannerDone(1, 'https://a.test/p2');
+  await h.bannerDone(1, 'https://a.test/p2', { isCosmetic: false });
   assert.deepEqual(h.autoPauses(), { [A]: { banners: { reason: 'auto-banner-loop', since: at, until: null, repeat: true } } });
   assert.deepEqual(await h.reasons(1), ['auto-banner-loop']);
 });
@@ -1045,6 +1047,25 @@ test('session.breakageRecent stays bounded: 250 sites of 12 long names each and 
   const size = JSON.stringify(recent).length;
   t.diagnostic(`session.breakageRecent: ${size} characters`);
   assert.ok(size < 320_000, `${size} characters`);
+});
+
+// task-14-round-1-findings, finding 4: R3 comes from a banner whose answer does not stick (E4).
+// A hide stores no answer, so the banner coming back after one is no loop Cookie Jar made.
+test('R3 counts only banners the engine answered: three hide-only results of one platform in 60 s pause nothing, three answered ones turn banners off', async () => {
+  const h = setup();
+  for (let i = 0; i < 3; i += 1) {
+    await h.bannerDone(1, `https://a.test/h${i}`);
+    await h.clock.advance(SEC);
+  }
+  assert.equal(h.autoPauses(), undefined, 'hidden three times: nothing');
+  for (let i = 0; i < 2; i += 1) {
+    await h.bannerDone(1, `https://a.test/p${i}`, { isCosmetic: false });
+    await h.clock.advance(SEC);
+  }
+  assert.equal(h.autoPauses(), undefined, 'answered twice');
+  const at = h.clock.now();
+  await h.bannerDone(1, 'https://a.test/p2', { isCosmetic: false });
+  assert.deepEqual(h.autoPauses(), { [A]: { banners: { reason: 'auto-banner-loop', since: at, until: at + WEEK } } });
 });
 
 // PC14.

@@ -241,10 +241,13 @@ const CJEngine = (() => {
         await onPopupFound(sender, msg);
         return;
       // The page checks run behind it, for seconds (CJPageCheck.afterDone never rejects). A
-      // banner handled on the tab's site counts toward a banner loop (R3), unless its page is
-      // still prerendering.
+      // banner the engine answered on the tab's site counts toward a banner loop (R3), unless
+      // its page is still prerendering. One it only hid does not: a hide stores no answer, so
+      // the banner comes back on every page by design (task-14-round-1-findings, finding 4).
       case 'autoconsentDone':
-        if (sender.documentLifecycle !== 'prerender') CJBreakage.engineDone(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
+        if (sender.documentLifecycle !== 'prerender' && msg.isCosmetic !== true) {
+          CJBreakage.engineDone(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
+        }
         await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
         CJPageCheck.afterDone(sender.tab.id, sender.documentId);
         await afterReport(sender);

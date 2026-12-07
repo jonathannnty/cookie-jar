@@ -824,7 +824,9 @@ const CJBreakage = (() => {
     return enqueue({ type: 'acted', tabId, site, by });
   }
 
-  // The engine finished a banner of platform on the tab's site (R3).
+  // The engine answered a banner of platform on the tab's site (R3). CJEngine sends no hide:
+  // a hide stores no answer, so its banner coming back is no loop (task-14-round-1-findings,
+  // finding 4).
   function engineDone(tabId, site, platform) {
     if (!site) return none();
     return enqueue({ type: 'engine-done', tabId, site, platform });
