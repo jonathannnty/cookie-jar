@@ -332,25 +332,34 @@ test('R2(b): plain link and form_submit commits with no qualifiers form a cycle 
 });
 
 // ── R2(b) on sites that delete and set many cookies ────────────────────────────────────
-// The window keeps at most 50 cookie events, so which ones it keeps decides whether a loop
-// is seen. Every case below is the loop A, B, A, B, … at one commit a second, in which
-// a.test's `sid` (or its named cookies) is set again and deleted on each visit to A. Each
-// must pause a.test on A's third visit (the commit of step 4, or a cookie event of that
-// visit), with no other site paused before it.
+// The window keeps a pool of cookie events for each of at most 3 sites, at most 50 events in
+// each, so which ones it keeps decides whether a loop is seen. Most cases below are the loop
+// A, B, A, B, … at one commit a second, in which a.test's `sid` (or its named cookies) is set
+// again and deleted on each visit to A. Each must pause a.test on A's third visit (the commit
+// of step 4, or a cookie event of that visit), with no other site paused before it. The R4
+// rows also start the loop at B, loop three sites, or put the looping cookie on B; the
+// looping site must still trip on its own third visit, and no other site before it.
+
+// The cookie events of a window, each with its pool's site.
+const eventsOf = (win) => win.cookies.flatMap(({ site, events }) => events.map((c) => ({ site, ...c })));
 
 // Runs a loop: `before(t)` first, then up to `steps` commits round `sites`, with
 // onA(t, at, visit) after each commit on a.test, onB after each on b.test and onC after each
-// on c.test. A site that trips stands down from then on, as it would. Stops when a.test
-// trips. Returns every trip as { site, step }.
-function runLoop({ before = () => {}, onA = () => {}, onB = () => {}, onC = () => {}, sites = ['a.test', 'b.test'], steps = 12 }) {
+// on c.test. A site that trips stands down from then on, as it would. Stops when `looping`
+// trips. `watch(win)`, if given, sees the window after every visit and cookie event. Returns
+// every trip as { site, step }.
+function runLoop({ before = () => {}, onA = () => {}, onB = () => {}, onC = () => {}, sites = ['a.test', 'b.test'], looping = 'a.test', steps = 12, watch = null }) {
   const down = new Set();
   const trips = [];
   let step = -1;
   const t = tab({ stoodDown: (site) => down.has(site) });
-  const noted = (trip) => { if (trip) { down.add(trip.site); trips.push({ site: trip.site, step }); } };
+  const noted = (trip) => {
+    if (trip) { down.add(trip.site); trips.push({ site: trip.site, step }); }
+    if (watch) watch(t.win);
+  };
   const feed = { visit: (...args) => noted(t.visit(...args)), cookie: (...args) => noted(t.cookie(...args)) };
   before(feed);
-  for (step = 0; step < steps && !down.has('a.test'); step++) {
+  for (step = 0; step < steps && !down.has(looping); step++) {
     const site = sites[step % sites.length];
     const at = T0 + step * SEC;
     feed.visit(site, '/', at);
@@ -368,8 +377,8 @@ const setAgain = (site, names) => (t, at) => names.forEach((name, i) => {
   t.cookie(site, name, 'deleted', at + 300 + i);
 });
 const sid = setAgain('a.test', ['sid']);
-// sid set again and deleted late in the visit, after whatever came `ahead` of it.
-const sidAfter = (ahead) => all(ahead, (t, at) => { t.cookie('a.test', 'sid', 'set', at + 400); t.cookie('a.test', 'sid', 'deleted', at + 401); });
+// `site`'s sid set again and deleted late in the visit, after whatever came `ahead` of it.
+const sidAfter = (ahead, site = 'a.test') => all(ahead, (t, at) => { t.cookie(site, 'sid', 'set', at + 400); t.cookie(site, 'sid', 'deleted', at + 401); });
 // n cookies of `site` never seen before, each deleted once, from `offset` ms into the visit.
 let oneOffs = 0;
 const once = (site, n, offset = 600) => (t, at) => {
@@ -387,6 +396,15 @@ const twoPages = (site, n, start) => (t) => {
 const typedSite = (lone = 0) => (t) => {
   t.visit('t.test', '/', T0 - 10 * SEC, { transition: 'typed', qualifiers: ['from_address_bar'] });
   once('t.test', lone, 10)(t, T0 - 10 * SEC);
+};
+// s, t, s by links within a few seconds before the loop, s setting n trackers again on each
+// of its pages.
+const revisitedS = (n) => (t) => {
+  t.visit('s.test', '/one', T0 - 9 * SEC);
+  setAgain('s.test', named('tracker', n))(t, T0 - 9 * SEC);
+  t.visit('t.test', '/', T0 - 6 * SEC);
+  t.visit('s.test', '/two', T0 - 3 * SEC);
+  setAgain('s.test', named('tracker', n))(t, T0 - 3 * SEC);
 };
 
 test('R2(b) R1-1, R1-3: a loop in which 1 to 200 cookies are set again and deleted on each visit trips on the visit where it trips with 1', () => {
@@ -467,19 +485,107 @@ test('R2(b) R3-5: a three-site loop in which B and C each set 5 to 25 trackers a
 
 test('R2(b) R3-6: s, t, s by links, s setting 15 to 40 trackers again on each of its pages, then a link into the loop', () => {
   for (const n of [15, 16, 19, 40]) {
-    const before = (t) => {
-      t.visit('s.test', '/one', T0 - 9 * SEC);
-      setAgain('s.test', named('tracker', n))(t, T0 - 9 * SEC);
-      t.visit('t.test', '/', T0 - 6 * SEC);
-      t.visit('s.test', '/two', T0 - 3 * SEC);
-      setAgain('s.test', named('tracker', n))(t, T0 - 3 * SEC);
-    };
-    assert.deepEqual(runLoop({ before, onA: sid }), ON_THIRD_VISIT, `${n} trackers`);
+    assert.deepEqual(runLoop({ before: revisitedS(n), onA: sid }), ON_THIRD_VISIT, `${n} trackers`);
   }
 });
 
+test('R2(b) R4-1: two pages of a site with 19 to 40 trackers set again, or s, t, s with 40, then a link into a three-site loop in which B and C set 16 or 25 trackers again', () => {
+  const befores = [
+    ...[19, 25, 40].map((n) => [`two pages of s.test with ${n} trackers`, twoPages('s.test', n, T0 - 20 * SEC)]),
+    ['s, t, s with 40 trackers', revisitedS(40)],
+  ];
+  for (const [label, before] of befores) {
+    for (const nb of [16, 25]) {
+      const trips = runLoop({ before, sites: ['a.test', 'b.test', 'c.test'], onA: sid,
+        onB: setAgain('b.test', named('tracker', nb)), onC: setAgain('c.test', named('tracker', nb)) });
+      assert.deepEqual(trips, [{ site: 'a.test', step: 6 }], `${label}, nb = ${nb}`);
+    }
+  }
+});
+
+test('R2(b) R4-2a: R2-2 with the loop starting at B: 50 and 80 one-offs of b.test ahead of the looping cookie on each visit', () => {
+  for (const n of [50, 80]) {
+    const trips = runLoop({ sites: ['b.test', 'a.test'], onA: sidAfter(once('b.test', n, 1)) });
+    assert.deepEqual(trips, [{ site: 'a.test', step: 5 }], `${n} one-offs`);
+  }
+});
+
+test("R2(b) R4-2b: the looping cookie on B, the loop's second site: 50 and 80 one-offs of a.test ahead of it, on each of A's visits, or once on A's first", () => {
+  const sidOnB = setAgain('b.test', ['sid']);
+  for (const n of [50, 80]) {
+    const cases = [
+      ["a.test one-offs ahead of B's sid on each B visit", { onB: sidAfter(once('a.test', n, 1), 'b.test') }],
+      ['A deletes its own one-offs on each visit', { onA: once('a.test', n), onB: sidOnB }],
+      ["one burst on A's first visit only", { onA: (t, at, visit) => { if (visit === 0) once('a.test', n)(t, at); }, onB: sidOnB }],
+    ];
+    for (const [label, parts] of cases) {
+      assert.deepEqual(runLoop({ ...parts, looping: 'b.test' }), [{ site: 'b.test', step: 5 }], `${label}: ${n}`);
+    }
+  }
+});
+
+test('R2(b) R4-2c: R3-3 mirrored: B deletes 30 or 40 cookies once on its first loop visit, ahead of its looping cookie; A deletes 10 or 20 one-offs on each visit', () => {
+  for (const k of [30, 40]) {
+    for (const j of [10, 20]) {
+      const onB = sidAfter((t, at, visit) => { if (visit === 0) once('b.test', k, 1)(t, at); }, 'b.test');
+      assert.deepEqual(runLoop({ onA: once('a.test', j), onB, looping: 'b.test' }), [{ site: 'b.test', step: 5 }], `k = ${k}, j = ${j}`);
+    }
+  }
+});
+
+test('R2(b) R4-3a: the loop A, B, C, B, A, B, C, B, A, in which B and C delete 20 or 30 one-offs on each visit: A trips on its third visit', () => {
+  for (const n of [20, 30]) {
+    const trips = runLoop({ sites: ['a.test', 'b.test', 'c.test', 'b.test'], onA: sid, onB: once('b.test', n), onC: once('c.test', n) });
+    assert.deepEqual(trips, [{ site: 'a.test', step: 8 }], `${n} one-offs`);
+  }
+});
+
+test('R2(b) R4-3b: the loop A, B, A, C, A, B, A, C, A, B with the looping cookie on B, in which A and C delete 20 or 30 one-offs on each visit: B trips on its third visit', () => {
+  for (const n of [20, 30]) {
+    const trips = runLoop({ sites: ['a.test', 'b.test', 'a.test', 'c.test'], onA: once('a.test', n), onB: setAgain('b.test', ['sid']),
+      onC: once('c.test', n), looping: 'b.test' });
+    assert.deepEqual(trips, [{ site: 'b.test', step: 9 }], `${n} one-offs`);
+  }
+});
+
+test("R2(b) R4-4: s, t, then the loop, every site deleting trackers that are set again: the window keeps at most 3 sites' pools, s's goes first, and A trips on its third visit", () => {
+  // 20 trackers make 60 events a site, so each site's pool fills up to its 50.
+  const trackers = named('tracker', 20);
+  // The loop after `before`: its trips, the sites with a pool each time they changed, and
+  // the most cookie events the window held. Every window keeps the bounds.
+  const watched = (before) => {
+    const windows = [];
+    const trips = runLoop({ before, onA: setAgain('a.test', trackers), onB: setAgain('b.test', trackers), watch: (win) => windows.push(win) });
+    windows.forEach((win, n) => {
+      assert.ok(win.cookies.length <= 3, `at most 3 pools, at event ${n}`);
+      assert.ok(win.cookies.every((pool) => pool.events.length <= 50), `at most 50 events in a pool, at event ${n}`);
+      assert.ok(eventsOf(win).length <= 150, `at most 150 events in all, at event ${n}`);
+    });
+    const held = windows.map((win) => win.cookies.map((pool) => pool.site).sort().join(' '));
+    return { trips, held: held.filter((sites, n) => n === 0 || sites !== held[n - 1]), most: Math.max(...windows.map((win) => eventsOf(win).length)) };
+  };
+
+  // B's first deletion needs a fourth pool, and s.test, visited longest ago, loses its own.
+  // A's trip uses up A's.
+  const st = watched(all(twoPages('s.test', 20, T0 - 40 * SEC), twoPages('t.test', 20, T0 - 20 * SEC)));
+  assert.deepEqual(st.trips, ON_THIRD_VISIT);
+  assert.deepEqual(st.held, ['', 's.test', 's.test t.test', 'a.test s.test t.test', 'a.test b.test t.test', 'b.test t.test']);
+  assert.equal(st.most, 150, 'three full pools');
+
+  // s, t, s: the pool that goes is that of the site whose last visit is oldest, t.test's,
+  // though s.test's pool is the older one.
+  const sts = watched((t) => {
+    for (const [site, page, at] of [['s.test', '/one', T0 - 30 * SEC], ['t.test', '/', T0 - 20 * SEC], ['s.test', '/two', T0 - 10 * SEC]]) {
+      t.visit(site, page, at);
+      setAgain(site, trackers)(t, at);
+    }
+  });
+  assert.deepEqual(sts.trips, ON_THIRD_VISIT, 's, t, s');
+  assert.deepEqual(sts.held, ['', 's.test', 's.test t.test', 'a.test s.test t.test', 'a.test b.test s.test', 'b.test s.test'], 's, t, s');
+});
+
 test('R2(b): the window drops the cookie events that can no longer count', () => {
-  const names = (t) => t.win.cookies.map((c) => `${c.site} ${c.name} ${c.change}`);
+  const names = (t) => eventsOf(t.win).map((c) => `${c.site} ${c.name} ${c.change}`);
   const t = tab();
   // Of a site the tab has not been to: never kept.
   t.visit('a.test', '/', T0);
@@ -817,7 +923,7 @@ test('sweep drops sites with no record in the last 30 days, and past 500 sites t
   for (const [site, record] of Object.entries(many)) assert.equal(site in capped, record.at >= now - DAY + 100 * SEC, site);
 });
 
-test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cookie events, 10 engine results, and acted from the last 2 minutes', () => {
+test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cookie events of each of 3 sites (150 in all), 10 engine results, and acted from the last 2 minutes', () => {
   assert.deepEqual(plain(B.emptyTab()), { reloads: [], chain: [], cookies: [], engine: [], acted: {}, loaded: false });
 
   // Nothing trips (every rule is cooled), so nothing is used up: the caps alone bound it.
@@ -825,7 +931,9 @@ test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cook
   const big = 'x'.repeat(5000);
   let at = T0;
   let largest = 0;
-  let fullest = [0, 0, 0, 0];
+  // The most seen of: reloads, chain entries, pools, events in one pool, cookie events in
+  // all, engine results.
+  let fullest = [0, 0, 0, 0, 0, 0];
   for (let n = 0; n < 10000; n++) {
     at += 150;
     const site = `site${n % 37}.test`;
@@ -834,23 +942,30 @@ test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cook
       case 0: t.visit(site, path, at); break;
       case 1: t.reload(site, path, at); break;
       case 2: t.acted(site, n % 4 ? 'engine' : 'deletion', at); break;
-      // Twelve cookies of the page just reloaded are deleted, then set again: only the
-      // cookies of a site the tab went through are kept at all.
-      case 3: for (let k = 0; k < 12; k++) t.cookie(`site${(n - 2) % 37}.test`, `name${(n + k) % 91}${big}`, 'deleted', at); break;
-      case 4: for (let k = 0; k < 12; k++) t.cookie(`site${(n - 3) % 37}.test`, `name${(n - 1 + k) % 91}${big}`, 'set', at); break;
+      // Thirty cookies of the page just reloaded are deleted, then set again: only the
+      // cookies of a site the tab went through are kept at all, and each such site's 60
+      // events fill its pool.
+      case 3: for (let k = 0; k < 30; k++) t.cookie(`site${(n - 2) % 37}.test`, `name${(n + k) % 91}${big}`, 'deleted', at); break;
+      case 4: for (let k = 0; k < 30; k++) t.cookie(`site${(n - 3) % 37}.test`, `name${(n - 1 + k) % 91}${big}`, 'set', at); break;
       default: t.engineDone(site, `platform${n % 13}`, at);
     }
     const win = t.win;
-    assert.ok(win.reloads.length <= 10 && win.chain.length <= 10 && win.cookies.length <= 50 && win.engine.length <= 10, `sizes at event ${n}`);
+    const pools = win.cookies.map((pool) => pool.events.length);
+    const cookieEvents = pools.reduce((sum, size) => sum + size, 0);
+    assert.ok(win.reloads.length <= 10 && win.chain.length <= 10 && win.engine.length <= 10, `sizes at event ${n}`);
+    assert.ok(pools.length <= 3 && pools.every((size) => size <= 50) && cookieEvents <= 150, `cookie events at event ${n}: ${pools}`);
+    assert.equal(new Set(win.cookies.map((pool) => pool.site)).size, pools.length, `one pool a site, at event ${n}`);
     assert.ok(Object.keys(win.acted).length <= 10, `acted sites at event ${n}`);
     for (const then of Object.values(win.acted)) assert.ok(at - then <= 2 * MIN, `acted age at event ${n}`);
     largest = Math.max(largest, JSON.stringify(win).length);
-    fullest = [win.reloads, win.chain, win.cookies, win.engine].map((list, i) => Math.max(fullest[i], list.length));
+    const sizes = [win.reloads.length, win.chain.length, pools.length, Math.max(0, ...pools), cookieEvents, win.engine.length];
+    fullest = sizes.map((size, i) => Math.max(fullest[i], size));
   }
-  assert.deepEqual(fullest, [10, 10, 50, 10], 'each list filled up');
-  assert.ok(t.win.cookies.length >= 40, 'and the cookie events stay near their cap');
-  // 5 000-character names and paths are cut, so the whole window stays small.
-  assert.ok(largest < 20000, `the window reached ${largest} characters`);
+  assert.deepEqual(fullest, [10, 10, 3, 50, 150, 10], 'each list filled up');
+  assert.ok(eventsOf(t.win).length >= 120, 'and the cookie events stay near their cap');
+  // 5 000-character names and paths are cut, so the whole window stays small: at worst 150
+  // cookie events with 128-character names, and 10 reload keys of 256 characters.
+  assert.ok(largest < 35000, `the window reached ${largest} characters`);
 
   // An action leaves the window once it is over 2 minutes old, whatever event comes next.
   const quiet = tab();
@@ -867,5 +982,5 @@ test('a tab window stays bounded: 10 000 events keep at most 10 commits, 50 cook
   for (let n = 0; n < 500; n++) busy.cookie('a.test', `c${n % 60}`, 'set', T0 + n);
   assert.equal(busy.win.cookies.length, 0);
   for (let n = 0; n < 500; n++) busy.cookie('a.test', 'sid', n % 2 ? 'set' : 'deleted', T0 + SEC + n);
-  assert.deepEqual(busy.win.cookies.map((c) => c.change), ['set', 'deleted', 'set']);
+  assert.deepEqual(eventsOf(busy.win).map((c) => c.change), ['set', 'deleted', 'set']);
 });

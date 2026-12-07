@@ -17,10 +17,16 @@
 //                                          the person drove one (R2(b) starts over after
 //                                          it); at most 10. Its last entry is the tab's top
 //                                          site now
-//   cookies: [{ site, name, change, at }]  Cookie Jar's deletions, and the sets that
-//                                          followed one; at most 50, three for a cookie.
+//   cookies: [{ site, events }]            R2(b)'s evidence, a pool for each site: Cookie
+//                                          Jar's deletions of the site's cookies, and the
+//                                          sets that followed one, each { name, change, at }.
 //                                          Only events that can still count are kept
-//                                          (countable); past 50, whole cookies go (fitted)
+//                                          (countable). A pool keeps at most 50 events, three
+//                                          for a cookie; past 50, whole cookies go (fitted).
+//                                          At most 3 pools; past 3, the site whose last
+//                                          counted visit is oldest loses its pool (pooled).
+//                                          So one site's events never push out another
+//                                          site's evidence that could still count
 //   engine:  [{ site, platform, at }]      banners the engine finished; at most 10
 //   acted:   { [site]: at }                Cookie Jar's last action on a site, from the last
 //                                          2 minutes only; at most 10 sites
@@ -52,11 +58,12 @@ const CookieJarBreakage = (() => {
 
   const MAX_RELOADS = 10;
   const MAX_CHAIN = 10;
-  const MAX_COOKIES = 50;
+  const MAX_COOKIES = 50;     // cookie events of one site
   const MAX_PER_COOKIE = 3;   // deleted, set, deleted: all R2(b) asks of one cookie
   const MAX_ENGINE = 10;
   const MAX_ACTED = 10;
   const MAX_CYCLE_SITES = 3;
+  const MAX_POOLS = MAX_CYCLE_SITES; // sites with cookie events: as many as a cycle can have
   const MAX_RECORDS = 500;
   // A cookie's name can be 4 KB and a path far longer: what is kept of each.
   const NAME_CHARS = 128;
@@ -112,56 +119,68 @@ const CookieJarBreakage = (() => {
     return inTime.slice(inTime.findLastIndex((c) => c.driven) + 1);
   }
 
-  // The cookie events that can still count towards a trip. R2(b) counts a site's events
-  // from the first of its last LOOP_VISITS counted visits on, and that visit only moves
-  // later; so an event before it, or of a site with no counted visit, never will.
-  function countable(cookies, chain, at) {
-    const starts = new Map();
-    const visits = countedVisits(chain, at);
-    for (const site of new Set(visits.map((c) => c.site))) {
+  // The pools without the events that can no longer count towards a trip. R2(b) counts a
+  // site's events from the first of its last LOOP_VISITS counted visits on, and that visit
+  // only moves later; so an event before it, or of a site with no counted visit, never
+  // will. `visits` are the counted visits (countedVisits).
+  function countable(pools, visits) {
+    const kept = [];
+    for (const { site, events } of pools) {
       const own = visits.filter((c) => c.site === site);
-      starts.set(site, (own.at(-LOOP_VISITS) || own[0]).at);
-    }
-    return cookies.filter((c) => starts.has(c.site) && c.at >= starts.get(c.site));
-  }
-
-  // The sites the tab has left behind: MAX_CYCLE_SITES or more counted visits have followed
-  // their last one. In a cycle of 2 or 3 sites, at most 2 visits pass before a site's next.
-  function leftBehind(chain, at) {
-    const sites = countedVisits(chain, at).map((c) => c.site);
-    return new Set(sites.filter((site) => sites.length - 1 - sites.lastIndexOf(site) >= MAX_CYCLE_SITES));
-  }
-
-  // The cookie events cut to MAX_COOKIES, a whole cookie at a time. The cookies of a site
-  // left behind go first. Of the cookies that may go, the one with the fewest events does, and of
-  // those the one heard of last: the cookies furthest towards deleted, set, deleted keep
-  // their whole history (16 of them fit), and cookies deleted once cannot push them out,
-  // however many there are.
-  const cookieKey = (c) => JSON.stringify([c.site, c.name]);
-  function fitted(cookies, chain, at) {
-    const aside = leftBehind(chain, at);
-    let kept = cookies;
-    while (kept.length > MAX_COOKIES) {
-      const counts = new Map();
-      for (const c of kept) counts.set(cookieKey(c), (counts.get(cookieKey(c)) || 0) + 1);
-      const mayGo = kept.some((c) => aside.has(c.site)) ? kept.filter((c) => aside.has(c.site)) : kept;
-      const fewest = Math.min(...mayGo.map((c) => counts.get(cookieKey(c))));
-      const victim = cookieKey(mayGo.findLast((c) => counts.get(cookieKey(c)) === fewest));
-      kept = kept.filter((c) => cookieKey(c) !== victim);
+      if (own.length === 0) continue;
+      const start = (own.at(-LOOP_VISITS) || own[0]).at;
+      const left = events.filter((c) => c.at >= start);
+      if (left.length > 0) kept.push({ site, events: left });
     }
     return kept;
   }
 
-  // The cookie events after one more. A set is kept only when it follows a deletion of that
-  // cookie, and a deletion right after a deletion replaces it, so that a page setting many
-  // cookies, or one cookie again and again, cannot push the evidence out.
-  function cookiesAfter(cookies, { site, name, change, at }, chain) {
-    const kept = countable(cookies, chain, at);
-    const own = kept.filter((c) => c.site === site && c.name === name);
+  // A site's cookie events cut to MAX_COOKIES, a whole cookie at a time: the cookie with the
+  // fewest events goes, and of those the one heard of last. So the cookies furthest towards
+  // deleted, set, deleted keep their whole history (16 of them fit), and cookies deleted
+  // once cannot push them out, however many there are.
+  function fitted(events) {
+    let kept = events;
+    while (kept.length > MAX_COOKIES) {
+      const counts = new Map();
+      for (const c of kept) counts.set(c.name, (counts.get(c.name) || 0) + 1);
+      const fewest = Math.min(...counts.values());
+      const victim = kept.findLast((c) => counts.get(c.name) === fewest).name;
+      kept = kept.filter((c) => c.name !== victim);
+    }
+    return kept;
+  }
+
+  // At most MAX_POOLS pools: past that, the pool of the site whose last counted visit is
+  // oldest goes. That loses nothing R2(b) could count. A cycle that counts an event of a site
+  // starts at one of the site's visits, and runs through every site visited since; once
+  // MAX_POOLS other sites were visited after the site's last visit, that is more than
+  // MAX_CYCLE_SITES sites.
+  function pooled(pools, visits) {
+    const sites = visits.map((c) => c.site);
+    const last = (pool) => sites.lastIndexOf(pool.site);
+    const newest = [...pools].sort((a, b) => last(b) - last(a)).slice(0, MAX_POOLS);
+    return pools.filter((pool) => newest.includes(pool));
+  }
+
+  // The pools after one more cookie event. It changes its own site's pool only, except that
+  // a fourth pool costs the site visited longest ago its own (pooled). A set is kept only
+  // when it follows a deletion of that cookie, and a deletion right after a deletion replaces
+  // it, so that a page setting many cookies, or one cookie again and again, cannot push the
+  // evidence out.
+  function cookiesAfter(pools, { site, name, change, at }, chain) {
+    const visits = countedVisits(chain, at);
+    const kept = countable(pools, visits);
+    // Of a site with no counted visit: it could never count.
+    if (!visits.some((c) => c.site === site)) return kept;
+    const pool = kept.find((p) => p.site === site);
+    const events = pool ? pool.events : [];
+    const own = events.filter((c) => c.name === name);
     const last = own.at(-1);
     if (change === 'set' && (!last || last.change === 'set')) return kept;
     const dropped = last && last.change === change ? last : own.length === MAX_PER_COOKIE ? own[0] : null;
-    return fitted(countable([...kept.filter((c) => c !== dropped), { site, name, change, at }], chain, at), chain, at);
+    const next = { site, events: fitted([...events.filter((c) => c !== dropped), { name, change, at }]) };
+    return pooled(pool ? kept.map((p) => (p === pool ? next : p)) : [...kept, next], visits);
   }
 
   // The start of the cycle `site` is in at `at`: the first of its last LOOP_VISITS visits in
@@ -179,12 +198,12 @@ const CookieJarBreakage = (() => {
     return sites.size <= MAX_CYCLE_SITES ? first.at : null;
   }
 
-  // Whether Cookie Jar deleted one cookie of `site` twice since `start`, with the site
-  // setting it again in between.
-  function deletedTwice(cookies, site, start) {
+  // Whether Cookie Jar deleted one cookie of a site twice since `start`, with the site
+  // setting it again in between. `events` are the site's pool.
+  function deletedTwice(events, start) {
     const steps = new Map();
-    for (const c of cookies) {
-      if (c.site !== site || c.at < start) continue;
+    for (const c of events) {
+      if (c.at < start) continue;
       // 0: nothing yet; 1: deleted; 2: deleted, then set again.
       const step = steps.get(c.name) || 0;
       if (c.change === 'deleted' && step === 2) return true;
@@ -193,14 +212,14 @@ const CookieJarBreakage = (() => {
     return false;
   }
 
-  // R2(b): the first site of the window's cookies that is in a cycle, with a cookie deleted
-  // twice during it. The trip uses up the site's cookie events.
+  // R2(b): the first site with a pool that is in a cycle, with a cookie deleted twice during
+  // it. The trip uses up the site's pool.
   function loopTrip(win, at, ctx) {
-    for (const site of new Set(win.cookies.map((c) => c.site))) {
+    for (const { site, events } of win.cookies) {
       if (!armed(ctx, site, 'R2')) continue;
       const start = cycleStart(win.chain, site, at);
-      if (start === null || !deletedTwice(win.cookies, site, start)) continue;
-      return { win: { ...win, cookies: win.cookies.filter((c) => c.site !== site) }, trip: tripOf('R2', 'auto-redirect-loop', site) };
+      if (start === null || !deletedTwice(events, start)) continue;
+      return { win: { ...win, cookies: win.cookies.filter((pool) => pool.site !== site) }, trip: tripOf('R2', 'auto-redirect-loop', site) };
     }
     return { win, trip: null };
   }
@@ -211,7 +230,7 @@ const CookieJarBreakage = (() => {
     const next = { ...win, loaded: false };
     if (!site) return { win: next, trip: null };
     next.chain = chainAfter(win.chain, site, at, carriesSignal(event.url), personDrove(event));
-    next.cookies = countable(win.cookies, next.chain, at);
+    next.cookies = countable(win.cookies, countedVisits(next.chain, at));
     // A reload by the browser of a page that had loaded. Not counted: back or forward, and
     // the first commit after a session restore or a tab discard, which commit as reloads.
     const reload = event.transition === 'reload' && !(event.qualifiers || []).includes('forward_back')
