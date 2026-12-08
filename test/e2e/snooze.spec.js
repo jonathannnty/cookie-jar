@@ -291,9 +291,9 @@ test('popup-unhandled-action: a reason whose action the popup has no handler for
   const page = await ctx.context.newPage();
   t.after(() => page.close());
   await page.goto(server.url('handlers.test', '/plain.html'));
-  // GET_SITE_STATUS answers as a reason from a later task would come: signin-hold, whose
-  // action (not-signing-in) the popup has no handler for yet, under snoozed, whose
-  // action (resume-now) it has.
+  // GET_SITE_STATUS answers with an action the popup has no handler for yet: choose-again
+  // (Task 18 adds it; its label exists already), here on signin-hold's row, under snoozed,
+  // whose action (resume-now) it has.
   const until = Date.now() + HOUR;
   await ctx.sw.evaluate((end) => {
     self.__realHandle = self.__realHandle || CJMessages.handle;
@@ -303,7 +303,7 @@ test('popup-unhandled-action: a reason whose action the popup has no handler for
         ...await real(msg, sender),
         mode: 'stand-down',
         reasons: [{ reason: 'snoozed', until: end }, { reason: 'signin-hold', until: end }],
-        actions: [{ reason: 'snoozed', action: 'resume-now' }, { reason: 'signin-hold', action: 'not-signing-in' }],
+        actions: [{ reason: 'snoozed', action: 'resume-now' }, { reason: 'signin-hold', action: 'choose-again' }],
         notes: [],
       }
       : real(msg, sender));

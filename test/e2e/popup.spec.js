@@ -1,7 +1,8 @@
-// The popup (stories F1, G1, G4). Its status line names every reason Cookie Jar acts or
-// stands down on the tab, each with an action that does what it says; "Something
-// broken?" pauses the site live; the three rows act on all sites. The popup is opened
-// as a page in an inactive tab of the window, so its active tab is the scenario's page.
+// The popup (stories F1, G1, G2, G4, G5, G7). Its status line names every reason Cookie
+// Jar acts or stands down on the tab, each with an action that does what it says;
+// "Something broken?" pauses the site live; the three rows act on all sites, and turning
+// one off asks first whether to pause the site instead. The popup is opened as a page in
+// an inactive tab of the window, so its active tab is the scenario's page.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,6 +11,8 @@ import { prepareExtension, launch, tabIdOf, waitForState, waitForSettled } from 
 
 const WIDTH = 374;
 const HEIGHT = 353;
+const SEC = 1000;
+const HOUR = 60 * 60 * SEC;
 const ROW_LABELS = ['Auto-reject banners', 'Block trackers & ads', 'Keep site preferences'];
 
 let server;
@@ -83,13 +86,16 @@ const failWrites = (page) => page.evaluate(() => {
 const hasEngineStyle = (page) => page.evaluate(() => Boolean(document.querySelector('style#autoconsent-css-rules')));
 const cookieNames = (page) => page.evaluate(() => document.cookie.split('; ').filter(Boolean).map((c) => c.split('=')[0]).sort());
 
-// path on host in a new tab, once the engine is done with it.
-async function openPage(t, host, path) {
+// path on host in a new tab, once the engine is done with it; or, for a page with no
+// banner, where the engine goes on looking (settled: false), once content.js has
+// reported its top document.
+async function openPage(t, host, path, { settled = true } = {}) {
   const page = await ctx.context.newPage();
   t.after(() => page.close());
   await page.goto(server.url(host, path));
   const tabId = await tabIdOf(ctx.sw, page);
-  await waitForSettled(ctx.sw, tabId);
+  if (settled) await waitForSettled(ctx.sw, tabId);
+  else await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true);
   return { page, tabId };
 }
 
@@ -147,6 +153,64 @@ const pauseShown = (popup) => popup.evaluate(() => document.getElementById('btnP
 
 const visibleSheetButtons = (popup) => popup.locator('#brokenSheet .settings-footer .btn:visible').allTextContents();
 const focusedId = (popup) => popup.evaluate(() => document.activeElement && document.activeElement.id);
+// The focused control's name: its aria-label, else its text.
+const focusedText = (popup) => popup.evaluate(() => {
+  const el = document.activeElement;
+  return el && el !== document.body ? (el.getAttribute('aria-label') || el.textContent.trim()) : null;
+});
+
+// The status line's action buttons, by label, top first.
+const actionsOf = (popup) => popup.locator('#statusRows .status-action').allTextContents();
+// Resolves once the status line's action buttons are exactly labels, top first.
+async function waitForActions(popup, labels) {
+  try {
+    await popup.waitForFunction((expected) => JSON.stringify([...document.querySelectorAll('#statusRows .status-action')]
+      .map((el) => el.textContent)) === JSON.stringify(expected), labels, { timeout: 10000 });
+  } catch (err) {
+    throw new Error(`The status line offers ${JSON.stringify(await actionsOf(popup))}, not ${JSON.stringify(labels)}: ${err.message}`);
+  }
+}
+
+// The popup's question (popup/ask.js), once it shows: its text, then its answers in order.
+async function askOf(popup) {
+  await popup.locator('#askSheet[open]').waitFor();
+  return [await popup.locator('#askText').textContent(), ...await popup.locator('#askButtons button').allTextContents()];
+}
+
+// Answers the popup's question with the button labelled label; resolves once it has closed.
+async function answer(popup, label) {
+  await popup.locator('#askButtons button', { hasText: label }).click();
+  await popup.locator('#askSheet[open]').waitFor({ state: 'hidden' });
+}
+
+// A row's switch, as the person clicks it.
+const toggleOf = (popup, id) => popup.locator(`#rows .cookie-toggle:has(#tog-${id})`);
+
+// The regular store's automatic pauses, by site and kind, as the worker reads them.
+const autoPausesOf = () => ctx.sw.evaluate(() => CJBreakage.autoPauses(false));
+
+// An automatic pause of site for reason, from a second ago for a week, stored as
+// CJBreakage stores one; resolves once the worker reads it. RESUME_SITE ends it.
+async function autoPause(site, reason) {
+  const kind = ['auto-reloads', 'auto-redirect-loop'].includes(reason) ? 'standDown' : 'banners';
+  await ctx.sw.evaluate(async ([s, r, k]) => {
+    const now = CJState.now();
+    const { autoPauses = {} } = await chrome.storage.local.get('autoPauses');
+    await chrome.storage.local.set({ autoPauses: { ...autoPauses, [s]: { ...autoPauses[s], [k]: { reason: r, since: now - 1000, until: now + 7 * 86400000 } } } });
+  }, [site, reason, kind]);
+  await until(`${site}'s automatic pause is read`, async () => Boolean((await autoPausesOf())[site]?.[kind]));
+}
+
+// The policy's reasons for the tab now, by name.
+const reasonsFor = (tabId) => ctx.sw.evaluate(async (id) => (await CJPolicy.forTab(id)).reasons.map((r) => r.reason), tabId);
+
+// The sites held for a sign-in in the regular store now.
+const signinHeld = () => ctx.sw.evaluate(async () => [...await CJHolds.heldSites(false)]);
+
+// Resolves once the status line's first text matches pattern.
+const waitForFirst = (popup, pattern) => popup.waitForFunction(
+  (source) => new RegExp(source).test(document.querySelector('#statusRows .status-text')?.textContent || ''), pattern.source,
+);
 
 test('popup-states: active, then paused by the ‖ button, then [Resume] gives Active here again', { timeout: 90000 }, async (t) => {
   t.after(() => resume('cwarn.test'));
@@ -173,6 +237,7 @@ test('popup-states: active, then paused by the ‖ button, then [Resume] gives A
 
   await action(popup, 'Resume').click();
   await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
   assert.deepEqual(await pausedSites(), []);
   assert.equal(await pauseShown(popup), false);
 });
@@ -201,6 +266,14 @@ test("popup-states: a chrome:// page shows Cookie Jar doesn't run there, and its
   assert.deepEqual(await visibleSheetButtons(popup), ['Done']);
   await popup.click('#btnSheetDone');
   assert.equal(await popup.locator('#brokenSheet').isVisible(), false);
+
+  // With no site to pause instead, a row turned off applies at once (G7).
+  t.after(() => setPrefs({ autoConsent: { enabled: true } }));
+  await toggleOf(popup, 'banners').click();
+  await until('auto-reject is off', async () => (await prefs()).autoConsent.enabled === false);
+  assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
+  await toggleOf(popup, 'banners').click();
+  await until('auto-reject is on', async () => (await prefs()).autoConsent.enabled === true);
 });
 
 test('popup-states: a tab waiting after an update, and [Reload this tab] reloads it', { timeout: 90000 }, async (t) => {
@@ -223,7 +296,8 @@ test('popup-states: with auto-reject off, a paused site reads "Paused on cwarn.t
   const { page } = await openPage(t, 'cwarn.test', '/cwarn.html');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);
-  await popup.locator('#rows .cookie-toggle:has(#tog-banners)').click();
+  await toggleOf(popup, 'banners').click();
+  await answer(popup, 'Off on all sites');
   await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
   await popup.click('#btnPause');
   await waitForStatus(popup, ['Paused on cwarn.test', 'Banners left to you on all sites']);
@@ -292,8 +366,10 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   assert.deepEqual(await checked(), [true, true, true]);
   await until('the page\'s trackers are gone', async () => JSON.stringify(await cookieNames(page)) === '["lang","sessionid"]');
 
-  // The trackers row: off, then on, which reaches the page's cookies set meanwhile.
+  // The trackers row: off, then on, which reaches the page's cookies set meanwhile. Off
+  // asks first whether to pause the site instead (G7); on asks nothing.
   await toggle('trackers').click();
+  await answer(popup, 'Off on all sites');
   await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
   assert.equal((await prefs()).simple.optional, true);
   await page.evaluate(() => { document.cookie = `_fbp=2; path=/; max-age=${365 * 86400}`; });
@@ -305,6 +381,7 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
 
   // The banners row.
   await toggle('banners').click();
+  await answer(popup, 'Off on all sites');
   await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
   assert.equal((await prefs()).autoConsent.enabled, false);
   await toggle('banners').click();
@@ -313,6 +390,7 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
 
   // Keep site preferences.
   await toggle('functional').click();
+  await answer(popup, 'Off on all sites');
   await until('simple.functional is off', async () => (await prefs()).simple.functional === false);
   await toggle('functional').click();
   await until('simple.functional is on', async () => (await prefs()).simple.functional === true);
@@ -327,8 +405,10 @@ test('popup-rows: two quick row changes are both stored', { timeout: 90000 }, as
   await waitForStatus(popup, ['Active here']);
   // Each read takes a while, so the second change comes before the first is stored.
   await slowReads(popup, 500);
-  await popup.locator('#rows .cookie-toggle:has(#tog-banners)').click();
-  await popup.locator('#rows .cookie-toggle:has(#tog-functional)').click();
+  await toggleOf(popup, 'banners').click();
+  await answer(popup, 'Off on all sites');
+  await toggleOf(popup, 'functional').click();
+  await answer(popup, 'Off on all sites');
   await until('both changes are stored', async () => {
     const stored = await prefs();
     return stored.autoConsent.enabled === false && stored.simple.functional === false;
@@ -342,7 +422,8 @@ test('popup-rows: a row change that cannot be stored says so, and the switch sho
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);
   await failWrites(popup);
-  await popup.locator('#rows .cookie-toggle:has(#tog-functional)').click();
+  await toggleOf(popup, 'functional').click();
+  await answer(popup, 'Off on all sites');
   await waitForToast(popup, 'The change was not saved. Try again.');
   await popup.waitForFunction(() => document.getElementById('tog-functional').checked === true);
   assert.equal((await prefs()).simple.functional, true, 'nothing stored');
@@ -513,7 +594,8 @@ test('popup-live-region: a render that changes nothing leaves the status line as
   const row = await popup.$('#statusRows .status-row');
   // A row change renders again (popup.js's render); the status it gets is the same.
   await popup.evaluate(() => { window.__shown = status; });
-  await popup.locator('#rows .cookie-toggle:has(#tog-functional)').click();
+  await toggleOf(popup, 'functional').click();
+  await answer(popup, 'Off on all sites');
   await popup.waitForFunction(() => status !== window.__shown);
   await waitForStatus(popup, ['Active here']);
   assert.equal(await row.evaluate((el) => el.isConnected), true, 'the same row, not a new one');
@@ -541,4 +623,464 @@ test('popup-fonts: the popup loads nothing from outside the extension, and its f
   assert.equal(fonts.fredokaOne, true);
   assert.equal(fonts.inter, true);
   assert.ok(fonts.loaded.includes('Fredoka') || fonts.loaded.includes('Fredoka One'), `a bundled font loaded: ${fonts.loaded}`);
+});
+
+// ── Phase 2's reasons, each with its actions (G1, G6) ─────────────────────
+
+test('popup-states: snoozed, [Resume now] ends the snooze in every tab and says so', { timeout: 90000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, {})));
+  const { page } = await openPage(t, 'snoozed.test', '/cwarn.html');
+  const end = Date.now() + HOUR;
+  assert.deepEqual(await ctx.sw.evaluate((e) => CJMessages.handle({ type: 'SNOOZE', until: e }, {}), end), { ok: true, until: end });
+  const popup = await openPopup(t, page);
+  await waitForFirst(popup, /^Snoozed everywhere until \S+/);
+  assert.deepEqual(await actionsOf(popup), ['Resume now']);
+  await action(popup, 'Resume now').click();
+  await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
+  assert.equal(await ctx.sw.evaluate(async () => (await chrome.storage.local.get('snoozeUntil')).snoozeUntil), undefined);
+  assert.equal(await popup.locator('#btnSnooze').textContent(), 'Snooze…');
+});
+
+test('popup-states: an automatic pause for reloads offers [Keep paused] once, which leaves it as it is, and [Turn back on], which ends it', { timeout: 90000 }, async (t) => {
+  t.after(() => resume('reloads.test'));
+  const { page } = await openPage(t, 'reloads.test', '/plain.html', { settled: false });
+  await autoPause('reloads.test', 'auto-reloads');
+  const text = 'This site broke while Cookie Jar was on: page reloaded repeatedly';
+  const stored = async () => (await autoPausesOf())['reloads.test']?.standDown ?? null;
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, [text]);
+  assert.deepEqual(await dotsOf(popup), ['status-dot--stand-down']);
+  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  await until('the status that showed it stamped it shown', async () => typeof (await stored())?.shownAt === 'number');
+
+  // Keep paused closes the notice: nothing is written or said, and focus stays on the row.
+  const before = await stored();
+  await action(popup, 'Keep paused').click();
+  await waitForActions(popup, ['Turn back on']);
+  await waitForStatus(popup, [text]);
+  assert.deepEqual(await stored(), before, 'the pause is as it was');
+  assert.equal(await popup.locator('#toast').textContent(), '', 'nothing said');
+  assert.equal(await focusedText(popup), 'Turn back on');
+
+  // A popup opened later offers no Keep paused. Turn back on ends the pause.
+  const later = await openPopup(t, page);
+  await waitForStatus(later, [text]);
+  assert.deepEqual(await actionsOf(later), ['Turn back on']);
+  await action(later, 'Turn back on').click();
+  await waitForStatus(later, ['Active here']);
+  await waitForToast(later, 'Done.');
+  assert.equal(await stored(), null, 'the automatic pause is gone');
+});
+
+test("popup-states: an automatic pause for a redirect loop, and its real [Clear this site's cookies and reload] signs the site out and reloads the tab; the pause stays", { timeout: 90000 }, async (t) => {
+  t.after(() => resume('loop.test'));
+  const { page } = await openPage(t, 'loop.test', '/plain.html', { settled: false });
+  await page.evaluate(() => {
+    for (const pair of ['sid=1', 'lang=en']) document.cookie = `${pair}; path=/; max-age=${365 * 86400}`;
+    window.__loaded = 'before';
+  });
+  await autoPause('loop.test', 'auto-redirect-loop');
+  const text = 'This site broke while Cookie Jar was on: site kept redirecting';
+  const clear = "Clear this site's cookies and reload (signs you out)";
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, [text]);
+  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on', clear]);
+  assert.deepEqual(await cookieNames(page), ['lang', 'sid']);
+
+  const reloaded = page.waitForEvent('load');
+  await action(popup, clear).click();
+  await reloaded;
+  assert.equal(await page.evaluate(() => window.__loaded), undefined, 'the tab reloaded');
+  assert.deepEqual(await cookieNames(page), [], "the site's cookies are gone");
+  await waitForToast(popup, `Done. Still applies: ${text}`);
+  assert.ok((await autoPausesOf())['loop.test']?.standDown, 'the automatic pause stays');
+  await waitForStatus(popup, [text]);
+  await waitForActions(popup, ['Turn back on', clear]);
+});
+
+test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on here] ends it; the tracker the page sets afterwards goes', { timeout: 120000 }, async (t) => {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url('pwpop.test', '/signin/login.html'));
+  await page.fill('#password', 'correct horse');
+  await page.click('#signin');
+  await page.waitForURL(/\/\/pwpop\.test:\d+\/signin\/login\.html\?view=home$/);
+  await until('pwpop.test is held for the sign-in', async () => (await signinHeld()).includes('pwpop.test'));
+
+  const popup = await openPopup(t, page);
+  await waitForFirst(popup, /^Signing in: standing down until \S+/);
+  assert.deepEqual(await actionsOf(popup), ['Not signing in? Turn back on here']);
+  await action(popup, 'Not signing in? Turn back on here').click();
+  await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
+  assert.equal((await signinHeld()).includes('pwpop.test'), false, 'the hold is gone');
+  // The page writes _fbp every 2 s; with the hold gone it is deleted within 10 s.
+  await page.waitForFunction(() => !document.cookie.split('; ').some((c) => c.startsWith('_fbp=')), null, { polling: 100, timeout: 10 * SEC });
+});
+
+test('popup-states: an exam in fullscreen holds its tab still, and [Not in a call? Turn back on here] turns Cookie Jar back on there', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openPage(t, 'exam.test', '/live/exam.html', { settled: false });
+  await page.click('#start');
+  await page.waitForFunction(() => Boolean(document.fullscreenElement));
+  await until('the tab is live-session', async () => (await reasonsFor(tabId)).includes('live-session'));
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Call or fullscreen: holding still']);
+  assert.deepEqual(await actionsOf(popup), ['Not in a call? Turn back on here']);
+  await action(popup, 'Not in a call? Turn back on here').click();
+  await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
+  assert.equal((await reasonsFor(tabId)).includes('live-session'), false);
+  assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), true, 'the page is left as it is');
+});
+
+test('popup-states: presenting (a fullscreen window) holds every tab still, and [Turn back on now] ends it', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openPage(t, 'present.test', '/cwarn.html');
+  const windowId = await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, tabId);
+  t.after(async () => {
+    await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'normal' }), windowId);
+    await until('the window is normal again', async () => (await ctx.sw.evaluate((id) => chrome.windows.get(id), windowId)).state === 'normal');
+    // No presenting hold is left for the scenarios after this one, whatever happened here.
+    await ctx.sw.evaluate(() => CJLive.turnBackOn(null, 'presenting'));
+  });
+  await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'fullscreen' }), windowId);
+  await until('the tab is presenting', async () => (await reasonsFor(tabId)).includes('presenting'));
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Presenting or full screen: holding still in every tab']);
+  assert.deepEqual(await actionsOf(popup), ['Turn back on now']);
+  await action(popup, 'Turn back on now').click();
+  await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
+  assert.equal((await reasonsFor(tabId)).includes('presenting'), false);
+});
+
+test('popup-states: with Apply automatically off, the tracker and site-preference rows are inactive and nothing says trackers are deleted; [Turn on] turns it back on', { timeout: 90000 }, async (t) => {
+  t.after(() => setPrefs({ autoApply: true, simple: SIMPLE_DEFAULTS }));
+  await setPrefs({ autoApply: false, simple: SIMPLE_DEFAULTS });
+  const { page } = await openPage(t, 'applyoff.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
+  // Each row: [aria-disabled, its "Apply automatically is off" note shows].
+  const rowsShown = () => popup.evaluate(() => ['banners', 'trackers', 'functional'].map((id) => [
+    document.getElementById(`tog-${id}`).getAttribute('aria-disabled'),
+    !document.getElementById(`note-${id}`).classList.contains('hidden'),
+  ]));
+  assert.deepEqual(await rowsShown(), [[null, false], ['true', true], ['true', true]]);
+  assert.equal(await popup.locator('#note-trackers').textContent(), 'Apply automatically is off in Options');
+  assert.deepEqual(await popup.locator('#rows .toggle-scope').allTextContents(), ['all sites', 'all sites', 'all sites']);
+
+  // A click on an inactive row changes nothing, and asks nothing. (Playwright clicks a
+  // control marked aria-disabled only when forced; a person's click reaches it.)
+  const before = await prefs();
+  await toggleOf(popup, 'trackers').click({ force: true });
+  await toggleOf(popup, 'functional').click({ force: true });
+  await sleep(500);
+  assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
+  assert.deepEqual(await prefs(), before, 'nothing written');
+  assert.deepEqual(await popup.evaluate(() => ['trackers', 'functional'].map((id) => document.getElementById(`tog-${id}`).checked)), [true, true]);
+
+  // Nothing the popup shows, its ⓘ texts included, says Cookie Jar deletes cookies.
+  const texts = [await popup.evaluate(() => document.body.innerText)];
+  for (const id of ['info-banners', 'info-trackers', 'info-functional', 'infoSnooze']) {
+    await popup.focus(`#${id}`);
+    await popup.waitForFunction(() => document.getElementById('infoPopover').classList.contains('visible'));
+    texts.push(await popup.locator('#infoBody').textContent());
+  }
+  assert.match(texts[2], /^Apply automatically is off in Options/, "the trackers row's ⓘ says why it is inactive");
+  for (const text of texts) assert.doesNotMatch(text, /(?<!not )\bdelet(?:es|ing)\b/i);
+
+  await action(popup, 'Turn on').click();
+  await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
+  assert.equal((await prefs()).autoApply, true);
+  assert.deepEqual(await rowsShown(), [[null, false], [null, false], [null, false]]);
+});
+
+test('popup-states: a page Cookie Jar has no access to says so, with nothing to pause', { timeout: 90000 }, async (t) => {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  // Chrome refuses an unsafe port itself, with no request made: its error page is a web
+  // URL where no extension script ever runs.
+  await page.goto('http://noaccess.test:9/').catch(() => {});
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Cookie Jar has no access to this page']);
+  assert.equal(await popup.locator('#btnPause').isVisible(), false, 'nothing to pause');
+  assert.deepEqual(await actionsOf(popup), []);
+  assert.equal(await popup.locator('#btnBroken').isVisible(), true);
+});
+
+// ── The rows' questions (G2, G7) and split view ───────────────────────────
+
+test('popup-g7: turning a row off asks first; [Pause on {site}] pauses the site and changes no setting, Escape changes nothing, [Off on all sites] turns it off everywhere', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume('g7.test'), setPrefs({ simple: SIMPLE_DEFAULTS })]));
+  await setPrefs({ simple: SIMPLE_DEFAULTS });
+  const { page } = await openPage(t, 'g7.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  const checked = () => popup.evaluate(() => document.getElementById('tog-trackers').checked);
+
+  // Pause on g7.test: the site is paused, and no setting changes.
+  await toggleOf(popup, 'trackers').click();
+  assert.deepEqual(await askOf(popup), ['Only this site? Pause here instead.', 'Pause on g7.test', 'Off on all sites']);
+  assert.equal(await focusedText(popup), 'Pause on g7.test', 'the first answer has focus');
+  await answer(popup, 'Pause on g7.test');
+  await waitForStatus(popup, ['Paused on g7.test']);
+  await waitForToast(popup, 'Protection paused on g7.test');
+  assert.deepEqual(await pausedSites(), ['g7.test']);
+  assert.equal((await prefs()).simple.optional, false, 'trackers are still deleted on all sites');
+  await popup.waitForFunction(() => document.getElementById('tog-trackers').checked === true);
+  await action(popup, 'Resume').click();
+  await waitForStatus(popup, ['Active here']);
+
+  // Escape leaves the question: nothing is written, and the switch shows what is stored.
+  await toggleOf(popup, 'trackers').click();
+  await askOf(popup);
+  await popup.keyboard.press('Escape');
+  await popup.locator('#askSheet[open]').waitFor({ state: 'hidden' });
+  await popup.waitForFunction(() => document.getElementById('tog-trackers').checked === true);
+  assert.equal((await prefs()).simple.optional, false);
+  assert.deepEqual(await pausedSites(), []);
+
+  // Off on all sites: written for every site.
+  await toggleOf(popup, 'trackers').click();
+  await askOf(popup);
+  await answer(popup, 'Off on all sites');
+  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
+  assert.equal((await prefs()).simple.optional, true);
+  assert.equal(await checked(), false);
+
+  // Turning it on asks nothing.
+  await toggleOf(popup, 'trackers').click();
+  await waitForStatus(popup, ['Active here']);
+  assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
+  assert.equal((await prefs()).simple.optional, false);
+});
+
+test('popup-g2: a row whose categories disagree shows mixed, and asks before it sets every category under it; nothing is written before [Change all]', { timeout: 90000 }, async (t) => {
+  const stored = await prefs();
+  t.after(() => setPrefs(stored));
+  // Advanced: tracking and advertising are deleted, analytics kept.
+  await setPrefs({ mode: 'advanced', categories: { ...stored.categories, tracking: false, advertising: false, analytics: true } });
+  const mixed = await prefs();
+  const { page } = await openPage(t, 'mixed.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  const shown = () => popup.evaluate(() => {
+    const input = document.getElementById('tog-trackers');
+    return { checked: input.checked, mixed: input.indeterminate };
+  });
+  await popup.waitForFunction(() => document.getElementById('tog-trackers').indeterminate);
+  assert.deepEqual(await shown(), { checked: false, mixed: true });
+
+  await toggleOf(popup, 'trackers').click();
+  assert.deepEqual(await askOf(popup), ['Set every category under Block trackers & ads to on?', 'Change all', 'Cancel']);
+  assert.deepEqual(await prefs(), mixed, 'nothing written while it asks');
+  await answer(popup, 'Cancel');
+  await popup.waitForFunction(() => document.getElementById('tog-trackers').indeterminate);
+  assert.deepEqual(await prefs(), mixed, 'nothing written after Cancel');
+
+  await toggleOf(popup, 'trackers').click();
+  await askOf(popup);
+  await answer(popup, 'Change all');
+  await until('every tracker category is deleted', async () => {
+    const { categories } = await prefs();
+    return [categories.tracking, categories.advertising, categories.analytics].every((kept) => kept === false);
+  });
+  await popup.waitForFunction(() => document.getElementById('tog-trackers').checked && !document.getElementById('tog-trackers').indeterminate);
+});
+
+test('popup-split: in split view the ‖ button asks which pane\'s site to pause, and pauses the one chosen', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([failNothing(), resume('left.test'), resume('right.test')]));
+  const left = await openPage(t, 'left.test', '/plain.html', { settled: false });
+  const right = await openPage(t, 'right.test', '/plain.html', { settled: false });
+  // No extension can make a split view (task-16-report, Step 4), so GET_SITE_STATUS answers
+  // as it does for a tab beside another in one: with the two panes, left to right.
+  await ctx.sw.evaluate((panes) => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    CJMessages.handle = async (msg, sender) => (msg && msg.type === 'GET_SITE_STATUS'
+      ? { ...await real(msg, sender), split: { tabs: panes } }
+      : real(msg, sender));
+  }, [{ tabId: left.tabId, site: 'left.test' }, { tabId: right.tabId, site: 'right.test' }]);
+  const popup = await openPopup(t, left.page);
+  await waitForStatus(popup, ['Active here']);
+  assert.equal(await popup.locator('#btnPause').getAttribute('aria-label'), 'Pause protection: choose a site');
+
+  await popup.click('#btnPause');
+  assert.deepEqual(await askOf(popup), ['Two sites are side by side here. Pause which one?', 'Pause on left.test', 'Pause on right.test', 'Cancel']);
+  await answer(popup, 'Cancel');
+  assert.deepEqual(await pausedSites(), []);
+
+  await popup.click('#btnPause');
+  await askOf(popup);
+  await answer(popup, 'Pause on right.test');
+  await waitForToast(popup, 'Protection paused on right.test');
+  assert.deepEqual(await pausedSites(), ['right.test']);
+  await waitForStatus(popup, ['Active here']);
+});
+
+// ── G5 ───────────────────────────────────────────────────────────────────
+
+// The popup's controls as Chrome's accessibility tree has them: "role: name" for each
+// button, switch and link that shows, in the order the tree lists them.
+async function controlsOf(popup) {
+  const cdp = await popup.context().newCDPSession(popup);
+  try {
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const roles = new Set(['button', 'PopUpButton', 'checkbox', 'switch', 'link', 'menuitem']);
+    return nodes.filter((node) => !node.ignored && roles.has(node.role?.value))
+      .map((node) => `${node.role.value}: ${node.name?.value ?? ''}`);
+  } finally {
+    await cdp.detach();
+  }
+}
+
+// The controls Tab reaches from the top of a popup nothing in has had focus, in order:
+// each one's name (its aria-label, its label's text, or its own) and its box on screen
+// with the popup scrolled to the top (a switch's box is its drawn toggle's).
+async function tabStops(popup) {
+  await popup.evaluate(() => { window.__stops = []; });
+  for (let i = 0; i < 40; i++) {
+    await popup.keyboard.press('Tab');
+    const done = await popup.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body || window.__stops.includes(el)) return true;
+      window.__stops.push(el);
+      return false;
+    });
+    if (done) break;
+  }
+  return popup.evaluate(() => {
+    document.getElementById('widgetBody').scrollTop = 0;
+    document.scrollingElement.scrollTop = 0;
+    return window.__stops.map((el) => {
+      const drawn = el.matches('input[type="checkbox"]') ? el.closest('.cookie-toggle') : el;
+      const { top, bottom, left, right } = drawn.getBoundingClientRect();
+      const labelledBy = el.getAttribute('aria-labelledby');
+      const name = el.getAttribute('aria-label') || (labelledBy && document.getElementById(labelledBy).textContent) || el.textContent.trim();
+      return { name, box: { top, bottom, left, right } };
+    });
+  });
+}
+
+test('popup-states (G5): every switch and button has a name, focus follows the order on screen, each ⓘ opens on focus and on click, and at 400×300 nothing scrolls sideways', { timeout: 90000 }, async (t) => {
+  const site = 'a-rather-long-site-name.test';
+  t.after(() => resume(site));
+  const { page } = await openPage(t, site, '/plain.html', { settled: false });
+  // Three buttons on the first row, the longest wrapping onto lines of its own.
+  await autoPause(site, 'auto-redirect-loop');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['This site broke while Cookie Jar was on: site kept redirecting']);
+  const clear = "Clear this site's cookies and reload (signs you out)";
+  const names = [
+    'Open full page', `Pause protection on ${site}`, 'Keep paused', 'Turn back on', clear, 'Something broken?',
+    'Auto-reject banners', 'About Auto-reject banners', 'Block trackers & ads', 'About Block trackers & ads',
+    'Keep site preferences', 'About Keep site preferences', 'Snooze…', 'About Snooze',
+  ];
+
+  // Focus order: Tab reaches each control once, as they show on screen: down the popup, left
+  // to right along a line, and "Something broken?", on the right of the first row, after
+  // that row's own buttons.
+  const stops = await tabStops(popup);
+  assert.deepEqual(stops.map((stop) => stop.name), names);
+  for (let i = 1; i < stops.length; i++) {
+    const [a, b] = [stops[i - 1].box, stops[i].box];
+    const sameLine = b.top < a.bottom && a.top < b.bottom;
+    const after = sameLine ? b.left >= a.left : b.top >= a.bottom - 1 || b.left >= a.right;
+    assert.ok(after, `${stops[i].name} (${JSON.stringify(b)}) shows after ${stops[i - 1].name} (${JSON.stringify(a)})`);
+  }
+
+  // Names: every control has one, the switches their row's label. (The tree lists its
+  // nodes in an order of its own, so the names are compared sorted.)
+  const controls = await controlsOf(popup);
+  assert.deepEqual(controls.filter((control) => /: $/.test(control)), [], 'no control without a name');
+  assert.deepEqual(controls.map((control) => control.replace(/^[^:]+: /, '')).sort(), [...names].sort());
+  assert.ok(controls.includes('checkbox: Block trackers & ads'), JSON.stringify(controls));
+
+  // Each ⓘ opens on focus and on click (Enter, with focus on it already), and Escape closes it.
+  const info = {
+    'info-banners': /^On all sites: Cookie Jar rejects the cookie banners/,
+    'info-trackers': /^On all sites: Cookie Jar deletes tracking/,
+    'info-functional': /^On all sites: functional cookies/,
+    infoSnooze: /^Snooze stops Cookie Jar in every tab/,
+  };
+  const popoverText = () => popup.evaluate(() => (document.getElementById('infoPopover').classList.contains('visible')
+    ? document.getElementById('infoBody').textContent : null));
+  for (const [id, text] of Object.entries(info)) {
+    await popup.focus(`#${id}`);
+    await popup.waitForFunction((source) => document.getElementById('infoPopover').classList.contains('visible')
+      && new RegExp(source).test(document.getElementById('infoBody').textContent), text.source);
+    await popup.keyboard.press('Escape');
+    await popup.waitForFunction(() => !document.getElementById('infoPopover').classList.contains('visible'));
+    assert.equal(await focusedId(popup), id, `${id} keeps focus`);
+    await popup.keyboard.press('Enter');
+    await popup.waitForFunction(() => document.getElementById('infoPopover').classList.contains('visible'));
+    assert.match(await popoverText(), text, `${id}: a click opens it`);
+  }
+  await popup.focus('#btnFullPage');
+  await popup.waitForFunction(() => !document.getElementById('infoPopover').classList.contains('visible'));
+
+  // 200% zoom: Chrome's 800×600 popup is 400×300 CSS px. Nothing reaches past its width, and
+  // the last control is reached by scrolling down.
+  await popup.setViewportSize({ width: 400, height: 300 });
+  const wide = await popup.evaluate(() => {
+    const view = document.scrollingElement;
+    const body = document.getElementById('widgetBody');
+    const width = view.clientWidth;
+    const past = [...document.querySelectorAll('.widget *')]
+      .filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > width + 0.5)
+      .map((el) => el.id || el.className || el.tagName);
+    return { page: view.scrollWidth - view.clientWidth, body: body.scrollWidth - body.clientWidth, past };
+  });
+  assert.deepEqual(wide, { page: 0, body: 0, past: [] });
+  await popup.locator('#infoSnooze').scrollIntoViewIfNeeded();
+  assert.equal(await popup.evaluate(() => {
+    const box = document.getElementById('infoSnooze').getBoundingClientRect();
+    return document.getElementById('infoSnooze').contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }), true, 'the snooze row is reached');
+});
+
+// ── G4 ───────────────────────────────────────────────────────────────────
+
+test("pause-frame-spread: a paused tab holds the cookies of the sites its frames show, and the popup names them; once the frames go, those sites' trackers go again", { timeout: 90000 }, async (t) => {
+  t.after(() => resume('spread.test'));
+  const { page, tabId } = await openPage(t, 'spread.test', '/spread.html', { settled: false });
+  const frameHosts = async () => (await ctx.sw.evaluate((id) => chrome.webNavigation.getAllFrames({ tabId: id }), tabId))
+    .map((frame) => new URL(frame.url).hostname).filter((host) => host !== 'spread.test').sort();
+  await until('both frames show', async () => JSON.stringify(await frameHosts()) === '["ads.test","tracker.test"]');
+
+  // Paused by the ‖ button: the popup names the framed sites the pause holds too.
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await popup.click('#btnPause');
+  await waitForStatus(popup, ['Paused on spread.test']);
+  const notes = await popup.locator('#statusNotes .status-note').allTextContents();
+  assert.equal(notes.length, 1, JSON.stringify(notes));
+  assert.deepEqual(notes[0].replace(/^Also holding: /, '').split(', ').sort(), ['ads.test', 'tracker.test'], notes[0]);
+
+  // The frames' sites set a tracking and an advertising cookie, as their tags would (an
+  // http frame cannot set one of its own: SameSite=Lax by default). Both are kept past
+  // the 5 s grace.
+  const setFrameCookies = () => ctx.sw.evaluate(async () => {
+    const expirationDate = Math.floor(Date.now() / 1000) + 365 * 86400;
+    await chrome.cookies.set({ url: 'http://tracker.test/', name: '_fbp', value: 'fb.1.spread', expirationDate });
+    await chrome.cookies.set({ url: 'http://ads.test/', name: 'IDE', value: 'ide.spread', expirationDate });
+  });
+  const frameCookies = () => ctx.sw.evaluate(async () => {
+    const lists = await Promise.all(['tracker.test', 'ads.test'].map((domain) => chrome.cookies.getAll({ domain })));
+    return lists.flat().map((cookie) => `${cookie.domain}:${cookie.name}`).sort();
+  });
+  await setFrameCookies();
+  await sleep(7 * SEC);
+  assert.deepEqual(await frameCookies(), ['ads.test:IDE', 'tracker.test:_fbp'], 'kept while the frames show');
+
+  // The frames go: the popup names no other site, and the trackers' next cookies are
+  // deleted within 10 s.
+  await page.click('#remove');
+  await until('the frames are gone', async () => (await frameHosts()).length === 0);
+  const again = await openPopup(t, page);
+  await waitForStatus(again, ['Paused on spread.test']);
+  assert.deepEqual(await again.locator('#statusNotes .status-note').allTextContents(), []);
+  await setFrameCookies();
+  await until("the frame sites' cookies are deleted", async () => (await frameCookies()).length === 0, 10 * SEC);
 });

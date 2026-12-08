@@ -27,7 +27,10 @@ body {
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  /* At 200% zoom Chrome gives the popup 400×300 CSS px: the jar is reached by scrolling
+     down, never sideways (G5). At normal zoom it fits, with no scrollbar. */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 /* ── Outer shell: no padding, no background — widget fills full window ── */
@@ -193,7 +196,7 @@ body {
   color: var(--c-fg);
 }
 .status-row:first-child { grid-row: 1; grid-column: 1; }
-.status-line .status-link { grid-row: 1; grid-column: 2; }
+.status-line .status-link { grid-row: 1; grid-column: 2; align-self: start; }
 .status-dot {
   width: 8px;
   height: 8px;
@@ -204,12 +207,16 @@ body {
 .status-dot--active      { background: #889643; }
 .status-dot--banners-off { background: #D09A3E; }
 .status-dot--stand-down  { background: #C86A4A; }
-.status-body { min-width: 0; }
+.status-body { min-width: 0; overflow-wrap: anywhere; }
 .status-text { margin-right: 6px; }
+/* A label wraps rather than pushing the line wider (G5). */
 .status-action {
   position: relative;
-  margin-right: 4px;
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 4px 0 0;
   padding: 0 8px;
+  text-align: start;
   border: none;
   border-radius: 999px;
   background: #EDE0C8;
@@ -219,7 +226,6 @@ body {
   line-height: 16px;
   color: var(--c-fg);
   cursor: pointer;
-  white-space: nowrap;
 }
 .status-action::after {
   content: '';
@@ -231,6 +237,22 @@ body {
   filter: url('#hd');
 }
 .status-action:hover { background: #E4D3B4; }
+/* Focus shows on every control a keyboard reaches (G5). */
+.status-action:focus-visible,
+.status-link:focus-visible,
+.info-btn:focus-visible,
+.header-btn:focus-visible,
+.site-pause-btn:focus-visible,
+.snooze-btn:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+.cookie-toggle:has(input:focus-visible) {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 3px;
+  border-radius: 15px;
+}
 .status-link {
   flex-shrink: 0;
   padding: 0;
@@ -316,8 +338,26 @@ body {
   z-index: 1;
 }
 
-.toggle-label {
+/* The row's label, and under it what it acts on ("all sites") and, while the row is
+   inactive, why. */
+.toggle-text {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.toggle-scope,
+.toggle-note {
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--c-muted);
+}
+/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
+.toggle-row.inactive .cookie-toggle,
+.toggle-row.inactive .toggle-label { opacity: 0.55; }
+.toggle-row.inactive .cookie-toggle { cursor: not-allowed; }
+.toggle-label {
   font-family: 'Fredoka One', cursive;
   font-size: 18px;
   font-weight: 400;
@@ -420,6 +460,12 @@ body {
 }
 .cookie-toggle input:checked ~ .cookie-track .cookie-thumb img {
   transform: rotate(18deg);
+}
+
+/* Mixed: the categories behind the row disagree (G2). The thumb stands in the middle. */
+.cookie-toggle input:indeterminate ~ .cookie-track::before { opacity: 0.5; }
+.cookie-toggle input:indeterminate ~ .cookie-track .cookie-thumb {
+  transform: translateX(13px) translateY(-50%);
 }
 
 /* Flavor-specific border colors */
@@ -645,6 +691,23 @@ body {
 }
 .settings-footer .btn { flex: 1; }
 
+/* The questions (popup/ask.js): the sheet's look, in the top layer. Long answers wrap. */
+.ask-sheet::backdrop { background: transparent; }
+.ask-text {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
+}
+.ask-buttons { flex-wrap: wrap; }
+.ask-buttons .btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Buttons (sheet and notices) */
 .btn {
   padding: 9px 12px;
@@ -669,13 +732,17 @@ body {
   background: #7B4B1F;
   color: #fff;
   padding: 7px 16px;
-  border-radius: 999px;
   font-size: 12px;
   opacity: 0;
   transition: all 0.22s;
   pointer-events: none;
   z-index: 200;
-  white-space: nowrap;
+  /* A long "Done. Still applies: ..." wraps inside the popup (G5). */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  text-align: center;
+  border-radius: 16px;
 }
 /* Brush-stroke outline — same color as fill so only the distorted edge shows */
 .toast::after {
@@ -683,7 +750,7 @@ body {
   position: absolute;
   inset: -5px;
   border: 3px solid #7B4B1F;
-  border-radius: 999px;
+  border-radius: 20px;
   pointer-events: none;
   filter: url('#drone');
 }

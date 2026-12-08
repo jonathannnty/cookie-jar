@@ -5,7 +5,8 @@
 // all sites (CookieJarRows); Snooze, which stops Cookie Jar in every tab of the profile
 // for a while (CookieJarSnooze); and "Something broken?". The tab is resolved once, and
 // every message carries it. The popup is never an incognito page itself, even when
-// opened from an incognito window: incognito is the tab's, from the status.
+// opened from an incognito window: incognito is the tab's, from the status. Its
+// questions (G2, G7, split view) are CookieJarAsk's (popup/ask.js).
 
 const COOKIE_INFO = {
   banners: {
@@ -20,12 +21,19 @@ const COOKIE_INFO = {
   snooze: {
     body: 'Snooze stops Cookie Jar in every tab of this Chrome profile: no banners answered, no cookies deleted. Use it for calls, presentations and screen mirroring that Cookie Jar cannot see.',
   },
+  // The trackers and site-preference rows' text while they are inactive: nothing is
+  // deleted then, whatever the switch shows (PC21, G7).
+  inactive: {
+    body: 'Apply automatically is off in Options: Cookie Jar is not deleting any cookies now. Turn it back on there for this switch to take effect.',
+  },
 };
 
 let tabId = null;  // the active tab, resolved once
 let status = null; // the last GET_SITE_STATUS reply
 let renders = 0;   // render() calls so far: only the latest one draws
 let shownRows = ''; // what the status rows show now, so a render that changes nothing leaves them
+const inactiveRows = new Set(); // the rows that change nothing now (CookieJarRows.rowsActive)
+const rowStates = {}; // what each row's switch shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf)
 
 // What the popup says when the worker sends no answer (undefined) to a change.
 const NO_REPLY = 'Cookie Jar did not respond. Try again.';
@@ -37,11 +45,15 @@ function bg(msg) {
   return new Promise(res => chrome.runtime.sendMessage(msg, res));
 }
 
+// Shows msg for 2 s, or longer for a long one ("Done. Still applies: ..."); a newer toast
+// is not cut short by an older one's timer. The toast is a status region: it is announced.
+let toastTimer = null;
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.add('show');
-  setTimeout(() => el.classList.remove('show'), 2000);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), Math.max(2000, msg.length * 50));
 }
 
 const byId = (id) => document.getElementById(id);
@@ -82,37 +94,90 @@ function writePrefs(change) {
   return write;
 }
 
+// writePrefs(change), resolving true once stored and false when it was not.
+const saved = (change) => writePrefs(change).then(() => true, () => false);
+
 // ── Rows (all sites) ───────────────────────────────────
+// Each row: its switch, named by its label; its label, with "all sites" under it, and
+// while the row is inactive why; and its ⓘ.
 function buildRows() {
   const list = byId('rows');
   CookieJarRows.ROWS.forEach(({ id, flavour, label }, i) => {
     if (i) list.append(make('div', { className: 'toggle-divider' }));
     const input = make('input', { type: 'checkbox', id: `tog-${id}` });
     input.setAttribute('aria-labelledby', `label-${id}`);
+    input.setAttribute('aria-describedby', `scope-${id}`);
+    // An inactive row changes nothing: its click is undone before the switch changes.
+    input.addEventListener('click', (event) => {
+      if (inactiveRows.has(id)) event.preventDefault();
+    });
     input.addEventListener('change', () => changeRow(id, input.checked));
     const toggle = make('label', { className: 'cookie-toggle' }, input,
       make('div', { className: 'cookie-track' },
         make('div', { className: 'cookie-thumb' }, make('img', { src: `../icons/cookie-${flavour}.svg`, alt: '' }))));
     toggle.dataset.flavor = flavour;
-    const info = make('button', { type: 'button', className: 'info-btn' }, make('img', { src: '../figma/svg/InfoIcon.svg', alt: 'Info' }));
-    info.addEventListener('mouseenter', () => showPopover(id, info));
-    info.addEventListener('mouseleave', hidePopover);
-    list.append(make('div', { className: 'toggle-row' }, toggle, make('span', { className: 'toggle-label', id: `label-${id}`, textContent: label }), info));
+    const info = make('button', { type: 'button', className: 'info-btn', id: `info-${id}` }, make('img', { src: '../figma/svg/InfoIcon.svg', alt: '' }));
+    info.setAttribute('aria-label', `About ${label}`);
+    info.setAttribute('aria-describedby', 'infoPopover');
+    infoOpens(info, id);
+    const text = make('span', { className: 'toggle-text' },
+      make('span', { className: 'toggle-label', id: `label-${id}`, textContent: label }),
+      make('span', { className: 'toggle-scope', id: `scope-${id}`, textContent: 'all sites' }),
+      make('span', { className: 'toggle-note hidden', id: `note-${id}`, textContent: 'Apply automatically is off in Options' }));
+    list.append(make('div', { className: 'toggle-row', id: `row-${id}` }, toggle, text, info));
   });
 }
 
+// Each switch shows on, off or mixed (CookieJarRows.stateOf). While "Apply automatically"
+// is off, the trackers and site-preference rows are inactive: aria-disabled, dimmed, and
+// they say why (PC21).
 async function renderRows() {
   const prefs = await readPrefs();
-  for (const { id } of CookieJarRows.ROWS) byId(`tog-${id}`).checked = CookieJarRows.isChecked(id, prefs);
+  const active = CookieJarRows.rowsActive(prefs);
+  for (const { id } of CookieJarRows.ROWS) {
+    const input = byId(`tog-${id}`);
+    const state = CookieJarRows.stateOf(id, prefs);
+    rowStates[id] = state;
+    input.checked = state === 'on';
+    input.indeterminate = state === 'mixed';
+    const inactive = id !== 'banners' && !active[id];
+    if (inactive) {
+      inactiveRows.add(id);
+      input.setAttribute('aria-disabled', 'true');
+    } else {
+      inactiveRows.delete(id);
+      input.removeAttribute('aria-disabled');
+    }
+    input.setAttribute('aria-describedby', inactive ? `scope-${id} note-${id}` : `scope-${id}`);
+    byId(`row-${id}`).classList.toggle('inactive', inactive);
+    byId(`note-${id}`).classList.toggle('hidden', !inactive);
+  }
 }
 
-// A row changed: its setting is written, and the open page's cookies are judged again
-// under a changed cookie row. A write that fails says so; the rows then show what is
-// stored.
+// A row changed; checked is what its switch shows now. A row that showed mixed first asks
+// to set every category under it (G2). Turning a row off first asks whether to pause the
+// site instead (G7); with no site (a page that is not on the web) it applies at once.
+// Nothing is written before the answer. Then the setting is written, and the open page's
+// cookies are judged again under a changed cookie row. A write that fails says so; the
+// rows then show what is stored.
 async function changeRow(id, checked) {
+  const { label } = CookieJarRows.ROWS.find((row) => row.id === id);
   try {
-    const saved = await writePrefs((prefs) => CookieJarRows.withChange(id, checked, prefs)).then(() => true, () => false);
-    if (!saved) toast(NOT_SAVED);
+    if (rowStates[id] === 'mixed') {
+      const sure = await CookieJarAsk.ask(`Set every category under ${label} to ${checked ? 'on' : 'off'}?`, [
+        { label: 'Change all', value: true, main: true },
+        { label: 'Cancel', value: false },
+      ]);
+      if (!sure) return;
+    } else if (!checked && status && status.site) {
+      const answer = await CookieJarAsk.ask('Only this site? Pause here instead.', [
+        { label: `Pause on ${status.site}`, value: 'pause', main: true },
+        { label: 'Off on all sites', value: 'all' },
+      ]);
+      if (answer === 'pause') await pauseSite(tabId);
+      if (answer !== 'all') return;
+    }
+    if (!await saved((prefs) => CookieJarRows.withChange(id, checked, prefs))) toast(NOT_SAVED);
     else if (id !== 'banners' && status && status.url) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
   } finally {
     await render();
@@ -120,80 +185,157 @@ async function changeRow(id, checked) {
 }
 
 // ── Status line ────────────────────────────────────────
-// The status actions, by name; reason is the reason of the row it is on. An action
-// whose preference write fails says so, as a row does, and goes no further; the status
-// line then shows what is stored (runAction renders).
+// An action's message, which did what it says when the worker answers {ok: true}.
+const sent = async (msg) => Boolean((await bg(msg))?.ok);
+// What Keep paused gives: it writes nothing, and says nothing.
+const QUIET = 'quiet';
+
+// The status actions, by name; reason is the reason of the row the button is on. Each
+// resolves true when it did what it says, false when it did not (a write that failed, or
+// a message refused or unanswered), or QUIET (runAction says which, and renders).
 const ACTIONS = {
   // Ends the snooze in every tab; the snooze menu's Resume now runs it too.
-  'resume-now': () => bg({ type: 'UNSNOOZE' }),
-  resume: () => bg({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
-  'turn-back-on': (reason) => bg({ type: 'TURN_BACK_ON', tabId, reason }),
-  'run-on-local-sites': async () => {
-    const saved = await writePrefs((prefs) => ({ ...prefs, runOnLocalSites: true })).then(() => true, () => false);
-    toast(saved ? 'On for local sites. Reload the tab to apply.' : NOT_SAVED);
-  },
-  'reload-tab': () => bg({ type: 'RELOAD_TAB', tabId }),
+  'resume-now': () => sent({ type: 'UNSNOOZE' }),
+  resume: () => sent({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
+  // Leaves the automatic pause as it is, and closes its notice (PC14): the status that
+  // showed it marked it shown, so the next one offers no Keep paused.
+  'keep-paused': () => QUIET,
+  'turn-back-on': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
+  // The one action that signs the person out of the site: its cookies go, and the tab
+  // reloads; the automatic pause stays (PC13).
+  'clear-and-reload': () => sent({ type: 'RESET_SITE', tabId }),
+  // A sign-in hold, or a sign-in page known by its shape; a live session; presenting.
+  'not-signing-in': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
+  'not-in-call': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
+  'turn-back-on-now': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
+  'run-on-local-sites': () => saved((prefs) => ({ ...prefs, runOnLocalSites: true })),
+  'reload-tab': () => sent({ type: 'RELOAD_TAB', tabId }),
   'turn-on': async () => {
-    const saved = await writePrefs((prefs) => (prefs.autoApply === false
+    const done = await saved((prefs) => (prefs.autoApply === false
       ? { ...prefs, autoApply: true }
-      : CookieJarRows.withChange('trackers', true, prefs))).then(() => true, () => false);
-    if (!saved) toast(NOT_SAVED);
-    else await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
+      : CookieJarRows.withChange('trackers', true, prefs)));
+    if (done) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
+    return done;
   },
 };
 
+// What a done action's toast says in place of "Done.": Run on local sites names what it
+// turned on, and that the tab needs a reload for it.
+const DONE = { 'run-on-local-sites': 'On for local sites. Reload the tab to apply.' };
+
+// The toast of a done action (CookieJarStatus.afterText): "Done.", or the action's own
+// words, then what still applies after it (G6).
+function doneText(action, remaining, ctx) {
+  const after = CookieJarStatus.afterText(remaining, ctx);
+  if (!DONE[action]) return after;
+  return after.startsWith('Done.') ? DONE[action] + after.slice('Done.'.length) : `${DONE[action]} ${after}`;
+}
+
+// Runs a status action. Done, it says so, and what still applies after it (G6:
+// CookieJarStatus.remainingAfter, from the status its button was on); not done, that the
+// change was not saved. Then the status shows again, and focus that was on a button it
+// no longer shows stays on the line (keepFocus). The snooze menu's Resume now runs one
+// with no status from the worker too: then nothing else is known to apply.
 async function runAction(action, reason) {
+  const shown = status || { reasons: [], site: null, incognito: false };
   try {
-    await ACTIONS[action](reason);
+    const done = await ACTIONS[action](reason);
+    if (done === QUIET) return;
+    if (!done) {
+      toast(NOT_SAVED);
+      return;
+    }
+    const remaining = CookieJarStatus.remainingAfter({ reason, action }, shown.reasons);
+    toast(doneText(action, remaining, { site: shown.site, incognito: shown.incognito, now: Date.now() }));
   } finally {
     await render();
+    keepFocus(reason);
   }
+}
+
+// Focus left on nothing (its button went with a render) goes to the first button of the
+// same reason's row, else to "Something broken?".
+function keepFocus(reason) {
+  if (document.activeElement && document.activeElement !== document.body) return;
+  const row = [...byId('statusRows').querySelectorAll('.status-row')].find((el) => el.dataset.reason === reason);
+  const next = (row && row.querySelector('.status-action')) || byId('btnBroken');
+  if (!next.classList.contains('hidden')) next.focus();
 }
 
 // Whether a status action gets a button: "Something broken?" is the one link on the
 // right, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
 
-// One row per reason, top first ('active' when there is none): the dot, the text and
-// the reason's actions. Each text knows whether other reasons show beside it, and the
-// reason's end, if it has one. The rows are in a live region, so they are replaced only
-// when what they show changes. "Something broken?" is the one link on the right, in
-// every state.
+// One row per reason, top first ('active' when there is none): the dot, the text, and a
+// labelled button for each of the reason's actions, in order. A button that would do what
+// one on a row above does shows only there: on a sign-in page known by its shape, under a
+// sign-in hold, "Not signing in?" clears both (CookieJarStatus.remainingAfter). Each text
+// knows whether other reasons show beside it, and the reason's end, if it has one. The
+// rows are in a live region, so they are replaced only when what they show changes.
+// "Something broken?" is the one link on the right, in every state: it follows the first
+// row, beside which it shows, so focus meets it there.
 function renderStatus() {
   const { mode, reasons, actions, site, incognito } = status;
   const shown = reasons.length ? reasons : [{ reason: 'active', until: null }];
   const now = Date.now();
-  const rows = shown.map(({ reason, until }) => ({
-    reason,
-    text: CookieJarStatus.text(reason, { site, incognito, others: shown.length > 1, until, now }),
-    actions: actions.filter((a) => a.reason === reason && hasButton(a.action)).map((a) => a.action),
-  }));
+  const offered = [];
+  const rows = shown.map((r) => {
+    const names = actions.filter((a) => a.reason === r.reason && hasButton(a.action)
+      && !offered.some((o) => o.action === a.action && CookieJarStatus.remainingAfter(o, [r]).length === 0))
+      .map((a) => a.action);
+    offered.push(...names.map((action) => ({ reason: r.reason, action })));
+    return {
+      reason: r.reason,
+      text: CookieJarStatus.text(r.reason, { site, incognito, others: shown.length > 1, until: r.until, now }),
+      actions: names,
+    };
+  });
   const rowsKey = JSON.stringify([mode, rows]);
   if (rowsKey !== shownRows) {
     shownRows = rowsKey;
-    byId('statusRows').replaceChildren(...rows.map(({ reason, text, actions: names }) => {
+    const made = rows.map(({ reason, text, actions: names }, i) => {
+      // Each button is described by its row's text: the row says what it turns back on.
+      const textId = `status-text-${i}`;
       const buttons = names.map((action) => {
         const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(action) });
+        button.setAttribute('aria-describedby', textId);
         button.addEventListener('click', () => runAction(action, reason));
         return button;
       });
       const dot = make('span', { className: `status-dot status-dot--${mode}` });
       dot.setAttribute('aria-hidden', 'true');
-      return make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' },
-        make('span', { className: 'status-text', textContent: text }), ...buttons));
-    }));
+      const row = make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' },
+        make('span', { className: 'status-text', id: textId, textContent: text }), ...buttons));
+      row.dataset.reason = reason;
+      return row;
+    });
+    byId('statusRows').replaceChildren(made[0], byId('btnBroken'), ...made.slice(1));
   }
   byId('btnBroken').classList.remove('hidden');
   byId('statusNotes').replaceChildren(...status.notes.map((note) => CookieJarStatus.noteText(note)).filter(Boolean)
     .map((text) => make('p', { className: 'status-note', textContent: text })));
 }
 
+// In split view (status.split), the panes whose sites can be paused, one for each site,
+// left to right.
+function splitPanes() {
+  const seen = new Set();
+  return ((status && status.split && status.split.tabs) || [])
+    .filter((pane) => pane.site && !seen.has(pane.site) && seen.add(pane.site));
+}
+
 // ‖ pauses or resumes the whole site; there is none to pause where Cookie Jar does not act.
+// Its label names the site, or, in split view with two sites, the choice it offers.
 function renderPause() {
   const btn = byId('btnPause');
   btn.classList.toggle('hidden', notActing());
   btn.classList.toggle('paused', status.paused);
-  btn.title = status.paused ? 'Resume protection on this site' : 'Pause protection on this site';
+  const site = status.site || 'this site';
+  let label = `Pause protection on ${site}`;
+  if (status.paused) label = `Resume protection on ${site}`;
+  else if (splitPanes().length > 1) label = 'Pause protection: choose a site';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
 }
 
 // "{site} · {n} blocked", or the page's cookie count while nothing was deleted; empty
@@ -230,6 +372,13 @@ async function render() {
   if (seq === renders) byId('siteLabel').textContent = label;
 }
 
+// PAUSE_SITE for the site of tab target; the toast names the site paused.
+async function pauseSite(target) {
+  const reply = await bg({ type: 'PAUSE_SITE', tabId: target });
+  if (reply?.site) toast(`Protection paused on ${reply.site}`);
+}
+
+// In split view with two sites, a pause first asks which pane's site (spec 5.8).
 byId('btnPause').addEventListener('click', async () => {
   if (!status) return;
   const { site, incognito, paused } = status;
@@ -237,10 +386,18 @@ byId('btnPause').addEventListener('click', async () => {
     if (paused) {
       const reply = await bg({ type: 'RESUME_SITE', tabId, site, incognito });
       if (reply?.ok) toast(`Protection resumed on ${site}`);
-    } else {
-      const reply = await bg({ type: 'PAUSE_SITE', tabId });
-      if (reply?.site) toast(`Protection paused on ${reply.site}`);
+      return;
     }
+    const panes = splitPanes();
+    let target = tabId;
+    if (panes.length > 1) {
+      target = await CookieJarAsk.ask('Two sites are side by side here. Pause which one?', [
+        ...panes.map((pane) => ({ label: `Pause on ${pane.site}`, value: pane.tabId, main: pane.tabId === tabId })),
+        { label: 'Cancel', value: null },
+      ]);
+      if (target === null) return;
+    }
+    await pauseSite(target);
   } finally {
     await render();
   }
@@ -377,10 +534,6 @@ document.addEventListener('focusin', (event) => {
   }
 });
 
-const snoozeInfo = byId('infoSnooze');
-snoozeInfo.addEventListener('mouseenter', () => showPopover('snooze', snoozeInfo));
-snoozeInfo.addEventListener('mouseleave', hidePopover);
-
 // ── One-time notices ───────────────────────────────────
 // The first-open view, then the notice that banners stay visible, each in place of
 // the rows until it is answered.
@@ -461,20 +614,38 @@ byId('btnSheetReload').addEventListener('click', () => bg({ type: 'RELOAD_TAB', 
 byId('btnSheetCancel').addEventListener('click', closeSheet);
 byId('btnSheetDone').addEventListener('click', closeSheet);
 
+// Escape closes the sheet, or else the info popover.
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && sheet.open) {
+  if (event.key !== 'Escape') return;
+  if (sheet.open) {
     event.preventDefault();
     closeSheet();
+  } else if (popover.classList.contains('visible')) {
+    hidePopover();
   }
 });
 
-// ── Info popover (hover-triggered) ────────────────────
+// ── Info popover ───────────────────────────────────────
+// Each ⓘ shows its text on focus, on click and on hover (G5), and hides it as focus
+// leaves, or the pointer while it has no focus, or on Escape. A row that is inactive
+// says why instead.
 const popover  = document.getElementById('infoPopover');
 const infoBody = document.getElementById('infoBody');
 let   hideTimer = null;
 
+function infoOpens(btn, cat) {
+  const open = () => showPopover(cat, btn);
+  btn.addEventListener('mouseenter', open);
+  btn.addEventListener('mouseleave', () => {
+    if (document.activeElement !== btn) hidePopover();
+  });
+  btn.addEventListener('focus', open);
+  btn.addEventListener('blur', hidePopover);
+  btn.addEventListener('click', open);
+}
+
 function showPopover(cat, btn) {
-  const info = COOKIE_INFO[cat];
+  const info = COOKIE_INFO[inactiveRows.has(cat) ? 'inactive' : cat];
   if (!info) return;
   if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
 
@@ -512,6 +683,8 @@ function hidePopover() {
     hideTimer = null;
   }, 80);
 }
+
+infoOpens(byId('infoSnooze'), 'snooze');
 
 // ── Full page ──────────────────────────────────────────
 // Its Back returns to this tab (?from=).

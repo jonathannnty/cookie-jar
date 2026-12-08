@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spread</title>
+<!-- A page whose frames show other sites (story G4): #tracker on tracker.test and #ads on
+     ads.test, each a plain page. [Remove the frames] (#remove) takes both out of the
+     page, as a page that drops its ad slots does. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  iframe { display: block; width: 320px; height: 120px; margin: 12px 0; border: 1px solid #999; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Spread</h1>
+  <button id="remove" type="button">Remove the frames</button>
+  <iframe id="tracker" title="Tracker"></iframe>
+  <iframe id="ads" title="Ads"></iframe>
+</main>
+<script>
+  document.getElementById('tracker').src = `http://tracker.test:${location.port}/plain.html`;
+  document.getElementById('ads').src = `http://ads.test:${location.port}/plain.html`;
+  document.getElementById('remove').addEventListener('click', () => {
+    for (const id of ['tracker', 'ads']) document.getElementById(id).remove();
+  });
+</script>
+</body>
+</html>

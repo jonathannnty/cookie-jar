@@ -30,7 +30,7 @@
       <img class="header-jar-icon" src="../icons/icon128.png" alt="Cookie Jar">
     </div>
     <div class="widget-header-right">
-      <button class="header-btn" id="btnFullPage" title="Open full page">
+      <button type="button" class="header-btn" id="btnFullPage" title="Open full page" aria-label="Open full page">
         <img src="../figma/svg/OpenNewLinkIcon.svg" alt="">
       </button>
     </div>
@@ -39,7 +39,8 @@
   <!-- ══ Site info bar — below header, above jar body ══ -->
   <div class="site-info-bar">
     <span id="siteLabel" class="header-site-label"></span>
-    <button class="site-pause-btn hidden" id="btnPause" title="Pause protection on this site">
+    <!-- Its label names the site it pauses or resumes (popup.js) -->
+    <button type="button" class="site-pause-btn hidden" id="btnPause" title="Pause protection on this site" aria-label="Pause protection on this site">
       <svg class="pause-icon" width="14" height="14" viewBox="0 0 20 20" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
         <rect x="4" y="3" width="4" height="14" rx="2"/>
         <rect x="12" y="3" width="4" height="14" rx="2"/>
@@ -52,10 +53,13 @@
 
   <!-- ══ Jar body: what Cookie Jar does on this tab, then the rows that act on all sites ══ -->
   <div class="widget-body" id="widgetBody">
-    <!-- Status line: one row per reason, from GET_SITE_STATUS -->
+    <!-- Status line: one row per reason, from GET_SITE_STATUS. "Something broken?" sits
+         on the right of the first row: popup.js puts it after that row, so focus meets
+         it where it shows. -->
     <div class="status-line" id="statusLine" aria-live="polite">
-      <div class="status-rows" id="statusRows"></div>
-      <button type="button" class="status-link hidden" id="btnBroken"></button>
+      <div class="status-rows" id="statusRows">
+        <button type="button" class="status-link hidden" id="btnBroken"></button>
+      </div>
     </div>
     <div class="status-notes" id="statusNotes"></div>
 
@@ -74,7 +78,7 @@
         <button type="button" role="menuitem" tabindex="-1" class="snooze-resume hidden" id="snoozeResume"></button>
       </div>
       <span class="snooze-scope">everywhere, in this Chrome profile</span>
-      <button type="button" class="info-btn" id="infoSnooze"><img src="../figma/svg/InfoIcon.svg" alt="Info"></button>
+      <button type="button" class="info-btn" id="infoSnooze" aria-label="About Snooze" aria-describedby="infoPopover"><img src="../figma/svg/InfoIcon.svg" alt=""></button>
     </div>
 
     <!-- First open: in place of the rows until "Got it" -->
@@ -105,22 +109,32 @@
     </div>
   </dialog>
 
+  <!-- ══ The popup's questions (popup/ask.js): G7's "Only this site?", G2's mixed row,
+         and which pane's site to pause in split view. Modal: one answer, or Escape. ══ -->
+  <dialog class="settings-overlay ask-sheet" id="askSheet" aria-labelledby="askText">
+    <div class="settings-inner">
+      <p class="ask-text" id="askText"></p>
+    </div>
+    <div class="settings-footer ask-buttons" id="askButtons"></div>
+  </dialog>
+
 </div><!-- .widget -->
 </div>
 
 
 <!-- Info popover lives outside .widget so overflow:hidden never clips it -->
-<div class="info-popover" id="infoPopover">
+<div class="info-popover" id="infoPopover" role="tooltip">
   <div id="infoBody"></div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <script src="../utils/cookie-classifier.js"></script>
 <script src="../utils/prefs.js"></script>
 <script src="../utils/status-copy.js"></script>
 <script src="../utils/pref-rows.js"></script>
 <script src="../utils/snooze.js"></script>
+<script src="ask.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>
