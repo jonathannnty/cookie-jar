@@ -78,12 +78,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await CJBreakage.onTabUpdated(tabId, changeInfo);
 });
 
-// The person brings a tab to the front: its toolbar title names its top reason again, as
-// it applies now (CJTabs.refreshTitle): a reason that ended by its time alone, as a snooze
-// does, writes nothing that would have retitled the tab.
+// The person brings a tab to the front: its toolbar title is set, whatever was set last,
+// naming its top reason as it applies now (CJTabs.refreshTitle). A storage change retitles
+// only the tabs in front, and a reason that ended by its time alone, as a snooze does,
+// writes nothing that would retitle a tab.
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   await CJState.ready;
-  await CJTabs.refreshTitle(tabId);
+  await CJTabs.refreshTitle(tabId, { force: true });
 });
 
 // A closed tab: its navigation holds nothing back any more (CJCookies), its record and

@@ -49,13 +49,14 @@ const CJTabs = (() => {
   const listed = new Map();
 
   // The last toolbar title set for each tab, by tabId, so a title that has not changed is
-  // not set again. In memory, at most MAX_TITLES, the least recently set going first: a
-  // worker that starts again, or a tab past them, has its title set at its next refresh.
+  // not set again by a storage change's retitle (the forced refreshes set it whatever it
+  // was). In memory, at most MAX_TITLES, the least recently set going first: a worker that
+  // starts again, or a tab past them, has its title set at its next refresh.
   const titles = new Map();
   // Title refreshes run one at a time, in the order they were asked for (refreshTitle).
   let titling = Promise.resolve();
-  // The storage changes a retitle waits for (onStorageChanged): whether every tab's title
-  // may change (all), and the tab records (session tabs) as they were before the first
+  // The storage changes a retitle waits for (onStorageChanged): whether every active tab's
+  // title may change (all), and the tab records (session tabs) as they were before the first
   // change and after the last, or null while none waits.
   let titleWait = null;
 
@@ -747,9 +748,11 @@ const CJTabs = (() => {
   }
 
   // storage.onChanged: a change to a key a decision reads (CJPolicy.INPUT_KEYS) retitles
-  // the tabs TITLE_WAIT_MS after the first such change, once for every change until then:
-  // every open tab, or only the tabs whose records changed when only the tab records did
-  // (session tabs). refreshTitle sets only the titles that changed.
+  // the active tab of each window TITLE_WAIT_MS after the first such change, once for every
+  // change until then: each of them, or only those whose records changed when only the tab
+  // records did (session tabs). refreshTitle sets only the titles that changed. A tab in the
+  // background, whose title nobody sees, gets its title when it is brought to the front
+  // (tabs.onActivated), commits, or trips.
   function onStorageChanged(changes, area) {
     const keys = ((CJPolicy.INPUT_KEYS || {})[area] || []).filter((key) => Object.hasOwn(changes || {}, key));
     if (!keys.length) return;
@@ -768,13 +771,11 @@ const CJTabs = (() => {
     const { all, records } = titleWait;
     titleWait = null;
     let ids = [];
-    if (all) {
-      try { ids = (await chrome.tabs.query({})).map((tab) => tab.id); } catch (_) { /* none to retitle */ }
-    } else {
+    try { ids = (await chrome.tabs.query({ active: true })).map((tab) => tab.id); } catch (_) { /* none to retitle */ }
+    if (!all) {
       const before = (records && records.before) || {};
       const after = (records && records.after) || {};
-      ids = [...new Set([...Object.keys(before), ...Object.keys(after)])]
-        .filter((id) => JSON.stringify(before[id]) !== JSON.stringify(after[id])).map(Number);
+      ids = ids.filter((id) => JSON.stringify(before[String(id)]) !== JSON.stringify(after[String(id)]));
     }
     await Promise.all(ids.map((id) => refreshTitle(id)));
   }

@@ -1179,8 +1179,11 @@ test('a trip sets the mark ! and the title names the reason', async () => {
   await tripReloads(incognito);
   await assertMarked(incognito, 1, `${RELOADS} (this incognito session)`, 'R1 in incognito');
 
-  // Another tab of the site gets no mark: its title follows, 500 ms after the pause is written.
+  // Another tab of the site, the active tab of its window, gets no mark: its title follows,
+  // 500 ms after the pause is written.
   const other = setup({ tabs: [{ id: 1, url: START }, { id: 2, url: START }] });
+  other.chrome._.addWindow({ id: 3, incognito: false, type: 'normal' });
+  other.chrome._.addTab({ ...plain(other.chrome._.tabs.get(2)), windowId: 3, active: true });
   await other.commit(2, A_NEXT);
   await tripReloads(other);
   assert.equal((await other.record(2)).mark, null);
@@ -1231,8 +1234,13 @@ test("the next page's tabs.onUpdated loading, which Chrome sends before its comm
   assert.deepEqual(h.badges(1).slice(badges), [''], 'the badge is set once, for the new page, with no mark');
 });
 
-test('tabs.onActivated retitles the tab; a storage change retitles only the tabs whose title changed', async () => {
+test('a storage change retitles only the active tabs whose title changed; tabs.onActivated sets the title of the tab it brings to the front, forced', async () => {
   const h = setup({ tabs: [{ id: 1, url: START }, { id: 2, url: START }, { id: 3, url: START }] });
+  // Tab 1 is window 1's active tab, and tab 2 is behind it; tab 3 is window 3's active tab.
+  h.chrome._.addWindow({ id: 3, incognito: false, type: 'normal' });
+  const place = (tabId, windowId, active) => h.chrome._.addTab({ ...plain(h.chrome._.tabs.get(tabId)), windowId, active });
+  place(1, 1, true);
+  place(3, 3, true);
   await h.commit(1, A_URL);
   await h.commit(2, A_NEXT);
   await h.commit(3, B_URL);
@@ -1240,19 +1248,21 @@ test('tabs.onActivated retitles the tab; a storage change retitles only the tabs
   assert.deepEqual([1, 2, 3].map((id) => h.titles(id)), [[TITLE], [TITLE], [TITLE]], 'each commit titled its tab, once');
   const counts = () => [1, 2, 3].map((id) => h.titles(id).length);
   const last = () => [1, 2, 3].map((id) => h.titles(id).at(-1));
+  const RELOAD = 'Cookie Jar: Reload this tab to finish updating Cookie Jar';
   let before = counts();
 
-  // The person pauses A, and 300 ms later B: one retitle, 500 ms after the first change.
+  // The person pauses A, and 300 ms later B: one retitle, 500 ms after the first change, of
+  // the active tabs. Tab 2, behind tab 1, keeps the title it had.
   await h.chrome.storage.sync.set({ pausedSites: [A] });
   await h.clock.advance(300);
   await h.chrome.storage.sync.set({ pausedSites: [A, B] });
   await h.clock.advance(199);
   assert.deepEqual(counts(), before, 'nothing before 500 ms');
   await h.clock.advance(1);
-  assert.deepEqual(counts(), before.map((n) => n + 1));
-  assert.deepEqual(last(), ['Cookie Jar: Paused on a.test', 'Cookie Jar: Paused on a.test', 'Cookie Jar: Paused on b.test']);
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2] + 1]);
+  assert.deepEqual(last(), ['Cookie Jar: Paused on a.test', TITLE, 'Cookie Jar: Paused on b.test']);
   await h.clock.advance(SEC);
-  assert.deepEqual(counts(), before.map((n) => n + 1), 'once');
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2] + 1], 'once');
 
   // B is resumed: only tab 3's title changes.
   before = counts();
@@ -1261,32 +1271,59 @@ test('tabs.onActivated retitles the tab; a storage change retitles only the tabs
   assert.deepEqual(counts(), [before[0], before[1], before[2] + 1]);
   assert.equal(h.titles(3).at(-1), TITLE);
 
-  // A change to tab 2's record alone: tab 2 needs a reload, and only its title changes.
+  // A change to tab 1's record alone: it needs a reload, and only its title changes. The same
+  // change to tab 2's record retitles nothing: tab 2 is not shown.
   before = counts();
+  await h.bg.get('CJTabs').updateTab(1, (record) => Object.assign(record, { needsReload: true }));
+  await h.clock.advance(500);
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]]);
+  assert.equal(h.titles(1).at(-1), RELOAD);
   await h.bg.get('CJTabs').updateTab(2, (record) => Object.assign(record, { needsReload: true }));
   await h.clock.advance(500);
-  assert.deepEqual(counts(), [before[0], before[1] + 1, before[2]]);
-  assert.equal(h.titles(2).at(-1), 'Cookie Jar: Reload this tab to finish updating Cookie Jar');
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]], 'a tab that is not shown is not retitled');
 
-  // A snooze: tabs 1 and 3 are retitled; tab 2's top reason is still its reload.
+  // A snooze: tab 3 is retitled; tab 1's top reason is still its reload.
   before = counts();
   const until = h.clock.now() + HOUR;
   await h.chrome.storage.local.set({ snoozeUntil: until });
   await h.clock.advance(500);
   const snoozed = `Cookie Jar: ${h.bg.get('CookieJarStatus').text('snoozed', { until, now: h.clock.now() })}`;
-  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2] + 1]);
-  assert.deepEqual(last(), [snoozed, 'Cookie Jar: Reload this tab to finish updating Cookie Jar', snoozed]);
+  assert.deepEqual(counts(), [before[0], before[1], before[2] + 1]);
+  assert.deepEqual(last(), [RELOAD, TITLE, snoozed]);
 
-  // The snooze ends by its time alone, and writes nothing: the titles stay until a tab is
-  // retitled. tabs.onActivated does it for the tab brought to the front.
+  // The person brings tab 2 to the front: its title, whose reasons changed meanwhile, is set.
+  before = counts();
+  place(1, 1, false);
+  place(2, 1, true);
+  await h.emit('tabs.onActivated', { tabId: 2, windowId: 1 });
+  assert.deepEqual(counts(), [before[0], before[1] + 1, before[2]]);
+  assert.equal(h.titles(2).at(-1), RELOAD);
+
+  // The snooze ends by its time alone, and writes nothing: tab 3 keeps its title until it is
+  // retitled. tabs.onActivated does it as the tab is brought to the front.
   await h.clock.advance(HOUR);
   before = counts();
+  await h.emit('tabs.onActivated', { tabId: 3, windowId: 3 });
+  assert.deepEqual(counts(), [before[0], before[1], before[2] + 1]);
+  assert.equal(h.titles(3).at(-1), TITLE);
+  // Brought to the front again with nothing changed, it is set again all the same (forced):
+  // the title Chrome shows may not be the one set last (an error page drops it).
+  await h.emit('tabs.onActivated', { tabId: 3, windowId: 3 });
+  assert.deepEqual(counts(), [before[0], before[1], before[2] + 2]);
+  assert.equal(h.titles(3).at(-1), TITLE);
+});
+
+test('tabs.onActivated sets the title of the tab it brings to the front though its words have not changed (forced)', async () => {
+  const PAUSED = 'Cookie Jar: Paused on a.test';
+  const h = setup();
+  h.chrome._.addTab({ ...plain(h.chrome._.tabs.get(1)), active: true });
+  await h.commit(1, A_URL);
+  await h.chrome.storage.sync.set({ pausedSites: [A] });
+  await h.clock.advance(500);
+  assert.equal(h.titles(1).at(-1), PAUSED);
+  const titles = h.titles(1).length;
   await h.emit('tabs.onActivated', { tabId: 1, windowId: 1 });
-  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]]);
-  assert.equal(h.titles(1).at(-1), 'Cookie Jar: Paused on a.test');
-  // Brought to the front again, with nothing changed: nothing is set.
-  await h.emit('tabs.onActivated', { tabId: 1, windowId: 1 });
-  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]]);
+  assert.deepEqual(h.titles(1).slice(titles), [PAUSED]);
 });
 
 test("a top-frame error sets the tab's title again, forced: Chrome's error page drops it; a sub-frame's or a prerendering page's error sets nothing, and no error sets the badge", async () => {
