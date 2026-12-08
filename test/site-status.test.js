@@ -427,3 +427,38 @@ test("on Chrome's error page after a link from a paused site, the status names t
   // The decision says which page it was made for.
   assert.deepEqual((await h.policy(1)).page, { url: A, incognito: false });
 });
+
+// Every action acts on the site whose reasons the status shows (item 9's why): the ‖
+// button's and G7's pause, and "Not signing in?", which the popup names that site for.
+test("on Chrome's error page, PAUSE_SITE pauses the site the status names, not the failed URL's", async () => {
+  const A = 'https://a.test/page';
+  const ERROR = 'https://b.test/missing';
+  const h = setup({ tabs: [{ id: 1, url: ERROR }], records: { 1: recordAt(A, 'a.test') } });
+  assert.equal((await h.status(1)).site, 'a.test');
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 1 }), { site: 'a.test', synced: true });
+  const after = await h.status(1);
+  assert.deepEqual([after.site, after.paused, names(after)], ['a.test', true, ['paused-by-you']]);
+  assert.deepEqual(plain(h.chrome._.storage.sync.pausedSites), ['a.test']);
+});
+
+test("split view: a pane on Chrome's error page is named by the site its status names, the one PAUSE_SITE pauses", async () => {
+  const A = 'https://a.test/page';
+  const tabs = [
+    { id: 1, url: SHOP, tab: { index: 0, splitViewId: 7 } },
+    { id: 2, url: 'https://b.test/missing', tab: { index: 1, splitViewId: 7 } },
+  ];
+  const h = setup({ tabs, records: { 1: recordAt(SHOP, 'shop.com'), 2: recordAt(A, 'a.test') } });
+  assert.deepEqual((await h.status(1)).split, { tabs: [{ tabId: 1, site: 'shop.com' }, { tabId: 2, site: 'a.test' }] });
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 2 }), { site: 'a.test', synced: true });
+});
+
+test("on Chrome's error page, Not signing in? ends the sign-in hold of the site the status names", async () => {
+  const A = 'https://a.test/account';
+  const ERROR = 'https://b.test/missing';
+  const h = setup({ tabs: [{ id: 1, url: ERROR }], records: { 1: recordAt(A, 'a.test') }, session: { holds: signinHold('a.test') } });
+  const status = await h.status(1);
+  assert.deepEqual([status.site, names(status)], ['a.test', ['signin-hold']]);
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'signin-hold' }), { ok: true });
+  const after = await h.status(1);
+  assert.deepEqual([after.site, names(after)], ['a.test', []]);
+});

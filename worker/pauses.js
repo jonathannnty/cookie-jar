@@ -75,15 +75,17 @@ const CJPauses = (() => {
     await writeLists('session', session, { incognitoResumes: listOf(session.incognitoResumes).filter((s) => !sites.includes(s)) });
   }
 
-  // PAUSE_SITE: pauses the site of the tab's page. Finding the site and every write are
-  // one writer task, queued as soon as this is called; the styles go after it. synced
+  // PAUSE_SITE: pauses the site of the tab's page, the one the tab's status names
+  // (CJPolicy.pageUrlOf: on Chrome's error page, the last page the tab committed, not the
+  // failed URL). Finding the site and every write are one writer task, queued as soon as
+  // this is called; the styles go after it. synced
   // is false only when sync was full and the pause stays on this device. A tab with no
   // site (not a web page, or gone) pauses nothing: {site: null, synced: true}.
   function pause(tabId) {
     const done = CJState.writer.run(async () => {
       let tab = null;
       try { tab = await chrome.tabs.get(tabId); } catch (_) { /* tab gone */ }
-      const site = tab ? siteOf(tab.url) : null;
+      const site = tab ? siteOf(CJPolicy.pageUrlOf(await CJTabs.getTab(tabId), tab)) : null;
       if (!site) return { site: null, synced: true, incognito: false };
       const incognito = Boolean(tab.incognito);
       if (incognito) {

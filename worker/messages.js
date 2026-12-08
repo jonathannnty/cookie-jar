@@ -72,13 +72,12 @@ const CJMessages = (() => {
   }
 
   // Whether the tab's page is a sign-in page by its shape alone, as the policy's
-  // structural signin-page reason is (CJHolds.structuralSignin).
+  // structural signin-page reason is (CJHolds.structuralSignin), for the page the status
+  // is about (CJPolicy.pageUrlOf).
   async function structuralPage(tabId) {
-    try {
-      return CJHolds.structuralSignin((await chrome.tabs.get(tabId)).url);
-    } catch (_) {
-      return false; // gone
-    }
+    let tab;
+    try { tab = await chrome.tabs.get(tabId); } catch (_) { return false; } // gone
+    return CJHolds.structuralSignin(CJPolicy.pageUrlOf(await recordOf(tabId), tab));
   }
 
   // Why a banner was left alone, in the order spec 5.9 names them.
@@ -122,15 +121,17 @@ const CJMessages = (() => {
   // Chrome's split view (spec 5.8): the tabs side by side in one window share a
   // splitViewId; a tab in none has SPLIT_VIEW_ID_NONE, -1, as every tab of a Chrome
   // without split view has. {tabs: [{tabId, site}]}, the panes left to right, when another
-  // tab of the tab's window shares its splitViewId; else null. A pane's site is its tab's,
-  // the one PAUSE_SITE pauses for it.
+  // tab of the tab's window shares its splitViewId; else null. A pane's site is the one
+  // its own status names and PAUSE_SITE pauses for it (CJPolicy.pageUrlOf).
   const SPLIT_VIEW_ID_NONE = -1;
   async function splitOf(tab) {
     if (!tab || !Number.isInteger(tab.splitViewId) || tab.splitViewId === SPLIT_VIEW_ID_NONE) return null;
     let tabs;
     try { tabs = await chrome.tabs.query({ windowId: tab.windowId }); } catch (_) { return null; }
     const panes = tabs.filter((t) => t.splitViewId === tab.splitViewId).sort((a, b) => a.index - b.index);
-    return panes.length > 1 ? { tabs: panes.map((t) => ({ tabId: t.id, site: CookieJarSite.siteOf(t.url) })) } : null;
+    if (panes.length < 2) return null;
+    const records = await Promise.all(panes.map((t) => recordOf(t.id)));
+    return { tabs: panes.map((t, i) => ({ tabId: t.id, site: CookieJarSite.siteOf(CJPolicy.pageUrlOf(records[i], t)) })) };
   }
 
   // GET_SITE_STATUS: the popup's view of the tab. url is the tab's as Chrome reports it;

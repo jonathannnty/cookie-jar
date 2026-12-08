@@ -42,20 +42,29 @@ const CJPolicy = (() => {
     return CJState.writer.run(() => CJTabs.getTab(tabId));
   }
 
+  // The URL of the page a decision for the tab is made for when no engine message says
+  // otherwise: the record's top page once a commit or a top-frame init has set topUrl,
+  // else the tab's as Chrome reports it (tab may be null: not read yet, or gone); null
+  // when neither is known. On Chrome's error page, which commits nothing, the last page
+  // the tab committed. The status names its site, and the actions that take only a tab
+  // act on it: PAUSE_SITE and "Not signing in?" (task-16-additions item 9). It reads
+  // nothing, so it is safe inside a writer task.
+  const pageUrlOf = (record, tab) => (record && record.topUrl) || (tab && tab.url) || null;
+
   // The tab's top page and whether the tab is incognito. Each field of hint wins
   // when given: an engine message's sender shows the page committed when it was
   // sent, which the record may not show yet (webNavigation.onCommitted can come
   // later). Then the record's, once a commit or a top-frame init has set topUrl
-  // (incognito is set with it); then the tab's as Chrome reports it.
+  // (incognito is set with it); then the tab's as Chrome reports it (pageUrlOf).
   async function topOf(tabId, hint) {
     const record = await recordOf(tabId);
     const known = Boolean(record && record.topUrl);
-    let topUrl = hint.topUrl || (known ? record.topUrl : null);
+    let topUrl = hint.topUrl || pageUrlOf(record, null);
     let incognito = typeof hint.incognito === 'boolean' ? hint.incognito : (known ? Boolean(record.incognito) : undefined);
     if (!topUrl || incognito === undefined) {
       let tab = null;
       try { tab = await chrome.tabs.get(tabId); } catch (_) { /* tab gone */ }
-      if (!topUrl) topUrl = (tab && tab.url) || null;
+      if (!topUrl) topUrl = pageUrlOf(record, tab);
       if (incognito === undefined) incognito = tab ? Boolean(tab.incognito) : Boolean(record && record.incognito);
     }
     return { record, topUrl, incognito };
@@ -166,5 +175,5 @@ const CJPolicy = (() => {
     return setting.length > 0 && setting.every((r) => LIVE_HOLDS.has(r.reason));
   }
 
-  return { getPrefs, getPausedDomains, forFrame, forTab, onlyLiveHolds, INPUT_KEYS };
+  return { getPrefs, getPausedDomains, forFrame, forTab, pageUrlOf, onlyLiveHolds, INPUT_KEYS };
 })();

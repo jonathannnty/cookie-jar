@@ -419,9 +419,12 @@ const CJHolds = (() => {
   async function turnBackOn(tabId, kind) {
     let tab;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { return { ok: false }; }
-    const site = webSiteOf(tab.url);
+    // The page the tab's status is about (CJPolicy.pageUrlOf): on Chrome's error page, the
+    // last page the tab committed, whose hold the status shows (task-16-additions item 9).
+    const url = CJPolicy.pageUrlOf(await CJState.writer.run(() => CJTabs.getTab(tabId)), tab);
+    const site = webSiteOf(url);
     if (!site || !KINDS.includes(kind)) return { ok: false };
-    if (kind === 'signin' && CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(tab.url))) return { ok: false };
+    if (kind === 'signin' && CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url))) return { ok: false };
     await change(async () => [halfOf(Boolean(tab.incognito))], ({ state, suppress, now }) => ({
       state: kind === 'signin' ? H.clearSite(state, site) : state,
       suppress: { ...suppress, [site]: { ...suppress[site], [kind]: now + H.SUPPRESS_MS } },
