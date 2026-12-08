@@ -644,7 +644,10 @@ const CJBreakage = (() => {
   // the trip's store at once; then, after the drain, the engine's styles leave the pages of
   // the site's tabs in that store: every style id for a stand-down, the banner's for banners.
   // R4's own tab is left out: the page check has taken the style off the documents it acted
-  // in, on its verdict, whether or not it tripped (task-14-additions item 7).
+  // in, on its verdict, whether or not it tripped (task-14-additions item 7). The tab of an
+  // R1 to R3 trip shows the mark, its title naming the reason (CJTabs.markTrip, which reads
+  // through the writer, so it is an effect too); R4's is marked by its page check, while
+  // the page it judged is still shown.
   async function tripped(trip, snap, m, tabId, at, effects) {
     const { site, kind, reason, rule } = trip;
     const names = namesFor(m.recent[halfOf(snap.incognito)][site], at);
@@ -655,6 +658,7 @@ const CJBreakage = (() => {
     await chrome.storage[area].set({ [pausesKey]: snap.pauses, [recordsKey]: snap.records });
     const exceptTabId = rule === 'R4' ? tabId : undefined;
     effects.push(() => CJPauses.removeEngineStylesForTopSite(site, snap.incognito, STYLE_IDS[kind], exceptTabId));
+    if (rule !== 'R4') effects.push(() => CJTabs.markTrip(tabId));
     return trip;
   }
 

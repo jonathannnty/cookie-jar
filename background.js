@@ -18,6 +18,8 @@ importScripts('./utils/breakage.js');
 importScripts('./utils/auth-holds.js');
 importScripts('./utils/policy.js');
 importScripts('./utils/engine-config.js');
+importScripts('./utils/status-copy.js');
+importScripts('./utils/page-check.js');
 importScripts('./worker/tabs.js');
 importScripts('./worker/policy.js');
 importScripts('./worker/pauses.js');
@@ -74,6 +76,14 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   }
   // A tab Chrome discarded: its next commit is a restore, which counts as no reload (CJBreakage).
   await CJBreakage.onTabUpdated(tabId, changeInfo);
+});
+
+// The person brings a tab to the front: its toolbar title names its top reason again, as
+// it applies now (CJTabs.refreshTitle): a reason that ended by its time alone, as a snooze
+// does, writes nothing that would have retitled the tab.
+chrome.tabs.onActivated.addListener(async ({ tabId }) => {
+  await CJState.ready;
+  await CJTabs.refreshTitle(tabId);
 });
 
 // A closed tab: its navigation holds nothing back any more (CJCookies), its record and
@@ -158,9 +168,11 @@ chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) 
 });
 
 // Auto-reject turned off in sync preferences applies live: the engine's styles leave
-// open pages (CJPauses.onStorageChanged).
+// open pages (CJPauses.onStorageChanged). A change to what a decision reads retitles the
+// tabs whose top reason it changes, 500 ms later (CJTabs.onStorageChanged).
 chrome.storage.onChanged.addListener(async (changes, area) => {
   await CJState.ready;
+  CJTabs.onStorageChanged(changes, area);
   await CJPauses.onStorageChanged(changes, area);
 });
 

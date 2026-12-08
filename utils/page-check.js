@@ -1,7 +1,9 @@
-// Cookie Jar's covered-page and locked-page checks, as content.js runs them in a page
-// (spec 5.4): pure verdicts, and DOM readers that only read (test/lint-content.test.js
-// holds the file to that). Injected before content.js into the same isolated world;
-// one IIFE that sets CookieJarPageCheck once, so a second injection changes nothing.
+// Cookie Jar's covered-page, locked-page and blank-page checks, as content.js runs them in
+// a page (spec 5.4, PC15): pure verdicts, and DOM readers that only read
+// (test/lint-content.test.js holds the file to that). Injected before content.js into the
+// same isolated world; one IIFE that sets CookieJarPageCheck once, so a second injection
+// changes nothing. The worker loads it too (importScripts), for blankVerdict: nothing here
+// touches the DOM until a reader is called.
 (() => {
   'use strict';
 
@@ -25,6 +27,8 @@
   const RENDERED = { visibilityProperty: true, checkVisibilityCSS: true };
   // How deep layerAt and layersAt follow shadow roots into one another.
   const MAX_SHADOW_DEPTH = 32;
+  // The most of the page's text the blank check counts (textChars).
+  const MAX_TEXT_CHARS = 100000;
 
   // ── Verdicts ─────────────────────────────────────────────────────────────
 
@@ -61,8 +65,10 @@
 
   // Whether a hide left the page blank (PC15): it showed at least 200 characters of text
   // before the action, shows under a tenth of them after, and at least 4 of the 5 sample
-  // points hit html or body (rootHits), so nothing else is drawn there either.
+  // points hit html or body (rootHits), so nothing else is drawn there either. A measure
+  // that is missing, null (not measured) or not a finite number is never a blank page.
   function blankVerdict({ beforeChars, afterChars, rootHits }) {
+    if (![beforeChars, afterChars, rootHits].every(Number.isFinite)) return false;
     return beforeChars >= 200 && afterChars < beforeChars / 10 && rootHits >= 4;
   }
 
@@ -107,9 +113,9 @@
     return layer;
   }
 
-  // The layer at a point, as a sample reads it: the layer of the topmost element there,
-  // found inside open shadow roots. null when there is none, or no body.
-  function layerAt(doc, x, y) {
+  // The topmost element at a point, found inside open shadow roots. null when there is
+  // none, or no body.
+  function elementAt(doc, x, y) {
     if (!doc.body) return null;
     let el = doc.elementFromPoint(x, y);
     for (let depth = 0; el && el.shadowRoot && depth < MAX_SHADOW_DEPTH; depth++) {
@@ -117,7 +123,35 @@
       if (!inner || inner === el) break;
       el = inner;
     }
+    return el || null;
+  }
+
+  // The layer at a point, as a sample reads it: the layer of the topmost element there
+  // (elementAt). null when there is none, or no body.
+  function layerAt(doc, x, y) {
+    const el = elementAt(doc, x, y);
     return el ? layerOf(el, doc.defaultView) : null;
+  }
+
+  // How many of the points show the page itself: the topmost element there (elementAt) is
+  // html or body, so nothing the page draws is there (the blank check's rootHits). None
+  // with no body.
+  function rootHitsAt(doc, points) {
+    if (!doc.body) return 0;
+    let hits = 0;
+    for (const [x, y] of points) {
+      const el = elementAt(doc, x, y);
+      if (el && (el === doc.documentElement || el === doc.body)) hits++;
+    }
+    return hits;
+  }
+
+  // The length of the text the page shows: body's innerText, which leaves out what does not
+  // render, at most MAX_TEXT_CHARS. null with no body, or a body with no innerText (not an
+  // HTML element).
+  function textChars(doc) {
+    const text = doc.body ? doc.body.innerText : null;
+    return typeof text === 'string' ? Math.min(text.length, MAX_TEXT_CHARS) : null;
   }
 
   // Every layer at a point, as the snapshot keeps them (spec 5.4): the layers of all the
@@ -238,6 +272,7 @@
   }
 
   globalThis.CookieJarPageCheck = {
-    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, blankVerdict, layerAt, layersAt, describe, isLockedNow, hasVisibleModal,
+    samplePoints, isCoverCandidate, coverVerdict, lockVerdict, blankVerdict, layerAt, layersAt, rootHitsAt, textChars, describe,
+    isLockedNow, hasVisibleModal,
   };
 })();

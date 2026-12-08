@@ -199,6 +199,9 @@ function setup({ tabs = [{ id: 1, url: START }], sync = {}, local = {}, session 
     styleRemovals: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript')
       .map((c) => plain({ target: c.args[0].target, args: c.args[0].args })),
     reloads: () => chrome._.calls.filter((c) => c.api === 'tabs.reload').map((c) => c.args[0]),
+    // The toolbar badge texts, and the toolbar titles, set for the tab so far, in order.
+    badges: (tabId) => chrome._.calls.filter((c) => c.api === 'action.setBadgeText' && c.args[0].tabId === tabId).map((c) => c.args[0].text),
+    titles: (tabId) => chrome._.calls.filter((c) => c.api === 'action.setTitle' && c.args[0].tabId === tabId).map((c) => c.args[0].title),
   };
   return h;
 }
@@ -1094,4 +1097,259 @@ test('markShown stamps shownAt on the kind named, once', async () => {
   // No pause of that kind: nothing changes.
   await h.CJBreakage.markShown(B, true, 'standDown');
   assert.equal('standDown' in plain(h.chrome._.storage.session.incognitoAutoPauses)[B], false);
+});
+
+// ── The mark and the toolbar title (spec 5.8 "Mark", G6) ─────────────────────
+
+const RELOADS = 'Cookie Jar: This site broke while Cookie Jar was on: page reloaded repeatedly';
+const REDIRECTS_TITLE = 'Cookie Jar: This site broke while Cookie Jar was on: site kept redirecting';
+const BANNER_LOOP = 'Cookie Jar: Banner handling off here: banner kept returning';
+const PAGE_COVERED = 'Cookie Jar: Banner handling off here: page looked blocked';
+const TITLE = 'Cookie Jar';
+
+// Three reloads of the tab's page on A after the engine acted there: R1 trips.
+async function tripReloads(h, tabId = 1) {
+  await h.commit(tabId, A_URL);
+  await h.optOut(tabId);
+  for (let i = 0; i < 3; i += 1) {
+    await h.clock.advance(2 * SEC);
+    await h.reload(tabId);
+  }
+  assert.deepEqual(await h.reasons(tabId), ['auto-reloads']);
+}
+
+// The tab shows the mark, in its record and on its badge, and its title is title.
+async function assertMarked(h, tabId, title, message) {
+  assert.equal((await h.record(tabId)).mark, '!', message);
+  assert.equal(h.badges(tabId).at(-1), '!', message);
+  assert.equal(h.titles(tabId).at(-1), title, message);
+}
+
+test('a trip sets the mark ! and the title names the reason', async () => {
+  // R1, as the third reload commits: the mark lands on that new page, after its commit
+  // (which clears any mark of the page before).
+  const reloads = setup();
+  await tripReloads(reloads);
+  await assertMarked(reloads, 1, RELOADS, 'R1');
+
+  // R2(a): the redirect limit after a tracker's deletion on A.
+  const redirects = setup();
+  await redirects.commit(1, A_URL);
+  await redirects.deleted([cookie('_fbp', '.a.test')]);
+  await redirects.error(1, A_URL);
+  assert.equal(redirects.autoPauses()[A].standDown.reason, 'auto-redirect-loop');
+  await assertMarked(redirects, 1, REDIRECTS_TITLE, 'R2(a)');
+
+  // R2(b): loopWithDeletions's loop between A and B, up to its trip, which comes with A's
+  // cookie deleted a second time, on A's third page. (Its pages after the trip are new
+  // documents: each clears the mark.)
+  const loop = setup();
+  const visit = (url) => loop.commit(1, url, { qualifiers: ['client_redirect'] });
+  const event = async (change) => {
+    await loop.CJBreakage.cookieEvent('0', A, 'ajs_uid', change, change === 'deleted' ? 'real-time' : undefined);
+    await flush();
+  };
+  await loop.commit(1, START);
+  await visit(A_URL);
+  await event('deleted');
+  await visit(B_URL);
+  await visit(A_URL);
+  await event('set');
+  await visit(B_URL);
+  await visit(A_URL);
+  await event('set');
+  assert.equal(loop.autoPauses(), undefined);
+  await event('deleted');
+  assert.equal(loop.autoPauses()[A].standDown.reason, 'auto-redirect-loop');
+  await assertMarked(loop, 1, REDIRECTS_TITLE, 'R2(b)');
+  await visit(B_URL);
+  assert.equal((await loop.record(1)).mark, null, 'the next page clears it');
+
+  // R3: three banners of one platform answered on A within 60 s.
+  const banners = setup();
+  for (let i = 0; i < 3; i += 1) {
+    await banners.bannerDone(1, `https://a.test/p${i}`, { isCosmetic: false });
+    await banners.clock.advance(SEC);
+  }
+  assert.equal(banners.autoPauses()[A].banners.reason, 'auto-banner-loop');
+  await assertMarked(banners, 1, BANNER_LOOP, 'R3');
+
+  // In incognito the title says the pause is the session's own.
+  const incognito = setup({ tabs: [{ id: 1, url: START, incognito: true }] });
+  await tripReloads(incognito);
+  await assertMarked(incognito, 1, `${RELOADS} (this incognito session)`, 'R1 in incognito');
+
+  // Another tab of the site gets no mark: its title follows, 500 ms after the pause is written.
+  const other = setup({ tabs: [{ id: 1, url: START }, { id: 2, url: START }] });
+  await other.commit(2, A_NEXT);
+  await tripReloads(other);
+  assert.equal((await other.record(2)).mark, null);
+  assert.equal(other.badges(2).includes('!'), false);
+  await other.clock.advance(500);
+  assert.equal(other.titles(2).at(-1), RELOADS);
+});
+
+test('the mark stays through pushState and tabs.onUpdated loading, and a new document clears it; the title names the reason while it applies', async () => {
+  const h = setup();
+  await tripReloads(h);
+  await assertMarked(h, 1, RELOADS);
+  const titles = h.titles(1).length;
+  // A route change within the page (pushState): the tab's URL changes, with tabs.onUpdated
+  // loading and complete, and nothing commits.
+  const tab = () => plain(h.chrome._.tabs.get(1));
+  h.chrome._.addTab({ ...tab(), url: `${A_URL}/settings` });
+  await h.emit('tabs.onUpdated', 1, { status: 'loading', url: `${A_URL}/settings` }, tab());
+  await h.emit('tabs.onUpdated', 1, { status: 'complete' }, tab());
+  await h.clock.advance(SEC);
+  await assertMarked(h, 1, RELOADS, 'after pushState');
+  assert.equal(h.titles(1).length, titles, 'the title is left as it is');
+
+  // A new document on A: the mark goes. The automatic pause still applies there, and the
+  // title, which Chrome dropped with the old document, names it again.
+  await h.commit(1, A_NEXT);
+  assert.equal((await h.record(1)).mark, null);
+  assert.notEqual(h.badges(1).at(-1), '!');
+  assert.deepEqual(h.titles(1).slice(titles), [RELOADS]);
+
+  // A page on B, where Cookie Jar is active: the title says no more.
+  await h.commit(1, B_URL);
+  assert.equal(h.titles(1).at(-1), TITLE);
+});
+
+test("the next page's tabs.onUpdated loading, which Chrome sends before its commit, does not show the old page's mark on it", async () => {
+  const h = setup();
+  await tripReloads(h);
+  await assertMarked(h, 1, RELOADS);
+  // A link to a new page: Chrome drops the badge as it commits, and sends tabs.onUpdated
+  // loading just before webNavigation.onCommitted.
+  const badges = h.badges(1).length;
+  const tab = () => plain(h.chrome._.tabs.get(1));
+  h.chrome._.addTab({ ...tab(), url: A_NEXT });
+  await h.emit('tabs.onUpdated', 1, { status: 'loading', url: A_NEXT }, tab());
+  await h.commit(1, A_NEXT);
+  assert.equal((await h.record(1)).mark, null);
+  assert.deepEqual(h.badges(1).slice(badges), [''], 'the badge is set once, for the new page, with no mark');
+});
+
+test('tabs.onActivated retitles the tab; a storage change retitles only the tabs whose title changed', async () => {
+  const h = setup({ tabs: [{ id: 1, url: START }, { id: 2, url: START }, { id: 3, url: START }] });
+  await h.commit(1, A_URL);
+  await h.commit(2, A_NEXT);
+  await h.commit(3, B_URL);
+  await h.clock.advance(SEC);
+  assert.deepEqual([1, 2, 3].map((id) => h.titles(id)), [[TITLE], [TITLE], [TITLE]], 'each commit titled its tab, once');
+  const counts = () => [1, 2, 3].map((id) => h.titles(id).length);
+  const last = () => [1, 2, 3].map((id) => h.titles(id).at(-1));
+  let before = counts();
+
+  // The person pauses A, and 300 ms later B: one retitle, 500 ms after the first change.
+  await h.chrome.storage.sync.set({ pausedSites: [A] });
+  await h.clock.advance(300);
+  await h.chrome.storage.sync.set({ pausedSites: [A, B] });
+  await h.clock.advance(199);
+  assert.deepEqual(counts(), before, 'nothing before 500 ms');
+  await h.clock.advance(1);
+  assert.deepEqual(counts(), before.map((n) => n + 1));
+  assert.deepEqual(last(), ['Cookie Jar: Paused on a.test', 'Cookie Jar: Paused on a.test', 'Cookie Jar: Paused on b.test']);
+  await h.clock.advance(SEC);
+  assert.deepEqual(counts(), before.map((n) => n + 1), 'once');
+
+  // B is resumed: only tab 3's title changes.
+  before = counts();
+  await h.chrome.storage.sync.set({ pausedSites: [A] });
+  await h.clock.advance(500);
+  assert.deepEqual(counts(), [before[0], before[1], before[2] + 1]);
+  assert.equal(h.titles(3).at(-1), TITLE);
+
+  // A change to tab 2's record alone: tab 2 needs a reload, and only its title changes.
+  before = counts();
+  await h.bg.get('CJTabs').updateTab(2, (record) => Object.assign(record, { needsReload: true }));
+  await h.clock.advance(500);
+  assert.deepEqual(counts(), [before[0], before[1] + 1, before[2]]);
+  assert.equal(h.titles(2).at(-1), 'Cookie Jar: Reload this tab to finish updating Cookie Jar');
+
+  // A snooze: tabs 1 and 3 are retitled; tab 2's top reason is still its reload.
+  before = counts();
+  const until = h.clock.now() + HOUR;
+  await h.chrome.storage.local.set({ snoozeUntil: until });
+  await h.clock.advance(500);
+  const snoozed = `Cookie Jar: ${h.bg.get('CookieJarStatus').text('snoozed', { until, now: h.clock.now() })}`;
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2] + 1]);
+  assert.deepEqual(last(), [snoozed, 'Cookie Jar: Reload this tab to finish updating Cookie Jar', snoozed]);
+
+  // The snooze ends by its time alone, and writes nothing: the titles stay until a tab is
+  // retitled. tabs.onActivated does it for the tab brought to the front.
+  await h.clock.advance(HOUR);
+  before = counts();
+  await h.emit('tabs.onActivated', { tabId: 1, windowId: 1 });
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]]);
+  assert.equal(h.titles(1).at(-1), 'Cookie Jar: Paused on a.test');
+  // Brought to the front again, with nothing changed: nothing is set.
+  await h.emit('tabs.onActivated', { tabId: 1, windowId: 1 });
+  assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]]);
+});
+
+test('a hide that blanks the page trips R4 as auto-page-covered', async () => {
+  const h = setup();
+  // Sample A: the page shows a fiftieth of the text it showed at the snapshot, and every
+  // point hits html or body; sample B: 4 of the 5 points.
+  h.samples.push({ ...CLEAR, blank: { rootHits: 5, beforeChars: 1500, afterChars: 30 } }, { ...CLEAR, blank: { rootHits: 4 } });
+  const top = await h.bannerDone(1, A_URL); // a hide
+  const since = h.clock.now() + 4500;
+  await h.clock.advance(4500);
+  assert.deepEqual(h.autoPauses(), { [A]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } } });
+  // Cookie Jar steps back: the engine's style leaves the page, and the banner comes back.
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: [top] }, args: [BANNER_STYLE] }]);
+  await assertMarked(h, 1, PAGE_COVERED);
+  // Sample A asked for the page's text; sample B did not.
+  assert.deepEqual(h.sent('GET_PAGE_STATE').filter((s) => s.msg.op === 'sample').map((s) => s.msg.measureText), [true, undefined]);
+});
+
+test("the title's storage watch list is every key a decision reads (CJPolicy.INPUT_KEYS)", async () => {
+  const h = setup({ tabs: [{ id: 1, url: START }, { id: 2, url: START, incognito: true }] });
+  await h.commit(1, A_URL);
+  await h.commit(2, B_URL);
+  const keys = plain(h.bg.get('CJPolicy.INPUT_KEYS'));
+  const listed = Object.entries(keys).flatMap(([area, list]) => list.map((key) => `${area}.${key}`));
+  // The storage a decision reads, for a regular tab and an incognito one.
+  const from = h.chrome._.calls.length;
+  await h.policy(1);
+  await h.policy(2);
+  const reads = new Set();
+  for (const { api, args } of h.chrome._.calls.slice(from)) {
+    const area = /^storage\.(\w+)\.get$/.exec(api);
+    if (!area) continue;
+    const [arg] = args;
+    const names = typeof arg === 'string' ? [arg] : Array.isArray(arg) ? arg : Object.keys(arg || {});
+    for (const name of names) reads.add(`${area[1]}.${name}`);
+  }
+  assert.deepEqual([...reads].filter((key) => !listed.includes(key)), [], 'every key read is listed');
+  // CJHolds and CJLive read theirs once, and keep them in memory (written back as they change).
+  const mirrored = ['session.holds', 'session.holdSuppress', 'session.live'];
+  assert.deepEqual(listed.filter((key) => !mirrored.includes(key) && !reads.has(key)), [], 'every key listed is read');
+  for (const key of mirrored) assert.ok(listed.includes(key), key);
+  // banners-off-by-you and local-site come from the preferences.
+  assert.ok(listed.includes('sync.preferences') && listed.includes('local.preferences'));
+});
+
+test('the last title set is kept for 500 tabs at most: a tab past them is titled again at its next refresh', async () => {
+  const tabs = Array.from({ length: 600 }, (_, i) => ({ id: i + 1, url: A_URL }));
+  const h = setup({ tabs });
+  await h.ready();
+  const CJTabs = h.bg.get('CJTabs');
+  const sets = () => h.chrome._.calls.filter((c) => c.api === 'action.setTitle').length;
+  for (const { id } of tabs) await CJTabs.refreshTitle(id);
+  assert.equal(sets(), 600, 'each tab titled once');
+  // Nothing has changed: the 500 tabs titled last get nothing.
+  await CJTabs.refreshTitle(600);
+  await CJTabs.refreshTitle(101);
+  assert.equal(sets(), 600);
+  // Tab 1's entry went first: it is titled again.
+  await CJTabs.refreshTitle(1);
+  assert.equal(sets(), 601);
+  // A closed tab's entry goes with it.
+  await h.emit('tabs.onRemoved', 600, { windowId: 1, isWindowClosing: false });
+  h.chrome._.tabs.delete(600);
+  await CJTabs.refreshTitle(600);
+  assert.equal(sets(), 601, 'a closed tab is not titled');
 });

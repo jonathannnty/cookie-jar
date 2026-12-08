@@ -247,9 +247,10 @@ test('the next top-level commit clears needsReload and the mark', async () => {
   await h.start();
   await h.message(READY(true), TOP);
   await h.emit('tabs.onUpdated', 1, { status: 'loading' }, { ...TAB_A, status: 'loading' });
-  assert.deepEqual(h.badges(), ['!', '!'], 'a tab update without a new document keeps the mark');
+  assert.equal((await h.record()).mark, '!', 'a tab update without a new document keeps the mark');
+  assert.deepEqual(h.badges(), ['!'], 'and leaves the badge showing it');
   await h.CJTabs.addBlocked(1, 3);
-  assert.deepEqual(h.badges(), ['!', '!', '!'], 'the mark shows over the count');
+  assert.deepEqual(h.badges(), ['!', '!'], 'the mark shows over the count');
 
   await h.emit('webNavigation.onCommitted', commitOf('NEXT', 'https://a.test/next'));
   const record = await h.record();

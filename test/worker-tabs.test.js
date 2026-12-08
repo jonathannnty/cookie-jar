@@ -273,6 +273,92 @@ test('when every doc is at work, a new sub-frame doc is not kept, and its messag
   assert.equal(record.docs['DOC-TOP-2'].engine.state, 'detecting');
 });
 
+// A page Chrome prerenders in tab 7: its top document (an outermost frame that is not
+// frame 0), at PRE_URL.
+const PRE_URL = 'https://www.shop.test/checkout';
+const PRE = { tab: TAB, frameId: 9, documentId: 'DOC-PRE', url: PRE_URL, documentLifecycle: 'prerender' };
+const frameOf = ({ frameId, documentId, url, documentLifecycle = 'active' }, parentFrameId) => ({ frameId, parentFrameId, documentId, url, documentLifecycle });
+
+test('recordEngine and recordPopup decide top by isTopFrame: a prerendered top document is top', async () => {
+  const { chrome, clock, CJTabs } = setup();
+  const PRE_2 = { ...PRE, frameId: 11, documentId: 'DOC-PRE-2' };
+  chrome._.setFrames(7, [frameOf(TOP, -1), frameOf(PRE, -1), frameOf(PRE_2, -1)]);
+  // Its engine reports before its init is seen: the doc it adds is the page's top one.
+  await CJTabs.recordEngine(PRE, 'detecting');
+  assert.deepEqual((await CJTabs.getTab(7)).docs['DOC-PRE'], {
+    frameId: 9, top: true, prerender: true, url: PRE_URL, site: 'shop.test',
+    engine: { state: 'detecting', cmp: null, isCosmetic: false, at: clock.now() }, leftAlone: null,
+  });
+  // Its banner waits until the page is shown.
+  assert.equal(await CJTabs.recordPopup(PRE, 'cwarn'), 'wait');
+  assert.equal((await CJTabs.getTab(7)).docs['DOC-PRE'].pendingPopup, true);
+  // A banner found first, in another prerendered page, adds its top doc too.
+  assert.equal(await CJTabs.recordPopup(PRE_2, 'cwarn'), 'wait');
+  const doc = (await CJTabs.getTab(7)).docs['DOC-PRE-2'];
+  assert.deepEqual([doc.top, doc.prerender, doc.engine.state, doc.engine.cmp], [true, true, 'popup-found', 'cwarn']);
+  // Neither takes the tab's top: that waits until its page is shown.
+  assert.equal((await CJTabs.getTab(7)).topDocumentId, null);
+});
+
+test("R56(2): at 32 docs, a prerendering page's top doc is kept until activation, and its frame docs survive the activation", async () => {
+  const { chrome, CJTabs } = setup({ warnings: [] });
+  const CMP = { tab: TAB, frameId: 10, documentId: 'DOC-PRE-CMP', url: cmpUrl(0), documentLifecycle: 'prerender' };
+  chrome._.setFrames(7, [frameOf(TOP, -1), frameOf(PRE, -1), frameOf(CMP, 9)]);
+  await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
+  // The prerendering page's engine found no banner in its top document (nothing under way
+  // there), and one in its consent frame, which waits until the page is shown.
+  await CJTabs.recordInit(PRE, { enabled: true, top: true, url: PRE_URL });
+  await CJTabs.recordEngine(PRE, 'nothing');
+  await CJTabs.recordInit(CMP, { enabled: true, top: false, url: CMP.url });
+  assert.equal(await CJTabs.recordPopup(CMP, 'cwarn'), 'wait');
+  // The shown page's frames fill the record, their engines done with nothing found.
+  for (let i = 0; i < 60; i++) {
+    const frame = subFrame(i, cmpUrl(100 + i));
+    await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+    await CJTabs.recordEngine(frame, 'nothing');
+  }
+  const ids = await docIds(CJTabs);
+  assert.equal(ids.length, 32);
+  assert.deepEqual(ids.slice(0, 3), ['DOC-TOP', 'DOC-PRE', 'DOC-PRE-CMP'], "the prerendering page's top doc stays, and its frame's, at work");
+
+  // The page is shown: it becomes the tab's top page with its frame's doc, whose banner is decided now.
+  chrome._.setFrames(7, [frameOf({ ...PRE, frameId: 0, documentLifecycle: 'active' }, -1), frameOf({ ...CMP, documentLifecycle: 'active' }, 0)]);
+  assert.deepEqual([...await CJTabs.onActivated(7, 'DOC-PRE', PRE_URL)], ['DOC-PRE-CMP']);
+  let record = await CJTabs.getTab(7);
+  assert.equal(record.topDocumentId, 'DOC-PRE');
+  assert.deepEqual(Object.keys(record.docs), ['DOC-PRE', 'DOC-PRE-CMP']);
+  assert.deepEqual(Object.values(record.docs).map((d) => d.prerender), [false, false]);
+  // Its commit, which follows, changes nothing.
+  await CJTabs.onTopCommit({
+    tabId: 7, frameId: 0, parentFrameId: -1, documentId: 'DOC-PRE', url: PRE_URL, documentLifecycle: 'active', transitionQualifiers: [],
+  });
+  record = await CJTabs.getTab(7);
+  assert.deepEqual([record.topDocumentId, Object.keys(record.docs)], ['DOC-PRE', ['DOC-PRE', 'DOC-PRE-CMP']]);
+});
+
+test('a page that prerenders 50 pages: the record keeps the top docs of the newest 10 of them, beside its 32', async () => {
+  const { CJTabs } = setup();
+  await CJTabs.recordInit(TOP, { enabled: true, top: true, url: TOP.url });
+  // 31 consent frames of the shown page whose banners are being decided: at work, so the
+  // record is full of docs that stay.
+  for (let i = 0; i < 31; i++) {
+    const frame = subFrame(i, cmpUrl(i));
+    await CJTabs.recordInit(frame, { enabled: true, top: false, url: frame.url });
+    assert.equal(await CJTabs.recordPopup(frame, 'cwarn'), 'decide');
+  }
+  // Then the page prerenders 50 pages, one after another, as Chrome cancels the one before;
+  // the engine in each top document finds nothing.
+  for (let i = 0; i < 50; i++) {
+    const pre = { ...PRE, frameId: 200 + i, documentId: `DOC-PRE-${i}`, url: `${PRE_URL}?i=${i}` };
+    await CJTabs.recordInit(pre, { enabled: true, top: true, url: pre.url });
+    await CJTabs.recordEngine(pre, 'nothing');
+  }
+  const ids = await docIds(CJTabs);
+  assert.equal(ids.length, 42);
+  assert.deepEqual(ids.slice(0, 32), ['DOC-TOP', ...Array.from({ length: 31 }, (_, k) => `DOC-F${k}`)]);
+  assert.deepEqual(ids.slice(32), Array.from({ length: 10 }, (_, k) => `DOC-PRE-${40 + k}`));
+});
+
 test('recordEngine: a terminal state is sticky', async () => {
   const { CJTabs } = setup();
   await CJTabs.recordEngine(TOP, 'done', { cmp: 'truyo', isCosmetic: false });

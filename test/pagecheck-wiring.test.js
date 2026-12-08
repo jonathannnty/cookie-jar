@@ -577,31 +577,142 @@ test('Turn back on ends the record at once, and the ! mark stays until the next 
   assert.equal(h.badges().at(-1), '');
 });
 
-test('sample A waits for the page to have loaded: asked every 500 ms, for 10 s at most', async () => {
-  const h = setup();
-  h.samples.push(LOADING, LOADING, COVERED(3), COVERED(3));
+// Tab 1's page answers each sample as page(ms) gives it, ms after the banner's done; every
+// sample asked is kept as {at: ms, ...the answer, measureText}. Resolves with them, as they
+// come, and the done's time.
+async function checkedPage(h, page) {
+  const asks = [];
+  let doneAt = null;
+  h.answers.GET_PAGE_STATE = (_id, msg) => {
+    if (msg.op === 'snapshot') return { ok: true };
+    const at = h.clock.now() - doneAt;
+    const answer = page(at);
+    asks.push({ at, readyState: answer.readyState, measureText: msg.measureText });
+    return answer;
+  };
   await h.bannerDone();
-  await h.clock.advance(1500);
-  await h.clock.advance(500);
-  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 2);
-  await h.clock.advance(500);
-  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 3, 'complete: sample A');
-  await h.clock.advance(2999);
-  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 3);
-  await h.clock.advance(1);
-  assert.equal(h.sent('GET_PAGE_STATE', 'sample').length, 4, 'sample B, 3 s after A');
-  assert.equal(h.autoPauses()[SITE].banners.reason, 'auto-page-covered');
+  doneAt = h.clock.now();
+  return { asks, doneAt };
+}
 
-  // A page that never completes: no verdict.
+// The times sample A is asked while the page loads, ms after the banner's done: every 500 ms
+// from 1.5 s for 10 s, then every 2 s, up to 60 s after the first.
+const LOAD_ASKS = [
+  ...Array.from({ length: 21 }, (_, i) => 1500 + 500 * i),
+  ...Array.from({ length: 25 }, (_, i) => 13500 + 2000 * i),
+];
+
+test('a page that completes 20 s after the action is checked, with both samples after complete', async () => {
+  const h = setup();
+  const { asks, doneAt } = await checkedPage(h, (ms) => ({ ...COVERED(3), readyState: ms >= 20000 ? 'complete' : 'interactive' }));
+  await h.clock.advance(30000);
+  // Asked while it loads, then sample A as it has completed (21.5 s), and sample B 3 s later.
+  assert.deepEqual(asks.map((a) => a.at), [...LOAD_ASKS.filter((ms) => ms < 20000), 21500, 24500]);
+  assert.deepEqual(asks.filter((a) => a.readyState === 'complete').map((a) => a.at), [21500, 24500], 'both samples after complete');
+  const since = doneAt + 24500;
+  assert.deepEqual(h.autoPauses(), { [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } } });
+  assert.equal((await h.record()).mark, '!');
+});
+
+test('no sample is taken before complete; a page still loading after 60 s is not checked', async () => {
+  // Covered while it loads, clear once complete: the samples are the complete ones, so nothing happens.
+  const clear = setup();
+  const { asks } = await checkedPage(clear, (ms) => (ms >= 2500 ? CLEAR : { ...COVERED(3), readyState: 'loading' }));
+  await clear.clock.advance(30000);
+  assert.deepEqual(asks.map((a) => [a.at, a.readyState]), [[1500, 'loading'], [2000, 'loading'], [2500, 'complete'], [5500, 'complete']]);
+  await assertNothingDone(clear, 'covered only while loading');
+
+  // A page that completes once, and is loading again 3 s later: no sample B.
+  const again = setup();
+  await checkedPage(again, (ms) => (ms < 3000 ? COVERED(3) : { ...COVERED(3), readyState: 'loading' }));
+  await again.clock.advance(30000);
+  assert.equal(again.sent('GET_PAGE_STATE', 'sample').length, 2);
+  await assertNothingDone(again, 'loading at sample B');
+
+  // A page that never completes: asked at each time of LOAD_ASKS, the last at 61.5 s, and no more.
   const slow = setup();
-  slow.answers.GET_PAGE_STATE = (_id, msg) => (msg.op === 'snapshot' ? { ok: true } : { ...COVERED(3), readyState: 'interactive' });
-  await slow.bannerDone();
-  await slow.clock.advance(1500 + 10000);
-  const asked = slow.sent('GET_PAGE_STATE', 'sample').length;
-  assert.equal(asked, 21, 'at 1.5 s, then every 500 ms for 10 s');
-  await slow.clock.advance(60000);
-  assert.equal(slow.sent('GET_PAGE_STATE', 'sample').length, asked);
-  await assertNothingDone(slow);
+  const { asks: slowAsks } = await checkedPage(slow, () => ({ ...COVERED(3), readyState: 'interactive' }));
+  await slow.clock.advance(61500);
+  assert.deepEqual(slowAsks.map((a) => a.at), LOAD_ASKS);
+  await slow.clock.advance(120000);
+  assert.equal(slowAsks.length, LOAD_ASKS.length, 'nothing after 60 s');
+  await assertNothingDone(slow, 'never complete');
+});
+
+test("R56(1): a done from another document during the gate's removal starts its own check, and its style goes", async () => {
+  const h = setup();
+  await h.bannerDone(); // A's banner, at 0 s: its check starts
+  // The engine finds a banner in sub-frame B too, and Cookie Jar sends optOut there.
+  await h.message({ type: 'init', url: FRAME_URL }, h.B);
+  await h.message({ type: 'popupFound', cmp: 'cwarn', url: FRAME_URL }, h.B);
+  assert.deepEqual(h.sent('optOut').map((s) => s.options), [{ documentId: 'A' }, { documentId: 'B' }]);
+  // Then another tab's trip turns the site's banners off.
+  const since = h.clock.now();
+  await h.chrome.storage.local.set({ autoPauses: { [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } } } });
+  // B's engine reports done while A's check, at its gate, takes the style off: the removal
+  // runs in the page for a moment, and B's report is handled meanwhile.
+  let late = null;
+  h.chrome._.onExecuteScript(() => {
+    if (late) return undefined;
+    late = h.chrome._.emit('runtime.onMessage', { type: 'autoconsentDone', cmp: 'cwarn', isCosmetic: true, url: FRAME_URL }, h.B);
+    return new Promise((resolve) => { setImmediate(() => resolve(undefined)); });
+  });
+  await h.clock.advance(1500); // A's check reaches its gate
+  assert.ok(late, "B reported during the gate's removal");
+  await flush();
+  await flush();
+  // The gate takes the style off A; B's report, under the pause, has R57 take it off B.
+  assert.deepEqual(h.styleRemovals(), [
+    { target: { tabId: 1, documentIds: ['A'] }, args: STYLE }, { target: { tabId: 1, documentIds: ['B'] }, args: R57 },
+  ]);
+  // B did not join A's ended check: its own reaches its gate 1.5 s after its done.
+  await h.clock.advance(1500);
+  assert.deepEqual(h.styleRemovals().slice(2), [{ target: { tabId: 1, documentIds: ['B', 'A'] }, args: STYLE }]);
+  await h.clock.advance(20000);
+  assert.equal(h.styleRemovals().length, 3);
+  assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample'), [], 'neither check sampled');
+  assert.equal((await h.record()).mark, null, 'no mark: the policy explains');
+});
+
+test('innerText is read at most once per check, and only when 4 of 5 points hit html or body', async () => {
+  // While the page loads, each ask may be sample A: each asks for the text, which the page
+  // reads only once it is complete (content.js). Sample B never asks.
+  const h = setup();
+  const blankA = { rootHits: 5, beforeChars: 1500, afterChars: 30 };
+  const { asks } = await checkedPage(h, (ms) => (ms < 2500
+    ? { ...CLEAR, readyState: 'interactive', blank: { rootHits: 5 } }
+    : { ...CLEAR, blank: ms < 4000 ? blankA : { rootHits: 4 } }));
+  await h.clock.advance(5500);
+  // Sample A is the ask at 2.5 s, once complete; sample B, 3 s later, does not ask.
+  assert.deepEqual(asks.map((a) => [a.at, a.measureText]), [[1500, true], [2000, true], [2500, true], [5500, undefined]]);
+  // Sample A's text against the snapshot's, and the lower of the two samples' root hits: blank.
+  const since = h.clock.now();
+  assert.deepEqual(h.autoPauses(), { [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } } });
+  assert.equal((await h.record()).mark, '!');
+
+  // Not blank: B's root hits are 3 of 5; A kept a tenth of its text; A did not measure (3
+  // of its points hit html or body); a measure that is missing or null.
+  for (const [a, b] of [
+    [blankA, { rootHits: 3 }],
+    [{ ...blankA, afterChars: 150 }, { rootHits: 5 }],
+    [{ rootHits: 3 }, { rootHits: 5 }],
+    [{ rootHits: 5, beforeChars: 1500, afterChars: null }, { rootHits: 5 }],
+    [{ rootHits: 5, afterChars: 0 }, { rootHits: 5 }],
+    [blankA, {}],
+  ]) {
+    const c = setup();
+    c.samples.push({ ...CLEAR, blank: a }, { ...CLEAR, blank: b });
+    await c.bannerDone();
+    await c.clock.advance(4500);
+    assert.equal(c.sent('GET_PAGE_STATE', 'sample').length, 2);
+    await assertNothingDone(c, JSON.stringify([a, b]));
+  }
+  // Nor is a page whose samples carry no blank part (a content.js that could not answer).
+  const none = setup();
+  none.samples.push(CLEAR, CLEAR);
+  await none.bannerDone();
+  await none.clock.advance(4500);
+  await assertNothingDone(none, 'no blank part');
 });
 
 test('a new top document, or a sample that fails, ends the check with nothing done', async () => {

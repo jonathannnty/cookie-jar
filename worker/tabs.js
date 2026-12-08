@@ -5,7 +5,8 @@
 // Inside a record, each top-level document, and each sub-frame document the engine
 // runs in, is keyed by its documentId (docs: at most MAX_DOCS). A closed tab's id
 // (session `closedTabs`) never gets a record again.
-// Also the toolbar badge: the record's mark, or the tab's count of deleted cookies.
+// Also the toolbar badge: the record's mark, or the tab's count of deleted cookies; and
+// the toolbar title, which names the tab's top reason (G6: refreshTitle).
 const CJTabs = (() => {
   const KEY = 'tabs';
   const CLOSED_KEY = 'closedTabs';
@@ -17,9 +18,18 @@ const CJTabs = (() => {
   // the engine runs in get a doc, so a page needs a few; the limit holds however long
   // a tab lives, however many frames its page makes.
   const MAX_DOCS = 32;
+  // How many prerendering pages' top docs makeRoom keeps, the newest: Chrome prerenders
+  // a page or two of a tab at a time, and cancels the rest.
+  const MAX_PRERENDERS = 10;
   // A doc whose engine has not changed state for this long has nothing under way.
   const IDLE_MS = 10 * 60000;
   const BADGE_COLOR = '#665747';
+  // The toolbar title Chrome shows by default (manifest.json's action default_title).
+  const TITLE = 'Cookie Jar';
+  // How many tabs' last titles titles keeps.
+  const MAX_TITLES = 500;
+  // How long after a storage change the titles follow it (onStorageChanged).
+  const TITLE_WAIT_MS = 500;
 
   // A URL's site (registrable domain); null when the URL has none.
   const siteOf = (url) => CookieJarSite.siteOf(url);
@@ -37,6 +47,17 @@ const CJTabs = (() => {
   // prerendered page shown, the frame sites read again, a top document taken over by a
   // report, the tab closed or replaced.
   const listed = new Map();
+
+  // The last toolbar title set for each tab, by tabId, so a title that has not changed is
+  // not set again. In memory, at most MAX_TITLES, the least recently set going first: a
+  // worker that starts again, or a tab past them, has its title set at its next refresh.
+  const titles = new Map();
+  // Title refreshes run one at a time, in the order they were asked for (refreshTitle).
+  let titling = Promise.resolve();
+  // The storage changes a retitle waits for (onStorageChanged): whether every tab's title
+  // may change (all), and the tab records (session tabs) as they were before the first
+  // change and after the last, or null while none waits.
+  let titleWait = null;
 
   function newTab() {
     return {
@@ -57,20 +78,24 @@ const CJTabs = (() => {
 
   // The doc for documentId has just joined the record. Past MAX_DOCS, docs with nothing
   // under way go, oldest first. The tab's top document's doc never goes, nor a doc of
-  // frame 0 (the tab's main frame: its messages could add it again), nor one at work.
-  // When that leaves no room, the new doc goes again at once, unless it is one of those
-  // (a top-level page's): the record then holds one more than MAX_DOCS. A sub-frame's
-  // doc that goes is never added back (only its init adds one, and the engine sends one
-  // init), so its document's later messages change nothing: no decision, no optOut, no
-  // page check. A prerendering page's top doc that goes has had no decision (its banner
-  // waits until the page is shown, and is at work meanwhile). Returns whether the new
-  // doc stays.
+  // frame 0 (the tab's main frame: its messages could add it again), nor one at work, nor
+  // the top doc of one of the newest MAX_PRERENDERS prerendering pages (R56(2): until
+  // onActivated shows its page, which keeps it and the docs of the page's frames). When
+  // that leaves no room, the new doc goes again at once, unless it is one of those (a
+  // top-level page's): the record then holds more than MAX_DOCS, MAX_PRERENDERS and one
+  // more at most, beside docs at work. A sub-frame's doc that goes is never added back
+  // (only its init adds one, and the engine sends one init), so its document's later
+  // messages change nothing: no decision, no optOut, no page check. A prerendering
+  // page's top doc that goes, past the newest MAX_PRERENDERS, has had no decision (its
+  // banner waits until the page is shown, and is at work meanwhile). Returns whether the
+  // new doc stays.
   function makeRoom(tab, documentId) {
     const ids = Object.keys(tab.docs);
     const excess = ids.length - MAX_DOCS;
     if (excess <= 0) return true;
     const now = CJState.now();
-    const kept = (id) => id === tab.topDocumentId || tab.docs[id].frameId === 0;
+    const prerendering = new Set(ids.filter((id) => tab.docs[id].prerender && tab.docs[id].top).slice(-MAX_PRERENDERS));
+    const kept = (id) => id === tab.topDocumentId || tab.docs[id].frameId === 0 || prerendering.has(id);
     const idle = ids.filter((id) => id !== documentId && !kept(id) && !atWork(tab.docs[id], now));
     if (idle.length < excess && !kept(documentId)) {
       delete tab.docs[documentId];
@@ -324,16 +349,17 @@ const CJTabs = (() => {
     if (markChanged) await refreshBadge(sender.tab.id);
   }
 
-  // An engine state for the sender's document. Frame 0's doc is created if its init was
-  // not seen; any other frame's message applies only to the doc its init added (the
-  // engine reports from every frame before its init is answered). A message from one
-  // of the tab's earlier top documents changes nothing.
+  // An engine state for the sender's document. A top frame's doc (isTopFrame, asked
+  // before the writer task: a prerendering page's top frame is not frame 0, R52) is
+  // created if its init was not seen; any other frame's message applies only to the doc
+  // its init added (the engine reports from every frame before its init is answered). A
+  // message from one of the tab's earlier top documents changes nothing.
   async function recordEngine(sender, state, extra = {}) {
     try {
+      const top = await isTopFrame(sender);
       return await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const main = sender.frameId === 0;
-        const doc = engineDocFor(tab, sender, sender.url, main, main);
+        const doc = engineDocFor(tab, sender, sender.url, top, top);
         if (doc) applyState(doc, state, extra);
         return tab;
       });
@@ -348,16 +374,16 @@ const CJTabs = (() => {
   // pendingPopup until onActivated hands it back; or null when there is nothing to
   // decide: Cookie Jar has decided for the document already (it changes nothing
   // then), its state does not take 'popup-found' (opting out, or terminal), the record
-  // has no doc for it (a frame other than frame 0 whose init added none, or whose doc
+  // has no doc for it (a frame other than a top one whose init added none, or whose doc
   // has gone: makeRoom), it is one of the tab's earlier top documents, or the tab has
-  // closed. Never throws.
+  // closed. A top frame is decided by isTopFrame, as recordEngine's (R52). Never throws.
   async function recordPopup(sender, cmp) {
     let next = null;
     try {
+      const top = await isTopFrame(sender);
       await updateTab(sender.tab.id, (tab) => {
         if (isOldTop(tab, sender.documentId)) return tab;
-        const main = sender.frameId === 0;
-        const doc = engineDocFor(tab, sender, sender.url, main, main);
+        const doc = engineDocFor(tab, sender, sender.url, top, top);
         if (!doc || doc.decided) return tab;
         applyState(doc, 'popup-found', { cmp });
         if (doc.engine.state === 'popup-found') {
@@ -413,6 +439,8 @@ const CJTabs = (() => {
   // The new page drops the tab's mark, and the badge follows, and the tab's
   // topCommittedAt is now (takeTop). An automatic pause of its site whose 7 days are
   // over ends, unless an open tab still relies on it (CJBreakage.expireOnCommit).
+  // Chrome drops the tab's toolbar title with its page: every top-level commit sets it
+  // again (refreshTitle, not waited for), naming the top reason that applies now.
   // Resolves to true when the commit shows again a top document the tab showed before
   // (a forward_back qualifier and an id in seenTopDocs: a page back from the
   // back/forward cache), else false. The sites onFrameCommit knows for the tab start
@@ -446,6 +474,7 @@ const CJTabs = (() => {
     } catch (e) {
       console.warn('Cookie Jar: could not end an automatic pause', e);
     }
+    refreshTitle(details.tabId, { force: true });
     return restored;
   }
 
@@ -456,18 +485,21 @@ const CJTabs = (() => {
   // document the record holds as prerendering is shown this way, so a late event
   // cannot take the record back to a page the tab has left. Resolves to the
   // documentIds whose banners were waiting for this (pendingPopup, now cleared). As with
-  // a commit, the tab's mark goes and the badge follows. Never throws.
+  // a commit, the tab's mark goes and the badge follows, and the title is set again.
+  // Never throws.
   async function onActivated(tabId, documentId, url) {
     listed.delete(tabId);
     let frames = null;
     try { frames = await chrome.webNavigation.getAllFrames({ tabId }); } catch (_) { /* tab gone */ }
     const showing = (frames || []).filter((f) => f.documentLifecycle === 'active').map((f) => f.documentId);
     const pending = [];
+    let shown = false;
     let markChanged = false;
     try {
       await updateTab(tabId, (tab) => {
         const doc = tab.docs[documentId];
         if (!doc || !doc.prerender) return tab;
+        shown = true;
         markChanged = tab.mark !== null;
         becomeTop(tab, documentId, url, new Set([documentId, ...showing]));
         for (const [id, kept] of Object.entries(tab.docs)) {
@@ -482,6 +514,7 @@ const CJTabs = (() => {
       return [];
     }
     if (markChanged) await refreshBadge(tabId);
+    if (shown) refreshTitle(tabId, { force: true });
     return pending;
   }
 
@@ -565,11 +598,12 @@ const CJTabs = (() => {
     ]);
   }
 
-  // tabs.onRemoved: the closed tab's record and count go, and no late message brings
-  // the record back. Never throws.
+  // tabs.onRemoved: the closed tab's record, count and title go, and no late message
+  // brings the record back. Never throws.
   async function onTabRemoved(tabId) {
     blocked.delete(tabId);
     listed.delete(tabId);
+    titles.delete(tabId);
     try {
       await closeTab(tabId);
     } catch (e) {
@@ -579,10 +613,13 @@ const CJTabs = (() => {
 
   // webNavigation.onTabReplaced: the record moves to the tab's new id, unless the new
   // tab's own documents have reported already (that record shows what the tab shows
-  // now). The old id is closed for good. Never throws.
+  // now). The old id is closed for good, and the new tab's title is set at its next
+  // refresh, whatever was set last. Never throws.
   async function onTabReplaced(replacedTabId, tabId) {
     listed.delete(replacedTabId);
     listed.delete(tabId);
+    titles.delete(replacedTabId);
+    titles.delete(tabId);
     try {
       await closeTab(replacedTabId, (tabs) => {
         const record = tabs[String(replacedTabId)];
@@ -598,13 +635,15 @@ const CJTabs = (() => {
     return count > 0 ? String(count) : '';
   }
 
-  // The tab's toolbar badge: the record's mark ('!': the tab needs a reload), else the
-  // tab's count of deleted cookies ('' for none). The record is read through the
-  // writer, behind every change already queued, so never call this from inside a
-  // writer task. Never throws.
-  function refreshBadge(tabId) {
+  // The tab's toolbar badge: the record's mark ('!': a trip, or the tab needs a reload),
+  // else the tab's count of deleted cookies ('' for none). With unlessMarked, nothing is
+  // set while the record has a mark (clearBlocked). The record is read through the
+  // writer, behind every change already queued, so never call this from inside a writer
+  // task. Never throws.
+  function refreshBadge(tabId, { unlessMarked = false } = {}) {
     return CJState.writer.run(async () => {
       const record = await getTab(tabId);
+      if (unlessMarked && record && record.mark) return;
       const text = (record && record.mark) || countText(blocked.get(tabId) || 0);
       chrome.action.setBadgeText({ text, tabId }).catch(() => {});
       chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR, tabId }).catch(() => {});
@@ -619,18 +658,121 @@ const CJTabs = (() => {
   }
 
   // The tab started loading: its count starts again. Its mark stays until a new page
-  // commits (onTopCommit), so a change within the page keeps it.
+  // commits (onTopCommit), so a change within the page keeps it. While the record has a
+  // mark, the badge is left as it is: Chrome keeps it through a change within the page,
+  // and a new page's commit sets it again. Chrome sends a new page's tabs.onUpdated
+  // loading before its commit reaches the record, so setting it here would show the old
+  // page's mark on the new one for a moment.
   function clearBlocked(tabId) {
     blocked.delete(tabId);
-    return refreshBadge(tabId);
+    return refreshBadge(tabId, { unlessMarked: true });
   }
 
   const blockedCount = (tabId) => blocked.get(tabId) || 0;
+
+  // A trip (CJBreakage's R1 to R3; R4's in CJPageCheck): the tab shows the mark '!' until
+  // its next page (a top-level commit, or a prerendered page shown: takeTop drops it), and
+  // its title names the reason. With documentId, only while that document is the tab's top
+  // one (R4's verdict comes seconds after the action it judges). The title is set whatever
+  // was set last: an error page, as R2(a)'s, drops Chrome's title with no commit. Reads
+  // the record through the writer, so never call it from inside a writer task. Never
+  // rejects.
+  async function markTrip(tabId, documentId = null) {
+    let marked = false;
+    try {
+      await updateTab(tabId, (tab) => {
+        if (documentId !== null && tab.topDocumentId !== documentId) return tab;
+        marked = tab.mark !== '!';
+        tab.mark = '!';
+        return tab;
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not mark a tab', e);
+    }
+    if (marked) await refreshBadge(tabId);
+    await refreshTitle(tabId, { force: true });
+  }
+
+  // The tab's toolbar title (G6): "Cookie Jar: " and the words of the decision's top
+  // reason, as the popup words them (CookieJarStatus.text, with the tab's site and
+  // incognito as Chrome reports them), or "Cookie Jar" while no reason applies. Rejects
+  // when the tab is gone.
+  async function titleFor(tabId) {
+    const tab = await chrome.tabs.get(tabId);
+    const { reasons } = await CJPolicy.forTab(tabId);
+    if (!Array.isArray(reasons) || !reasons.length) return TITLE;
+    const [top] = reasons;
+    const text = CookieJarStatus.text(top.reason, {
+      site: siteOf(tab.url), incognito: Boolean(tab.incognito), others: reasons.length > 1, until: top.until, now: CJState.now(),
+    });
+    return text ? `${TITLE}: ${text}` : TITLE;
+  }
+
+  async function setTitle(tabId, force) {
+    let title;
+    try {
+      title = await titleFor(tabId);
+    } catch (_) {
+      titles.delete(tabId); // the tab is gone, or its decision could not be read
+      return;
+    }
+    if (!force && titles.get(tabId) === title) return;
+    titles.delete(tabId);
+    titles.set(tabId, title);
+    if (titles.size > MAX_TITLES) titles.delete(titles.keys().next().value);
+    try {
+      await chrome.action.setTitle({ tabId, title });
+    } catch (_) {
+      titles.delete(tabId); // the tab closed meanwhile
+    }
+  }
+
+  // Sets the tab's toolbar title to titleFor's when it is not the one set last (titles);
+  // with force, whatever was set last (a new page: Chrome shows the default title again).
+  // Refreshes run one at a time, in the order asked. Reads the decision through the
+  // writer, so never call it from inside a writer task. Never rejects.
+  function refreshTitle(tabId, { force = false } = {}) {
+    titling = titling.then(() => setTitle(tabId, force)).catch(() => {});
+    return titling;
+  }
+
+  // storage.onChanged: a change to a key a decision reads (CJPolicy.INPUT_KEYS) retitles
+  // the tabs TITLE_WAIT_MS after the first such change, once for every change until then:
+  // every open tab, or only the tabs whose records changed when only the tab records did
+  // (session tabs). refreshTitle sets only the titles that changed.
+  function onStorageChanged(changes, area) {
+    const keys = ((CJPolicy.INPUT_KEYS || {})[area] || []).filter((key) => Object.hasOwn(changes || {}, key));
+    if (!keys.length) return;
+    if (!titleWait) {
+      titleWait = { all: false, records: null };
+      setTimeout(() => { retitle().catch(() => {}); }, TITLE_WAIT_MS);
+    }
+    for (const key of keys) {
+      if (area !== 'session' || key !== KEY) titleWait.all = true;
+      else if (!titleWait.records) titleWait.records = { before: changes[key].oldValue, after: changes[key].newValue };
+      else titleWait.records.after = changes[key].newValue;
+    }
+  }
+
+  async function retitle() {
+    const { all, records } = titleWait;
+    titleWait = null;
+    let ids = [];
+    if (all) {
+      try { ids = (await chrome.tabs.query({})).map((tab) => tab.id); } catch (_) { /* none to retitle */ }
+    } else {
+      const before = (records && records.before) || {};
+      const after = (records && records.after) || {};
+      ids = [...new Set([...Object.keys(before), ...Object.keys(after)])]
+        .filter((id) => JSON.stringify(before[id]) !== JSON.stringify(after[id])).map(Number);
+    }
+    await Promise.all(ids.map((id) => refreshTitle(id)));
+  }
 
   return {
     getTab, getTabs, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onFrameCommit, onActivated, showingSites, refreshFrameSites, onTabReplaced, onTabRemoved,
-    refreshBadge, addBlocked, clearBlocked, blockedCount,
+    refreshBadge, addBlocked, clearBlocked, blockedCount, markTrip, refreshTitle, onStorageChanged,
   };
 })();

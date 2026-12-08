@@ -78,8 +78,23 @@ const CJPolicy = (() => {
   const vouches = (record, hint) => Boolean(hint.topDocumentId)
     && CJTabs.isOrTakesTop(record, hint.topDocumentId, Boolean(hint.prerender));
 
+  // Every storage key inputFor reads, by area: a change to any of them can change a
+  // decision (CJTabs.onStorageChanged retitles the tabs on one). preferences, in sync or
+  // an older install's local, holds banners-off-by-you and local-site; pausedSites,
+  // pausedDomains, unsyncedPauses and the incognito ones are the person's pauses
+  // (CJPauses); autoPauses and incognitoAutoPauses the automatic ones (CJBreakage);
+  // snoozeUntil the snooze (CJSnooze); tabs the tab records (topOf); holds and
+  // holdSuppress the sign-in holds (CJHolds); live the live-session and presenting holds
+  // (CJLive). A key inputFor comes to read is added here, and nowhere else.
+  const INPUT_KEYS = Object.freeze({
+    sync: Object.freeze(['preferences', 'pausedSites', 'pausedDomains']),
+    local: Object.freeze(['preferences', 'unsyncedPauses', 'autoPauses', 'snoozeUntil']),
+    session: Object.freeze(['tabs', 'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'holds', 'holdSuppress', 'live']),
+  });
+
   // The decide input for a frame at url, or for the top page when url is undefined.
-  // A tab with no known top page counts the frame as its own top.
+  // A tab with no known top page counts the frame as its own top. Reads the keys of
+  // INPUT_KEYS.
   async function inputFor(tabId, url, hint = {}) {
     const [{ record, topUrl, incognito }, prefs] = await Promise.all([topOf(tabId, hint), getPrefs()]);
     // Read once the record is, behind every change queued on the writer: a pause, a
@@ -144,5 +159,5 @@ const CJPolicy = (() => {
     return setting.length > 0 && setting.every((r) => LIVE_HOLDS.has(r.reason));
   }
 
-  return { getPrefs, getPausedDomains, forFrame, forTab, onlyLiveHolds };
+  return { getPrefs, getPausedDomains, forFrame, forTab, onlyLiveHolds, INPUT_KEYS };
 })();

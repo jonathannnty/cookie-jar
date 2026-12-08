@@ -77,11 +77,11 @@ test("GET_PAGE_STATE 'snapshot' is answered before the listener returns", () => 
   assert.equal(returned, undefined, 'no message channel is held open');
 });
 
-test("GET_PAGE_STATE 'sample' is answered before the listener returns: no body, neither covered nor locked", () => {
+test("GET_PAGE_STATE 'sample' is answered before the listener returns: no body, neither covered nor locked, and no point on html or body", () => {
   const chrome = loadTwice();
   ask(chrome, { type: 'GET_PAGE_STATE', op: 'snapshot' });
   const { answers, returned } = ask(chrome, { type: 'GET_PAGE_STATE', op: 'sample' });
-  assert.deepEqual(answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
+  assert.deepEqual(answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false, blank: { rootHits: 0 } }]);
   assert.equal(returned, undefined, 'no message channel is held open');
 });
 
@@ -114,12 +114,12 @@ test("GET_PAGE_STATE: a snapshot that fails keeps no layer, so no sample finds t
   const snapshot = { type: 'GET_PAGE_STATE', op: 'snapshot' };
   const sample = { type: 'GET_PAGE_STATE', op: 'sample' };
   assert.deepEqual(ask(chrome, snapshot).answers, [{ ok: false }]);
-  assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
+  assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false, blank: { rootHits: 0 } }]);
 
   // The control: a snapshot that does not fail keeps the layer, and the sample finds it.
   failAt = -1;
   assert.deepEqual(ask(chrome, snapshot).answers, [{ ok: true }]);
-  assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: true, layerKey: 1 }, locked: false }]);
+  assert.deepEqual(ask(chrome, sample).answers, [{ readyState: 'complete', cover: { covered: true, layerKey: 1 }, locked: false, blank: { rootHits: 0 } }]);
 });
 
 // A page of 800 x 600 with no shadow roots, as the checks read it: html, body, and more
@@ -170,9 +170,77 @@ test('GET_PAGE_STATE: the snapshot keeps every layer under the sample points, so
     return ask(chrome, { type: 'GET_PAGE_STATE', op: 'sample' }).answers;
   };
   // The wall is layer 1 and the backdrop layer 2, in the order the snapshot met them.
-  assert.deepEqual(sampleAfter(true), [{ readyState: 'complete', cover: { covered: true, layerKey: 2 }, locked: false }]);
+  assert.deepEqual(sampleAfter(true), [{ readyState: 'complete', cover: { covered: true, layerKey: 2 }, locked: false, blank: { rootHits: 0 } }]);
   // The control: a backdrop that was not under the sample points at the snapshot never counts.
-  assert.deepEqual(sampleAfter(false), [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false }]);
+  assert.deepEqual(sampleAfter(false), [{ readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false, blank: { rootHits: 0 } }]);
+});
+
+test('GET_PAGE_STATE: snapshot keeps beforeChars; sample reads innerText only when asked and 4 of 5 points hit html or body', () => {
+  // A page of text under a banner. Its body's innerText counts each read.
+  let shown = [];
+  const page = pageOf(() => shown);
+  const main = page.node('main', page.body, 'static', 'Tools, parts and paint.');
+  shown = [main, page.body, page.html];
+  let text = 'x'.repeat(1200);
+  let reads = 0;
+  Object.defineProperty(page.body, 'innerText', { get: () => { reads += 1; return text; } });
+  const chrome = loadTwice({ window: page.window, document: page.document });
+  const snapshot = () => ask(chrome, { type: 'GET_PAGE_STATE', op: 'snapshot' }).answers;
+  // The blank part of a sample's answer, asked with measureText or not, while the page is readyState.
+  const blankOf = (measureText, readyState = 'complete') => {
+    page.document.readyState = readyState;
+    const message = { type: 'GET_PAGE_STATE', op: 'sample', ...(measureText ? { measureText: true } : {}) };
+    const [answer] = ask(chrome, message).answers;
+    page.document.readyState = 'complete';
+    return answer.blank;
+  };
+  assert.deepEqual(snapshot(), [{ ok: true }]);
+  assert.equal(reads, 1, 'the snapshot reads the text once');
+
+  // No point hits html or body: the text is not read, asked or not.
+  assert.deepEqual(blankOf(true), { rootHits: 0 });
+  assert.equal(reads, 1);
+
+  // The hide took the page's content away: every point hits body.
+  shown = [page.body, page.html];
+  text = 'x'.repeat(40);
+  assert.deepEqual(blankOf(false), { rootHits: 5 }, 'sample B: not asked');
+  assert.deepEqual(blankOf(true, 'interactive'), { rootHits: 5 }, 'not before the page is complete');
+  assert.equal(reads, 1);
+  assert.deepEqual(blankOf(true), { rootHits: 5, beforeChars: 1200, afterChars: 40 }, 'sample A');
+  assert.equal(reads, 2, 'read once for sample A');
+
+  // 4 of the 5 points: read. 3 of them: not.
+  const centre = (x, y) => x === 400 && y === 300;
+  page.document.elementFromPoint = (x, y) => (centre(x, y) ? main : page.body);
+  assert.deepEqual(blankOf(true), { rootHits: 4, beforeChars: 1200, afterChars: 40 });
+  assert.equal(reads, 3);
+  page.document.elementFromPoint = (x, y) => (centre(x, y) || y === 150 ? main : page.body);
+  assert.deepEqual(blankOf(true), { rootHits: 2 });
+  page.document.elementFromPoint = (x, y) => (centre(x, y) || x === 600 && y === 150 ? main : page.body);
+  assert.deepEqual(blankOf(true), { rootHits: 3 });
+  assert.equal(reads, 3);
+
+  // Each snapshot reads the text again, once; past 100,000 characters it counts 100,000.
+  text = 'x'.repeat(150000);
+  assert.deepEqual(snapshot(), [{ ok: true }]);
+  assert.equal(reads, 4);
+  page.document.elementFromPoint = () => page.body;
+  text = '';
+  assert.deepEqual(blankOf(true), { rootHits: 5, beforeChars: 100000, afterChars: 0 });
+  assert.equal(reads, 5);
+});
+
+test('GET_PAGE_STATE: a snapshot that cannot read the text keeps none, and no sample reads it', () => {
+  // A page with no innerText to read (as an SVG document's has none).
+  const page = pageOf(() => [page.body, page.html]);
+  let reads = 0;
+  Object.defineProperty(page.body, 'innerText', { get: () => { reads += 1; return undefined; } });
+  const chrome = loadTwice({ window: page.window, document: page.document });
+  assert.deepEqual(ask(chrome, { type: 'GET_PAGE_STATE', op: 'snapshot' }).answers, [{ ok: true }]);
+  const [answer] = ask(chrome, { type: 'GET_PAGE_STATE', op: 'sample', measureText: true }).answers;
+  assert.deepEqual(answer.blank, { rootHits: 5 });
+  assert.equal(reads, 1, 'the snapshot tried once; the sample did not');
 });
 
 test('content.js answers no other message', () => {

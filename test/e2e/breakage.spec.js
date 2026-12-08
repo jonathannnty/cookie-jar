@@ -1,17 +1,19 @@
-// Breakage in the worker (spec 5.8; stories B10, E4 and F6). A server's redirect loop
-// after Cookie Jar deleted a cookie it needs pauses its site, in a tab in front or not, and
-// the next attempt signs in; a page that sends the tab to its login whenever a polled cookie
-// is gone is paused within 2 minutes; a page that drives its tab through another site from a
-// window of its own gets that site alone paused, for the standard 7 days (an accepted limit);
-// a banner that reloads the page after each answer turns banner handling off for its site;
-// and an automatic pause that expires while a tab is open on its site, then trips again. The
-// worker's own record of top-frame navigation starts, commits and errors, and of cookie
-// changes, is kept as each scenario runs (trace), and shown when one fails.
+// Breakage in the worker (spec 5.8; stories B10, E4, F2, F6 and G6). Three reloads of a page
+// the engine acted on pause its site, and the tab shows the mark until its next document,
+// its toolbar title naming the reason; a server's redirect loop after Cookie Jar deleted a
+// cookie it needs pauses its site, in a tab in front or not, and the next attempt signs in;
+// a page that sends the tab to its login whenever a polled cookie is gone is paused within
+// 2 minutes; a page that drives its tab through another site from a window of its own gets
+// that site alone paused, for the standard 7 days (an accepted limit); a banner that reloads
+// the page after each answer turns banner handling off for its site; and an automatic pause
+// that expires while a tab is open on its site, then trips again. The worker's own record of
+// top-frame navigation starts, commits and errors, and of cookie changes, is kept as each
+// scenario runs (trace), and shown when one fails.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from './server.js';
-import { prepareExtension, launch, tabIdOf, openPopup, statusOf } from './harness.js';
+import { prepareExtension, launch, tabIdOf, openPopup, statusOf, badgeOf, waitForBadge, waitForSettled } from './harness.js';
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -19,6 +21,10 @@ const WEEK = 7 * 24 * 60 * MIN;
 const REDIRECTS = 'net::ERR_TOO_MANY_REDIRECTS';
 // Past the 5 s a deletion waits after a cookie is set, with time to spare.
 const GRACE_WAIT = 7 * SEC;
+// The toolbar titles (G6): Chrome's default, and those naming a stand-down's reason.
+const TITLE = 'Cookie Jar';
+const RELOADS_TITLE = 'Cookie Jar: This site broke while Cookie Jar was on: page reloaded repeatedly';
+const REDIRECTS_TITLE = 'Cookie Jar: This site broke while Cookie Jar was on: site kept redirecting';
 
 let server;
 let ctx;
@@ -107,6 +113,109 @@ const policyOf = (tabId) => ctx.sw.evaluate(async (id) => {
   return { mode, reasons: reasons.map((r) => r.reason) };
 }, tabId);
 
+// The tab's toolbar title, as Chrome shows it.
+const titleOf = (tabId) => ctx.sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId);
+
+// Watches the toolbar of every tab whose URL matches pattern and not exclude (RegExp
+// sources), every 150 ms, for scenario t. The returned stop() ends the watch, and resolves
+// to each change seen in a tab: {ms (since the watch began), tabId, url, badge, title}. The
+// watch also ends when t does, or when the worker can no longer be asked.
+function watchToolbar(t, pattern, exclude = '$^') {
+  const start = Date.now();
+  const seen = [];
+  const last = new Map();
+  let stopped = false;
+  const running = (async () => {
+    while (!stopped) {
+      let states;
+      try {
+        states = await ctx.sw.evaluate(async ({ p, x }) => {
+          const tabs = (await chrome.tabs.query({})).filter((tab) => new RegExp(p).test(tab.url) && !new RegExp(x).test(tab.url));
+          const read = async (tab) => {
+            try {
+              const [badge, title] = await Promise.all([chrome.action.getBadgeText({ tabId: tab.id }), chrome.action.getTitle({ tabId: tab.id })]);
+              return { tabId: tab.id, url: tab.url, badge, title };
+            } catch (_) {
+              return null; // closed meanwhile
+            }
+          };
+          return (await Promise.all(tabs.map(read))).filter(Boolean);
+        }, { p: pattern, x: exclude });
+      } catch (_) {
+        break; // the worker or the browser has gone
+      }
+      for (const state of states) {
+        const key = JSON.stringify([state.url, state.badge, state.title]);
+        if (last.get(state.tabId) === key) continue;
+        last.set(state.tabId, key);
+        seen.push({ ms: Date.now() - start, ...state });
+      }
+      await sleep(150);
+    }
+  })();
+  const stop = async () => {
+    stopped = true;
+    await running;
+    return seen;
+  };
+  t.after(stop);
+  return stop;
+}
+
+// F2 and G6. The engine hides cwarn.html's banner as each load comes, so Cookie Jar acted on
+// the page; then the person reloads it three times within 20 s.
+test('rapid-reloads: three reloads within 20 s after the engine hid a banner pause the site; the mark stays through pushState, a new document clears it, and the title names the reason', { timeout: 120000 }, async (t) => {
+  const page = await newPage(t);
+  const start = Date.now();
+  await page.goto(server.url('rapid.test', '/cwarn.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const trace = () => traceOf(start, { tabId }).then((list) => `trace: ${JSON.stringify(list)}`);
+  const first = await waitForSettled(ctx.sw, tabId);
+  const { state, cmp } = first.docs[first.topDocumentId].engine;
+  assert.deepEqual([state, cmp], ['done', 'cwarn'], 'the engine hid the banner');
+  assert.equal(await page.locator('#cwarn-box').isVisible(), false);
+  assert.equal(await titleOf(tabId), TITLE);
+
+  const stop = watchToolbar(t, '^https?://rapid\\.test');
+  for (let i = 0; i < 3; i += 1) {
+    await sleep(2 * SEC);
+    await page.reload();
+  }
+  const pauses = await waitFor('a pause of rapid.test', () => autoPausesOf('rapid.test'), (p) => Boolean(p && p.standDown), 10 * SEC, trace);
+  assert.deepEqual([Object.keys(pauses), pauses.standDown.reason, pauses.standDown.until - pauses.standDown.since],
+    [['standDown'], 'auto-reloads', WEEK]);
+  assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['auto-reloads'] });
+  // The tab shows the mark, and its title names the reason.
+  await waitForBadge(ctx.sw, tabId, (text) => text === '!');
+  await waitFor('the title to name the reason', () => titleOf(tabId), (title) => title === RELOADS_TITLE, 5 * SEC, trace);
+  // The page the trip came with runs without Cookie Jar: its banner is left to the person.
+  await page.locator('#cwarn-box').waitFor({ state: 'visible', timeout: 10 * SEC });
+
+  // A route change within the page (pushState) is no new document: the mark and the title stay.
+  await page.evaluate(() => history.pushState(null, '', '/cwarn.html?view=settings'));
+  await sleep(2 * SEC);
+  const seen = (await stop()).filter((s) => s.tabId === tabId);
+  t.diagnostic(`toolbar: ${JSON.stringify(seen)}`);
+  const marked = seen.findIndex((s) => s.badge === '!');
+  assert.ok(marked >= 0, 'the mark showed');
+  assert.deepEqual(seen.slice(marked).filter((s) => s.badge !== '!'), [], 'the mark never left before the next document');
+  assert.ok(seen.some((s) => s.url.endsWith('?view=settings') && s.badge === '!' && s.title === RELOADS_TITLE), 'pushState kept them');
+  assert.deepEqual([await badgeOf(ctx.sw, tabId), await titleOf(tabId)], ['!', RELOADS_TITLE]);
+
+  // The fourth load is a new document: the mark goes. The pause still holds there, and the
+  // title still names it; the banner is left to the person.
+  await page.reload();
+  await waitForBadge(ctx.sw, tabId, (text) => text !== '!');
+  await waitFor('the title of the new document', () => titleOf(tabId), (title) => title === RELOADS_TITLE, 5 * SEC, trace);
+  await page.locator('#cwarn-box').waitFor({ state: 'visible', timeout: 10 * SEC });
+  assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['auto-reloads'] });
+
+  // On another site Cookie Jar is active: the title says no more.
+  await page.goto(server.url('plain.test', '/plain.html'));
+  await waitFor('the title on plain.test', () => titleOf(tabId), (title) => title === TITLE, 5 * SEC, trace);
+  assert.notEqual(await badgeOf(ctx.sw, tabId), '!');
+});
+
 // The login-loop fixture on site, with `other` as the loop's other host: the page sets _fbp,
 // Cookie Jar deletes it, and "Continue" runs the server's loop until Chrome gives up. Resolves
 // with the error Chrome reported, and the trace from the page's load.
@@ -194,12 +303,15 @@ test('slow-loop: a page that sends the tab to its login on another site whenever
 // commits and cookie events as a real loop, and no API without webRequest tells who started a
 // navigation. So victim.test is paused: this pins the bounded outcome. Cookie Jar deleted
 // victim.test's tracker on each visit before the trip (a real oscillation, as R2(b) needs);
-// victim.test alone is paused, with R2(b)'s standard stand-down; hostile.test never is. A
-// later guard against such pages changes this test on purpose.
+// victim.test alone is paused, with R2(b)'s standard stand-down; hostile.test never is. The
+// tab shows the mark on victim.test's page that tripped, its title naming the reason, and
+// neither once it is back on hostile.test. A later guard against such pages changes this
+// test on purpose.
 test('hostile-bounce (an accepted limit): a page that drives its tab through victim.test from a popup of its own gets victim.test alone paused, for the standard 7 days', { timeout: 180000 }, async (t) => {
   const page = await newPage(t);
   const start = Date.now();
   const pausedBefore = Object.keys(await allAutoPauses());
+  const stop = watchToolbar(t, '^https?://(hostile|victim)\\.test', 'view=driver');
   // The page opens its driver as it loads: the only page this scenario does not open itself.
   const opened = ctx.context.waitForEvent('page', { timeout: 15 * SEC });
   await page.goto(server.url('hostile.test', '/breakage/bounce.html'));
@@ -233,6 +345,16 @@ test('hostile-bounce (an accepted limit): a page that drives its tab through vic
       && at > ms && (!next || at < next[0]));
     assert.ok(deleted, `Cookie Jar deleted victim.test's tracker on the visit ${ms} ms in`);
   }
+
+  // The tab showed the mark on victim.test's page after the trip, and only there, its title
+  // naming the reason; back on hostile.test, neither.
+  const toolbar = (await stop()).filter((s) => s.tabId === tabId);
+  t.diagnostic(`toolbar: ${JSON.stringify(toolbar)}`);
+  const onVictim = (s) => new URL(s.url).hostname === 'victim.test';
+  assert.ok(toolbar.some((s) => onVictim(s) && s.badge === '!' && s.title === REDIRECTS_TITLE), 'the mark and the title on victim.test');
+  assert.deepEqual(toolbar.filter((s) => s.badge === '!' && !onVictim(s)), [], 'the mark nowhere else');
+  assert.equal(new URL(toolbar.at(-1).url).hostname, 'hostile.test');
+  assert.deepEqual([await badgeOf(ctx.sw, tabId) === '!', await titleOf(tabId)], [false, TITLE]);
 });
 
 test('cmp-reload-loop: a banner that reloads the page after each answer turns banner handling off for its site after the third time', { timeout: 120000 }, async (t) => {

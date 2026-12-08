@@ -70,6 +70,14 @@ test('blankVerdict: a page that lost 90% of its visible text, with 4 of 5 points
   assert.equal(K.blankVerdict({ beforeChars: 2000, rootHits: 5 }), false);
   assert.equal(K.blankVerdict({ afterChars: 0, rootHits: 5 }), false);
   assert.equal(K.blankVerdict({ beforeChars: 2000, afterChars: 0 }), false);
+  // Nor is one sent as null for "not measured", or one that is not a finite number
+  // (task-15-additions item 4): null would read as 0 characters.
+  assert.equal(K.blankVerdict({ beforeChars: 2000, afterChars: null, rootHits: 5 }), false);
+  assert.equal(K.blankVerdict({ beforeChars: null, afterChars: 0, rootHits: 5 }), false);
+  assert.equal(K.blankVerdict({ beforeChars: 2000, afterChars: 0, rootHits: null }), false);
+  assert.equal(K.blankVerdict({ beforeChars: 2000, afterChars: NaN, rootHits: 5 }), false);
+  assert.equal(K.blankVerdict({ beforeChars: Infinity, afterChars: 0, rootHits: 5 }), false);
+  assert.equal(K.blankVerdict({ beforeChars: '2000', afterChars: 0, rootHits: 5 }), false);
 });
 
 // ── A small fake DOM ───────────────────────────────────────────────────────
@@ -216,6 +224,33 @@ test('layerAt and layersAt: a document with no body has no layer, and is not ask
   const { doc } = page({ body: null, hits: asked, all: asked });
   assert.equal(K.layerAt(doc, 400, 300), null);
   assert.deepEqual(K.layersAt(doc, 400, 300), []);
+});
+
+test('rootHitsAt: the points whose topmost element is html or body, found inside open shadow roots; none with no body', () => {
+  const main = el('main', { text: 'Hello' });
+  const inner = el('div');
+  const app = el('cj-app', { shadow: { children: [inner], hits: () => inner } });
+  const body = el('body', { children: [main, app] });
+  const html = el('html', { children: [body] });
+  const at = { 1: html, 2: body, 3: main, 4: app };
+  const { doc } = page({ body, html, hits: (x) => at[x] || null });
+  const points = (...xs) => xs.map((x) => [x, 1]);
+  assert.equal(K.rootHitsAt(doc, points(1, 2, 1, 2, 2)), 5);
+  assert.equal(K.rootHitsAt(doc, points(1, 2, 3, 4, 5)), 2, "the page's own element, one in a shadow root, and no element do not count");
+  const asked = () => { throw new Error('asked'); };
+  assert.equal(K.rootHitsAt(page({ body: null, hits: asked }).doc, points(1, 2, 3, 4, 5)), 0, 'no body: not asked');
+});
+
+test('textChars: the length of the text the body shows, at most 100,000; null with no body, or no text to read', () => {
+  const body = el('body');
+  const count = (b) => K.textChars(page({ body: b }).doc);
+  body.innerText = 'Tools, parts and paint.';
+  assert.equal(count(body), 23);
+  body.innerText = 'x'.repeat(150000);
+  assert.equal(count(body), 100000);
+  body.innerText = undefined;
+  assert.equal(count(body), null, 'a body with no innerText (not an HTML element)');
+  assert.equal(count(null), null);
 });
 
 test('layersAt: the layer of every element at the point, the ones beneath the topmost too', () => {

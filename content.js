@@ -18,9 +18,11 @@
 //   field here, and is focus in a child frame?
 // - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
 //   'snapshot' -> {ok}: keeps every layer at the 5 sample points (under the topmost
-//   element too), as a banner is found;
-//   'sample' -> {readyState, cover, locked}: is the page covered by one of those layers,
-//   or locked when it could scroll at DOMContentLoaded?
+//   element too), and the length of the page's text (beforeChars), as a banner is found;
+//   'sample' {measureText} -> {readyState, cover, locked, blank}: is the page covered by one
+//   of those layers, or locked when it could scroll at DOMContentLoaded? blank (PC15):
+//   {rootHits}, the points of the 5 that hit html or body; with measureText, once the page
+//   is complete and 4 of them do, also {beforeChars, afterChars}, the text's length then and now.
 // - __cookieJarLegacyStyles(): the <style> elements 1.1.2 added, found as for
 //   legacyTraces. The worker's cleanup after an update (CJLifecycle) runs in this
 //   isolated world and removes them; this script only finds them.
@@ -46,6 +48,8 @@
   let lastKey = 0;
   // The keys of every layer at the sample points when the last snapshot was taken.
   let snapshotKeys = new Set();
+  // The length of the page's text when the last snapshot was taken (textChars), or null.
+  let beforeChars = null;
 
   // A send fails while the background has no handler for the type, and throws
   // once the extension is reloaded and this script is orphaned. Both are fine.
@@ -96,21 +100,28 @@
   }
 
   // GET_PAGE_STATE's answer (CookieJarPageCheck): 'snapshot' keeps every layer at the
-  // sample points (layersAt); 'sample' checks the topmost one at each point (layerAt)
-  // against them, and the page against the baseline.
+  // sample points (layersAt), and the length of the page's text, read once; 'sample'
+  // checks the topmost one at each point (layerAt) against them, the page against the
+  // baseline, and counts the points that hit html or body (rootHitsAt). Only then, and only
+  // for a sample asked to measure the text (sample A), on a complete page, after a snapshot
+  // that read it, with 4 of the 5 points on html or body (blankVerdict's least), does it
+  // read the text again: at most once in a check.
   // When it cannot answer (the checks did not load, or a reader threw): no snapshot is
-  // kept, and the page is neither covered nor locked.
-  function pageState(op) {
+  // kept, and the page is neither covered nor locked, nor blank.
+  function pageState(op, measureText) {
     const check = globalThis.CookieJarPageCheck;
     try {
       const points = check.samplePoints(window.innerWidth, window.innerHeight);
       if (op === 'snapshot') {
         snapshotKeys = new Set(); // until it is complete: one that fails keeps nothing
+        beforeChars = null;
         const keys = new Set();
         for (const [x, y] of points) {
           for (const layer of check.layersAt(document, x, y)) keys.add(keyOf(layer));
         }
         snapshotKeys = keys;
+        const chars = guarded(() => check.textChars(document));
+        beforeChars = Number.isFinite(chars) ? chars : null;
         return { ok: true };
       }
       const candidates = new Map(); // each layer is described once per sample
@@ -123,13 +134,18 @@
       const lockedNow = check.isLockedNow(document, window);
       // Modals are looked for only when one could change the verdict.
       const visibleModal = baselineScrollable === true && lockedNow && check.hasVisibleModal(document);
+      const rootHits = check.rootHitsAt(document, points);
+      const measure = measureText === true && document.readyState === 'complete' && beforeChars !== null && rootHits >= 4;
+      const afterChars = measure ? guarded(() => check.textChars(document)) : null;
       return {
         readyState: document.readyState,
         cover: check.coverVerdict({ hits, snapshotKeys }),
         locked: check.lockVerdict({ baselineScrollable, lockedNow, visibleModal }),
+        blank: measure ? { rootHits, beforeChars, afterChars: Number.isFinite(afterChars) ? afterChars : null } : { rootHits },
       };
     } catch (_) {
-      return op === 'snapshot' ? { ok: false } : { readyState: document.readyState, cover: { covered: false, layerKey: null }, locked: false };
+      if (op === 'snapshot') return { ok: false };
+      return { readyState: document.readyState, cover: { covered: false, layerKey: null }, locked: false, blank: { rootHits: 0 } };
     }
   }
 
@@ -412,7 +428,7 @@
     if (message.type === 'GET_INPUT_STATE') {
       sendResponse({ inputSeen, focusInChildFrame: Boolean(signals && guarded(() => signals.focusInChildFrame(document))) });
     }
-    if (message.type === 'GET_PAGE_STATE' && (message.op === 'snapshot' || message.op === 'sample')) sendResponse(pageState(message.op));
+    if (message.type === 'GET_PAGE_STATE' && (message.op === 'snapshot' || message.op === 'sample')) sendResponse(pageState(message.op, message.measureText));
   });
 
   document.addEventListener('prerenderingchange', () => {
