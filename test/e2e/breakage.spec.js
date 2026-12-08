@@ -14,7 +14,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from './server.js';
-import { prepareExtension, launch, tabIdOf, openPopup, statusOf, badgeOf, waitForBadge, waitForSettled } from './harness.js';
+import { prepareExtension, launch, tabIdOf, openPopup, statusOf, badgeOf, waitForBadge, waitForSettled, waitForState } from './harness.js';
 
 const SEC = 1000;
 const MIN = 60 * SEC;
@@ -439,6 +439,9 @@ test('auto-pause-expiry: the open tab keeps working across the expiry, and a sec
   await sleep(GRACE_WAIT);
   await page.click('#continue');
   await page.waitForSelector('#signed-in', { timeout: 15 * SEC });
+  // The worker learns of the commit separately from the page showing it: wait until its
+  // record shows the signed-in page, so the expiry is set from that page's commit.
+  await waitForState(ctx.sw, tabId, (tab) => typeof tab.topUrl === 'string' && new URL(tab.topUrl).pathname === '/_/loop', { timeout: 10 * SEC });
 
   // The harness moves the expiry into the past: just after the open tab's page came.
   const until = await ctx.sw.evaluate(({ site, id }) => CJState.writer.run(async () => {
