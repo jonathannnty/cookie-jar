@@ -146,11 +146,13 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(async (details) => {
 });
 
 // A top-level navigation that failed has ended too, if it is the one in flight (CJCookies);
-// a redirect loop after a deletion on its site pauses the site (CJBreakage).
+// a redirect loop after a deletion on its site pauses the site (CJBreakage); and Chrome's
+// error page has dropped the tab's toolbar title, which is set again (CJTabs.onTopError).
 chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationFailed(details);
   await CJBreakage.onErrorOccurred(details);
+  await CJTabs.onTopError(details);
 });
 
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the

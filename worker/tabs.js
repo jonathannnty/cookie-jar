@@ -736,6 +736,16 @@ const CJTabs = (() => {
     return titling;
   }
 
+  // webNavigation.onErrorOccurred: a navigation of the tab's top frame failed. Chrome shows
+  // its error page, with no commit, and drops the tab's toolbar title: it is set again,
+  // whatever was set last, naming the top reason that applies. A prerendering page's error,
+  // or a sub-frame's, changes nothing the tab shows. Reads the decision through the writer,
+  // so never call it from inside a writer task. Never rejects.
+  function onTopError(details) {
+    if (!details || details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return Promise.resolve();
+    return refreshTitle(details.tabId, { force: true });
+  }
+
   // storage.onChanged: a change to a key a decision reads (CJPolicy.INPUT_KEYS) retitles
   // the tabs TITLE_WAIT_MS after the first such change, once for every change until then:
   // every open tab, or only the tabs whose records changed when only the tab records did
@@ -773,6 +783,6 @@ const CJTabs = (() => {
     getTab, getTabs, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onFrameCommit, onActivated, showingSites, refreshFrameSites, onTabReplaced, onTabRemoved,
-    refreshBadge, addBlocked, clearBlocked, blockedCount, markTrip, refreshTitle, onStorageChanged,
+    refreshBadge, addBlocked, clearBlocked, blockedCount, markTrip, refreshTitle, onTopError, onStorageChanged,
   };
 })();

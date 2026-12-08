@@ -1289,6 +1289,32 @@ test('tabs.onActivated retitles the tab; a storage change retitles only the tabs
   assert.deepEqual(counts(), [before[0] + 1, before[1], before[2]]);
 });
 
+test("a top-frame error sets the tab's title again, forced: Chrome's error page drops it; a sub-frame's or a prerendering page's error sets nothing, and no error sets the badge", async () => {
+  const PAUSED = 'Cookie Jar: Paused on a.test';
+  const h = setup();
+  h.chrome._.addTab({ ...plain(h.chrome._.tabs.get(1)), active: true });
+  await h.commit(1, A_URL);
+  // The person pauses A: the tab's title names the pause.
+  await h.chrome.storage.sync.set({ pausedSites: [A] });
+  await h.clock.advance(500);
+  assert.equal(h.titles(1).at(-1), PAUSED);
+  const titles = h.titles(1).length;
+  const badges = h.badges(1).length;
+
+  // A sub-frame's error, and a prerendering page's, change nothing the tab shows.
+  await h.emit('webNavigation.onErrorOccurred', {
+    tabId: 1, frameId: 4, parentFrameId: 0, url: 'https://ads.example/frame', error: 'net::ERR_BLOCKED_BY_CLIENT', documentLifecycle: 'active', frameType: 'sub_frame',
+  });
+  await h.error(1, `${A_URL}/next`, { error: 'net::ERR_ABORTED', lifecycle: 'prerender' });
+  assert.equal(h.titles(1).length, titles);
+
+  // A load of a.test fails: Chrome shows its error page, with no commit, and drops the title.
+  // It is set again, though its words have not changed: the pause still applies.
+  await h.error(1, `${A_URL}/offline`, { error: 'net::ERR_INTERNET_DISCONNECTED' });
+  assert.deepEqual(h.titles(1).slice(titles), [PAUSED]);
+  assert.equal(h.badges(1).length, badges, 'the badge is left as it is');
+});
+
 test('a hide that blanks the page trips R4 as auto-page-covered', async () => {
   const h = setup();
   // Sample A: the page shows a fiftieth of the text it showed at the snapshot, and every

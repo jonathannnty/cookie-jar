@@ -1,7 +1,8 @@
 // Breakage in the worker (spec 5.8; stories B10, E4, F2, F6 and G6). Three reloads of a page
 // the engine acted on pause its site, and the tab shows the mark until its next document,
 // its toolbar title naming the reason, while three reloads after only analytics and
-// advertising deletions pause nothing; a server's redirect loop after Cookie Jar deleted a
+// advertising deletions pause nothing; on Chrome's error page for a load of a site the person
+// paused, the title still names the pause; a server's redirect loop after Cookie Jar deleted a
 // cookie it needs pauses its site, in a tab in front or not, and the next attempt signs in;
 // a page that sends the tab to its login whenever a polled cookie is gone is paused within
 // 2 minutes; a page that drives its tab through another site from a window of its own gets
@@ -26,6 +27,7 @@ const GRACE_WAIT = 7 * SEC;
 const TITLE = 'Cookie Jar';
 const RELOADS_TITLE = 'Cookie Jar: This site broke while Cookie Jar was on: page reloaded repeatedly';
 const REDIRECTS_TITLE = 'Cookie Jar: This site broke while Cookie Jar was on: site kept redirecting';
+const PAUSED_TITLE = 'Cookie Jar: Paused on quire.test';
 
 let server;
 let ctx;
@@ -255,6 +257,30 @@ test('rapid-reloads, after only analytics and advertising deletions: three reloa
   assert.ok(seen.length > 0, 'the toolbar was watched');
   assert.deepEqual(seen.filter((s) => s.badge === '!' || s.title !== TITLE), [], 'no mark, and the title "Cookie Jar", throughout');
   assert.deepEqual([await badgeOf(ctx.sw, tabId) === '!', await titleOf(tabId)], [false, TITLE]);
+});
+
+// G6 on an error page. The person pauses quire.test, and the tab's title names the pause. A
+// load of the site then ends in Chrome's error page, with no commit: a redirect loop on
+// quire.test itself, which trips nothing (the site is paused, and nothing was deleted). Chrome
+// drops the tab's title with the page it leaves, and Cookie Jar sets it again.
+test('error-page-title: on the error page of a load of a paused site, the title still names the pause', { timeout: 60000 }, async (t) => {
+  const page = await newPage(t);
+  await page.goto(server.url('quire.test', '/plain.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  await waitForState(ctx.sw, tabId, (tab) => tab.topSite === 'quire.test', { timeout: 10 * SEC });
+  const paused = await ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, {}), tabId);
+  t.after(() => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'RESUME_SITE', tabId: id, site: 'quire.test', incognito: false }, {}), tabId));
+  assert.deepEqual(paused, { site: 'quire.test', synced: true });
+  await waitFor('the title to name the pause', () => titleOf(tabId), (title) => title === PAUSED_TITLE, 5 * SEC);
+
+  const since = Date.now();
+  const trace = () => traceOf(since, { tabId }).then((list) => `trace: ${JSON.stringify(list)}`);
+  await page.goto(server.url('quire.test', '/_/loop?other=quire.test&cookie=none')).catch(() => {});
+  const events = await waitFor('the error page', () => traceOf(since, { tabId }), (list) => list.some(([, event]) => event === 'error'), 10 * SEC, trace);
+  assert.deepEqual(events.filter(([, event]) => event !== 'before').map(([, event, e]) => [event, e.error]), [['error', REDIRECTS]], 'an error page, with no commit');
+  await waitFor('the title on the error page to name the pause', () => titleOf(tabId), (title) => title === PAUSED_TITLE, 5 * SEC, trace);
+  assert.equal(await autoPausesOf('quire.test'), null, 'nothing tripped');
+  assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['paused-by-you'] });
 });
 
 // The login-loop fixture on site, with `other` as the loop's other host: the page sets _fbp,
