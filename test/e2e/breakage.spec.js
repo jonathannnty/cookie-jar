@@ -1,6 +1,7 @@
 // Breakage in the worker (spec 5.8; stories B10, E4, F2, F6 and G6). Three reloads of a page
 // the engine acted on pause its site, and the tab shows the mark until its next document,
-// its toolbar title naming the reason; a server's redirect loop after Cookie Jar deleted a
+// its toolbar title naming the reason, while three reloads after only analytics and
+// advertising deletions pause nothing; a server's redirect loop after Cookie Jar deleted a
 // cookie it needs pauses its site, in a tab in front or not, and the next attempt signs in;
 // a page that sends the tab to its login whenever a polled cookie is gone is paused within
 // 2 minutes; a page that drives its tab through another site from a window of its own gets
@@ -214,6 +215,46 @@ test('rapid-reloads: three reloads within 20 s after the engine hid a banner pau
   await page.goto(server.url('plain.test', '/plain.html'));
   await waitFor('the title on plain.test', () => titleOf(tabId), (title) => title === TITLE, 5 * SEC, trace);
   assert.notEqual(await badgeOf(ctx.sw, tabId), '!');
+});
+
+// F2's negative case. stats.test's page sets _ga (analytics) and _gcl_au (advertising) as each
+// load comes, and has no banner: Cookie Jar deletes both, and neither deletion is an action on
+// the site (F2), so three reloads within 20 s pause nothing. _gcl_au is still deleted at once
+// when analytics IDs are kept for a visit, so the case keeps a deletion.
+test('rapid-reloads, after only analytics and advertising deletions: three reloads within 20 s pause nothing, and the tab shows no mark', { timeout: 120000 }, async (t) => {
+  const page = await newPage(t);
+  const start = Date.now();
+  await page.goto(server.url('stats.test', '/breakage/analytics.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const trace = () => traceOf(start, { tabId, hosts: ['stats.test'] }).then((list) => `trace: ${JSON.stringify(list)}`);
+  assert.deepEqual(await page.evaluate(() => window.__present), ['_ga', '_gcl_au'], 'the page set its cookies');
+  const settled = await waitForSettled(ctx.sw, tabId);
+  assert.equal(settled.docs[settled.topDocumentId].engine.state, 'nothing', 'no banner: the engine did nothing');
+
+  // Cookie Jar deletes both once their grace is up: the deletions happened.
+  const left = async () => [...await cookiesOf('stats.test', '_ga'), ...await cookiesOf('stats.test', '_gcl_au')].map((c) => c.name);
+  await waitFor('_ga and _gcl_au to go on stats.test', left, (names) => names.length === 0, 15 * SEC, trace);
+  const removed = (await traceOf(start, { hosts: ['stats.test'] }))
+    .filter(([, event, e]) => event === 'cookie-removed' && e.cause === 'explicit').map(([, , e]) => e.name);
+  assert.deepEqual([...new Set(removed)].sort(), ['_ga', '_gcl_au'], 'Cookie Jar removed them');
+
+  // Then the person reloads it three times within 20 s; each load sets both again.
+  const stop = watchToolbar(t, '^https?://stats\\.test');
+  const reloadsFrom = Date.now();
+  for (let i = 0; i < 3; i += 1) {
+    await sleep(2 * SEC);
+    await page.reload();
+  }
+  assert.ok(Date.now() - reloadsFrom < 20 * SEC, 'the reloads came within 20 s');
+  // Time for a trip to show, and for the cookies the reloads set to go too.
+  await sleep(GRACE_WAIT);
+  assert.equal(await autoPausesOf('stats.test'), null, `no pause; ${await trace()}`);
+  assert.deepEqual(await policyOf(tabId), { mode: 'active', reasons: [] });
+  const seen = (await stop()).filter((s) => s.tabId === tabId);
+  t.diagnostic(`toolbar: ${JSON.stringify(seen)}`);
+  assert.ok(seen.length > 0, 'the toolbar was watched');
+  assert.deepEqual(seen.filter((s) => s.badge === '!' || s.title !== TITLE), [], 'no mark, and the title "Cookie Jar", throughout');
+  assert.deepEqual([await badgeOf(ctx.sw, tabId) === '!', await titleOf(tabId)], [false, TITLE]);
 });
 
 // The login-loop fixture on site, with `other` as the loop's other host: the page sets _fbp,

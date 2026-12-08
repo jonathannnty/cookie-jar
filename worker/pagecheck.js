@@ -6,9 +6,9 @@
 // its sample points, and the length of its text (content.js, GET_PAGE_STATE). 1.5 s
 // after the engine reports a banner done, while the policy is active, the top document
 // is sampled once it has loaded (complete: up to 60 s), and again 3 s later. When both
-// samples find it covered by the same layer of the snapshot, or both find it locked
-// after a cosmetic (hide-only) action, or blank (sample A shows under a tenth of the
-// snapshot's text, and both find 4 of the 5 points on html or body: blankVerdict),
+// samples find it covered by the same layer of the snapshot, or, after a cosmetic
+// (hide-only) action, both find it locked, or blank (PC15: sample A shows under a tenth
+// of the snapshot's text, and both find 4 of the 5 points on html or body: blankVerdict),
 // Cookie Jar steps back: the engine's style leaves, so the banner returns for the
 // person. That follows the verdict alone. The verdict then goes to the breakage rules
 // (CJBreakage.pageVerdict): when R4 trips, banner handling is off for the site
@@ -74,7 +74,8 @@ const CJPageCheck = (() => {
   // when the tab shows another page, or the document cannot be reached. With measureText,
   // the page measures its text too, once it is complete and 4 of the 5 points hit html or
   // body (content.js): sample A asks, sample B does not, so the text is read at most once
-  // in a check after the snapshot's read.
+  // in a check after the snapshot's read. Sample A asks whatever the action was: a hide in
+  // another document of the page can join the check after it (one check per page).
   async function sample(tabId, top, measureText = false) {
     if (!await stillTop(tabId, top)) return GONE;
     return ask(tabId, top, 'sample', measureText ? { measureText: true } : {});
@@ -103,7 +104,7 @@ const CJPageCheck = (() => {
 
   // Whether the hide left the page blank (PC15): sample A's text against the snapshot's,
   // and the lower of the two samples' points on html or body (blankVerdict). A measure
-  // that is missing is never a blank page.
+  // that is missing is never a blank page. Asked only after a cosmetic action (run).
   function isBlank(a, b) {
     const measured = a.blank || {};
     return CookieJarPageCheck.blankVerdict({
@@ -159,7 +160,9 @@ const CJPageCheck = (() => {
       return Boolean(doc && doc.engine && doc.engine.isCosmetic);
     });
     const locked = cosmetic && a.locked === true && b.locked === true;
-    const blank = !covered && !locked && isBlank(a, b);
+    // Blank only after a hide (PC15): a page that went blank after the engine clicked was
+    // not blanked by the engine's style, the one thing stepping back takes off.
+    const blank = !covered && !locked && cosmetic && isBlank(a, b);
     if (!covered && !locked && !blank) return;
     // The check ends here: a document of the page that reports done from now on starts
     // its own, which stops at the gate above once the pause is written, and takes its

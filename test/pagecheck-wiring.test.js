@@ -1,12 +1,12 @@
-// The covered-page and locked-page checks after a banner action (CJPageCheck). Before
-// optOut, the top document takes a snapshot. 1.5 s after autoconsentDone, while the
-// policy is active, the top document is sampled once it has loaded, and again 3 s
-// later. Covered by one layer of the snapshot in both samples, or locked in both after a
-// cosmetic action: the engine's style leaves, and banner handling is off for the site for
-// 7 days, which the tab's '!' shows; the style also leaves the store's other tabs whose
-// top page is on the site. A local site gets the style removal only: no automatic pause,
-// so no mark. Driven through background.js's listeners against the chrome stub and the
-// fake clock.
+// The covered-page, locked-page and blank-page checks after a banner action (CJPageCheck).
+// Before optOut, the top document takes a snapshot. 1.5 s after autoconsentDone, while the
+// policy is active, the top document is sampled once it has loaded, and again 3 s later.
+// Covered by one layer of the snapshot in both samples, or, after a cosmetic action,
+// locked in both or blank (PC15): the engine's style leaves, and banner handling is off
+// for the site for 7 days, which the tab's '!' shows; the style also leaves the store's
+// other tabs whose top page is on the site. A local site gets the style removal only: no
+// automatic pause, so no mark. Driven through background.js's listeners against the chrome
+// stub and the fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadBackground } from './helpers/load.js';
@@ -713,6 +713,30 @@ test('innerText is read at most once per check, and only when 4 of 5 points hit 
   await none.bannerDone();
   await none.clock.advance(4500);
   await assertNothingDone(none, 'no blank part');
+});
+
+test('blank after a hide-only action: the style leaves and R4 trips, as auto-page-covered; after an answered banner, the same samples do nothing', async () => {
+  const BLANK_A = { ...CLEAR, blank: { rootHits: 5, beforeChars: 1500, afterChars: 30 } };
+  const BLANK_B = { ...CLEAR, blank: { rootHits: 5 } };
+  const hidden = setup();
+  hidden.samples.push(BLANK_A, BLANK_B);
+  await hidden.bannerDone(hidden.A, true);
+  const since = hidden.clock.now() + 4500;
+  await hidden.clock.advance(4500);
+  assert.deepEqual(hidden.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A'] }, args: STYLE }]);
+  assert.deepEqual(hidden.autoPauses(), { [SITE]: { banners: { reason: 'auto-page-covered', since, until: since + WEEK } } });
+  assert.equal((await hidden.record()).mark, '!');
+
+  // The engine answered the banner (it clicked), in the top document or in its frame: its
+  // style did not blank the page, and taking it off would not give the page back.
+  for (const from of ['A', 'B']) {
+    const clicked = setup();
+    clicked.samples.push(BLANK_A, BLANK_B);
+    await clicked.bannerDone(clicked[from], false);
+    await clicked.clock.advance(4500);
+    assert.equal(clicked.sent('GET_PAGE_STATE', 'sample').length, 2, from);
+    await assertNothingDone(clicked, `answered in ${from}`);
+  }
 });
 
 test('a new top document, or a sample that fails, ends the check with nothing done', async () => {
