@@ -2,9 +2,10 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The popup's three cookie rows, which act on all sites (spec 5.9): each row's
-// flavour and label, whether it shows checked, and the preferences a change of it
-// gives. prefs are as CookiePrefs.mergePrefs gives them; nothing here reads or writes
-// storage, and a change returns new preferences without touching its input.
+// flavour and label, whether it shows on, off or mixed, whether it acts at all, and the
+// preferences a change of it gives. prefs are as CookiePrefs.mergePrefs gives them;
+// nothing here reads or writes storage, and a change returns new preferences without
+// touching its input.
 const CookieJarRows = (() => {
   const ROWS = [
     { id: 'banners', flavour: 'choc', label: 'Auto-reject banners' },
@@ -30,6 +31,23 @@ const CookieJarRows = (() => {
     return false;
   }
 
+  // 'on' or 'off' as isChecked says, or 'mixed' when the Advanced categories behind the
+  // row disagree: only the trackers row has more than one (story G2).
+  function stateOf(id, prefs) {
+    if (id === 'trackers' && advanced(prefs)) {
+      const deleted = TRACKERS.filter((category) => prefs.categories[category] === false).length;
+      if (deleted > 0 && deleted < TRACKERS.length) return 'mixed';
+    }
+    return isChecked(id, prefs) ? 'on' : 'off';
+  }
+
+  // Which rows act: while "Apply automatically" is off nothing is deleted, so the trackers
+  // and site-preference rows change nothing (PC21). The banners row always acts.
+  function rowsActive(prefs) {
+    const on = prefs.autoApply !== false;
+    return { trackers: on, functional: on };
+  }
+
   // prefs with the row checked or not: the one field it stands for, in the mode in use
   // (all three tracker categories in Advanced).
   function withChange(id, checked, prefs) {
@@ -48,5 +66,5 @@ const CookieJarRows = (() => {
     return { ...prefs };
   }
 
-  return { ROWS, isChecked, withChange };
+  return { ROWS, isChecked, stateOf, rowsActive, withChange };
 })();

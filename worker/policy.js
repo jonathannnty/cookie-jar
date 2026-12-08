@@ -141,8 +141,15 @@ const CJPolicy = (() => {
     return CookieJarPolicy.decide(await inputFor(tabId, url, hint));
   }
 
+  // The decision for the tab's top page, with the page it was made for: page {url,
+  // incognito}, the record's top URL once a commit has set it, else the tab's, as topOf
+  // finds them. On Chrome's error page, which commits nothing, that is the last page the
+  // tab committed, not the failed URL the tab shows. The popup's status and the toolbar
+  // title name page's site, so they name the site the reasons are about, and the actions
+  // act on it (task-16-additions item 9).
   async function forTab(tabId) {
-    return CookieJarPolicy.decide(await inputFor(tabId));
+    const input = await inputFor(tabId);
+    return { ...CookieJarPolicy.decide(input), page: { url: input.topUrl, incognito: input.incognito } };
   }
 
   // The holds that change nothing on the page (spec 5.3): a live session's and presenting.

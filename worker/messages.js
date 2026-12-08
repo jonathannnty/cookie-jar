@@ -52,17 +52,20 @@ const CJMessages = (() => {
     }
   }
 
-  // The policy's decision for the tab's page, as CJPolicy.forTab gives it. A web page
-  // that has not reported is probed first: when Chrome refuses the probe, Cookie Jar has
-  // no access to the page; else (a busy page too) content.js goes in again
-  // (CJLifecycle.reinjectTab, which flags the tab and does not wait for the
-  // injection), and the tab stands down (tab-unknown) until content.js reports. So
-  // the decision comes within about a second, however busy the page. A sign-in
-  // provider's page is never probed: Cookie Jar's scripts stay out of it.
-  async function decisionFor(tabId, url) {
+  // The policy's decision for the tab's page, with the page it was made for (page {url,
+  // incognito}), as CJPolicy.forTab gives them. url and incognito: the tab's, as Chrome
+  // reports them. A web page that has not reported is probed first: when Chrome refuses
+  // the probe, Cookie Jar has no access to the page, the tab's; else (a busy page too)
+  // content.js goes in again (CJLifecycle.reinjectTab, which flags the tab and does not
+  // wait for the injection), and the tab stands down (tab-unknown) until content.js
+  // reports. So the decision comes within about a second, however busy the page. A
+  // sign-in provider's page is never probed: Cookie Jar's scripts stay out of it.
+  async function decisionFor(tabId, url, incognito) {
     const web = /^https?:\/\//i.test(url || '') && !CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(url));
     if (web && !reported(await recordOf(tabId))) {
-      if (await probe(tabId) === 'refused') return CookieJarPolicy.decide({ url, topUrl: url, now: CJState.now(), access: 'none' });
+      if (await probe(tabId) === 'refused') {
+        return { ...CookieJarPolicy.decide({ url, topUrl: url, now: CJState.now(), access: 'none' }), page: { url, incognito } };
+      }
       await CJLifecycle.reinjectTab(tabId);
     }
     return CJPolicy.forTab(tabId);
@@ -98,19 +101,72 @@ const CJMessages = (() => {
     return notes;
   }
 
-  // GET_SITE_STATUS: the popup's view of the tab. The site, URL and incognito are the
-  // tab's as Chrome reports them; mode, reasons and actions the decision's, untouched.
+  // PC14: whether the person was shown each automatic reason of the decision before, as
+  // a Map from reason to boolean. A pause of the site's not shown yet is stamped shown now
+  // (CJBreakage.markShown), before the reply goes: this reply is the one that offers Keep
+  // paused, and the replies after it do not (task-16-additions item 2). A reason's pause
+  // is the site's record of that reason, of either kind.
+  async function shownOf(reasons, site, incognito) {
+    const shown = new Map();
+    const autos = reasons.filter((r) => CJBreakage.AUTO_REASONS.has(r.reason));
+    if (!autos.length || !site) return shown;
+    const kinds = (await CJBreakage.autoPauses(incognito))[site] || {};
+    for (const { reason } of autos) {
+      const [kind, pause] = Object.entries(kinds).find(([, p]) => p.reason === reason) || [];
+      shown.set(reason, Boolean(pause) && typeof pause.shownAt === 'number');
+      if (kind && !shown.get(reason)) await CJBreakage.markShown(site, incognito, kind);
+    }
+    return shown;
+  }
+
+  // Chrome's split view (spec 5.8): the tabs side by side in one window share a
+  // splitViewId; a tab in none has SPLIT_VIEW_ID_NONE, -1, as every tab of a Chrome
+  // without split view has. {tabs: [{tabId, site}]}, the panes left to right, when another
+  // tab of the tab's window shares its splitViewId; else null. A pane's site is its tab's,
+  // the one PAUSE_SITE pauses for it.
+  const SPLIT_VIEW_ID_NONE = -1;
+  async function splitOf(tab) {
+    if (!tab || !Number.isInteger(tab.splitViewId) || tab.splitViewId === SPLIT_VIEW_ID_NONE) return null;
+    let tabs;
+    try { tabs = await chrome.tabs.query({ windowId: tab.windowId }); } catch (_) { return null; }
+    const panes = tabs.filter((t) => t.splitViewId === tab.splitViewId).sort((a, b) => a.index - b.index);
+    return panes.length > 1 ? { tabs: panes.map((t) => ({ tabId: t.id, site: CookieJarSite.siteOf(t.url) })) } : null;
+  }
+
+  // GET_SITE_STATUS: the popup's view of the tab. url is the tab's as Chrome reports it;
+  // site and incognito are the page's the decision was made for (on Chrome's error page,
+  // the last page the tab committed), so the status names the site its reasons are about
+  // and the popup's actions act on it (task-16-additions item 9). mode and reasons are the
+  // decision's, with shown on each automatic reason; actions the decision's, but Keep
+  // paused only while its pause has not been shown (shownOf). split: the panes of the
+  // tab's split view, or null.
   async function siteStatus(tabId) {
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { /* gone */ }
     const url = (tab && tab.url) || null;
-    const incognito = Boolean(tab && tab.incognito);
-    const site = CookieJarSite.siteOf(url);
-    const { mode, reasons, actions } = await decisionFor(tabId, url);
+    const { mode, reasons, actions, page } = await decisionFor(tabId, url, Boolean(tab && tab.incognito));
+    const site = CookieJarSite.siteOf(page.url);
+    const { incognito } = page;
     const paused = reasons.some((r) => r.reason === 'paused-by-you');
-    const notes = await notesFor(tabId, site, incognito, paused);
-    return { site, url, incognito, mode, reasons, actions, notes, paused };
+    const [shown, notes, split] = await Promise.all([
+      shownOf(reasons, site, incognito), notesFor(tabId, site, incognito, paused), splitOf(tab),
+    ]);
+    return {
+      site,
+      url,
+      incognito,
+      mode,
+      reasons: reasons.map((r) => (shown.has(r.reason) ? { ...r, shown: shown.get(r.reason) } : r)),
+      actions: actions.filter((a) => !(a.action === 'keep-paused' && shown.get(a.reason) === true)),
+      notes,
+      paused,
+      split,
+    };
   }
+
+  // Whether a message comes from one of Cookie Jar's own pages (the popup, Options, the
+  // full page): their sender.url is the extension's. A content script's is its page's.
+  const fromExtensionPage = (sender) => typeof (sender && sender.url) === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
 
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
@@ -167,10 +223,19 @@ const CJMessages = (() => {
       if (msg.reason === 'live-session' || msg.reason === 'presenting') return CJLive.turnBackOn(msg.tabId, msg.reason);
       return { ok: false };
     },
-    // The popup's "Reset" for an automatically paused site (PC13): every cookie of the tab's
-    // site goes, in the tab's store, and the tab reloads; the pause stays (CJBreakage.reset).
-    // {ok: false} when no tab is named, or it is gone or not on a web page.
-    RESET_SITE: (msg) => (Number.isInteger(msg.tabId) ? CJBreakage.reset(msg.tabId) : { ok: false }),
+    // The popup's "Clear this site's cookies and reload" (clear-and-reload, PC13), the one
+    // message that signs the person out: every cookie of the tab's site goes, in the tab's
+    // store, and the tab reloads; the pause stays (CJBreakage.reset). Only Cookie Jar's own
+    // pages may send it, and it acts only on a tab whose decision offers clear-and-reload
+    // (an automatic pause for a redirect loop): else {ok: false}, and nothing is deleted
+    // (task-16-additions item 8). {ok: false} too when no tab is named, or it is gone or not
+    // on a web page.
+    RESET_SITE: async (msg, sender) => {
+      if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) return { ok: false };
+      const { actions } = await CJPolicy.forTab(msg.tabId);
+      if (!actions.some((a) => a.action === 'clear-and-reload')) return { ok: false };
+      return CJBreakage.reset(msg.tabId);
+    },
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.
     IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),

@@ -695,16 +695,16 @@ const CJTabs = (() => {
   }
 
   // The tab's toolbar title (G6): "Cookie Jar: " and the words of the decision's top
-  // reason, as the popup words them (CookieJarStatus.text, with the tab's site and
-  // incognito as Chrome reports them), or "Cookie Jar" while no reason applies. Rejects
-  // when the tab is gone.
+  // reason, as the popup words them (CookieJarStatus.text, with the site and incognito of
+  // the page the decision was made for, as the popup's status has them), or "Cookie Jar"
+  // while no reason applies. Rejects when the tab is gone.
   async function titleFor(tabId) {
-    const tab = await chrome.tabs.get(tabId);
-    const { reasons } = await CJPolicy.forTab(tabId);
+    await chrome.tabs.get(tabId);
+    const { reasons, page } = await CJPolicy.forTab(tabId);
     if (!Array.isArray(reasons) || !reasons.length) return TITLE;
     const [top] = reasons;
     const text = CookieJarStatus.text(top.reason, {
-      site: siteOf(tab.url), incognito: Boolean(tab.incognito), others: reasons.length > 1, until: top.until, now: CJState.now(),
+      site: siteOf(page.url), incognito: page.incognito, others: reasons.length > 1, until: top.until, now: CJState.now(),
     });
     return text ? `${TITLE}: ${text}` : TITLE;
   }

@@ -1,7 +1,9 @@
 // The popup's three rows, which act on all sites (CookieJarRows, spec 5.9): their
-// flavours and labels, when each shows checked, and what a change of each writes, in
-// Simple and in Advanced mode. Pure functions over preferences as CookiePrefs.mergePrefs
-// gives them; a change returns new preferences and never touches its input.
+// flavours and labels, when each shows checked, on, off or mixed (G2), whether each acts
+// (PC21), and what a change of each writes, in Simple and in Advanced mode; and story G2's
+// check, that each switch maps to the pref the deletion rule reads. Pure functions over
+// preferences as CookiePrefs.mergePrefs gives them; a change returns new preferences and
+// never touches its input.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadScripts } from './helpers/load.js';
@@ -117,5 +119,80 @@ test('every row shows the state a change of it wrote, in both modes', () => {
         assert.equal(R.isChecked(id, change(id, checked, prefs(mode))), checked, `${mode} ${id} ${checked}`);
       }
     }
+  }
+});
+
+test('stateOf: a row whose Advanced categories disagree is mixed', () => {
+  assert.equal(R.stateOf('trackers', prefs('advanced')), 'on', 'all three deleted');
+  assert.equal(R.stateOf('trackers', prefs('advanced', { categories: trackers(true) })), 'off', 'all three kept');
+  for (const category of TRACKERS) {
+    assert.equal(R.stateOf('trackers', prefs('advanced', { categories: { [category]: true } })), 'mixed', `only ${category} kept`);
+    assert.equal(R.stateOf('trackers', prefs('advanced', { categories: { ...trackers(true), [category]: false } })), 'mixed', `only ${category} deleted`);
+  }
+  // Simple has one field behind each row, and so has every row but trackers in Advanced: never mixed.
+  assert.equal(R.stateOf('trackers', prefs('simple', { categories: { analytics: true } })), 'on', 'Simple reads simple.optional');
+  assert.equal(R.stateOf('trackers', prefs('simple', { simple: { optional: true } })), 'off');
+  for (const mode of ['simple', 'advanced']) {
+    assert.equal(R.stateOf('banners', prefs(mode)), 'on', mode);
+    assert.equal(R.stateOf('banners', prefs(mode, { autoConsent: { enabled: false } })), 'off', mode);
+    assert.equal(R.stateOf('functional', prefs(mode)), 'on', mode);
+  }
+  assert.equal(R.stateOf('functional', prefs('simple', { simple: { functional: false } })), 'off');
+  assert.equal(R.stateOf('functional', prefs('advanced', { categories: { functional: false } })), 'off');
+  // A change of a mixed row sets every category behind it (G2's Change all).
+  const mixed = prefs('advanced', { categories: { analytics: true } });
+  assert.equal(R.stateOf('trackers', change('trackers', true, mixed)), 'on');
+  assert.equal(R.stateOf('trackers', change('trackers', false, mixed)), 'off');
+  // A row shows checked exactly when it is on.
+  for (const p of [prefs('simple'), prefs('advanced'), mixed, prefs('advanced', { categories: trackers(true) })]) {
+    for (const { id } of plain(R.ROWS)) assert.equal(R.isChecked(id, p), R.stateOf(id, p) === 'on', `${p.mode} ${id}`);
+  }
+});
+
+// Story G2's check (task-16-additions item 1): what each switch shows is what the deletion
+// rule (CookieJarRules.shouldDelete) and the policy read. Options loads no pref-rows.js.
+test('each switch maps to the pref the deletion rule reads', () => {
+  const loaded = loadScripts([
+    'vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/auth-hosts.generated.js', 'utils/signin-list.js', 'utils/prefs.js',
+    'utils/cookie-rules.js', 'utils/policy.js', 'utils/pref-rows.js',
+  ], { URL }, ['CookieJarRules', 'CookieJarPolicy', 'CookieJarRows', 'CookiePrefs']);
+  const Rows = loaded.CookieJarRows;
+  // Whether the deletion rule deletes a cookie of category, a third party's, with nothing
+  // but the preferences to go by.
+  const deletes = (category, p) => loaded.CookieJarRules.shouldDelete({ category }, p, {}, {
+    name: `c_${category}`, domain: '.cdn.example', site: 'shop.com', expirationDate: null, now: 0,
+  });
+  const decided = (p) => loaded.CookieJarPolicy.decide({
+    url: 'https://shop.com/', topUrl: 'https://shop.com/', incognito: false, now: 0, prefs: loaded.CookiePrefs.mergePrefs(p),
+    pausedSites: [], autoPauses: {}, tab: null, access: 'ok',
+  }).reasons.map((r) => r.reason);
+
+  const states = [];
+  for (const mode of ['simple', 'advanced']) {
+    states.push(prefs(mode), prefs(mode, { categories: { analytics: true } }), prefs(mode, { categories: trackers(true) }),
+      prefs(mode, { categories: { functional: false } }), prefs(mode, { simple: { optional: true, functional: false } }),
+      prefs(mode, { autoConsent: { enabled: false } }));
+    for (const { id } of plain(Rows.ROWS)) for (const on of [true, false]) states.push(change(id, on, prefs(mode)));
+  }
+  for (const p of states) {
+    const label = JSON.stringify(p);
+    // Block trackers & ads: on deletes every category behind it, off none, mixed some.
+    const tracked = TRACKERS.map((category) => deletes(category, p));
+    const state = Rows.stateOf('trackers', p);
+    if (state === 'mixed') assert.ok(tracked.includes(true) && tracked.includes(false), label);
+    else assert.deepEqual(tracked, TRACKERS.map(() => state === 'on'), label);
+    // Keep site preferences: on keeps functional cookies, off deletes them.
+    assert.equal(deletes('functional', p), Rows.stateOf('functional', p) === 'off', label);
+    // Auto-reject banners: off is the policy's banners-off-by-you.
+    assert.equal(decided(p).includes('banners-off-by-you'), Rows.stateOf('banners', p) === 'off', label);
+  }
+  assert.ok(states.some((p) => Rows.stateOf('trackers', p) === 'mixed'), 'a mixed state is among them');
+});
+
+test('rowsActive: the tracker and site-preference rows are inactive while autoApply is off', () => {
+  for (const mode of ['simple', 'advanced']) {
+    assert.deepEqual(plain(R.rowsActive(prefs(mode))), { trackers: true, functional: true }, mode);
+    const off = plain(CookiePrefs.mergePrefs({ mode, autoApply: false }));
+    assert.deepEqual(plain(R.rowsActive(off)), { trackers: false, functional: false }, mode);
   }
 });

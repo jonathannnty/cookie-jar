@@ -1,9 +1,11 @@
 // GET_SITE_STATUS, the popup's view of a tab: the policy's decision for the tab's top
 // page, passed through as CookieJarPolicy.decide gives it (reasons and actions, top
-// first); whether the person paused the site; and the notes under the status line. A
-// web tab whose page has not reported is probed first: no access when Chrome refuses
-// the probe, else the page is unknown until its re-injected content.js reports. Also
-// RELOAD_TAB, which reloads only a tab it names. Driven through background.js's
+// first), with shown on each automatic reason and Keep paused only until it was shown
+// (PC14); the site and incognito of the page the decision was made for; whether the
+// person paused the site; the notes under the status line; and the panes of a split
+// view. A web tab whose page has not reported is probed first: no access when Chrome
+// refuses the probe, else the page is unknown until its re-injected content.js reports.
+// Also RELOAD_TAB, which reloads only a tab it names. Driven through background.js's
 // listeners against the chrome stub.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +23,12 @@ const NO_REPLY = Symbol('no reply');
 const within = (promise) => Promise.race([promise, delay(2000, NO_REPLY, { ref: false })]);
 
 const SHOP = 'https://shop.com/';
+const SEC = 1000;
+const MIN = 60 * SEC;
+const HOUR = 60 * MIN;
+const WEEK = 7 * 24 * HOUR;
+// The fake clock's start (createClock).
+const T0 = 1_700_000_000_000;
 
 // A frame as webNavigation.getAllFrames lists it.
 const frame = (frameId, parentFrameId, documentId, url) => ({ frameId, parentFrameId, documentId, url, documentLifecycle: 'active' });
@@ -37,15 +45,17 @@ const recordAt = (url, site, over = {}) => ({
   needsReload: false, mark: null, inflight: null, seenTopDocs: ['D'], docs: { D: docAt(url, site) }, ...over,
 });
 
-// tabs: [{id, url, incognito, frames}]; records: session `tabs`; sync, session: what
-// storage holds, in a session the worker has run in already (its start injects nothing).
-function setup({ tabs = [{ id: 1, url: SHOP }], records = {}, sync = {}, session = {} } = {}) {
+// tabs: [{id, url, incognito, frames, tab}], tab: more of Chrome's fields (index,
+// windowId, splitViewId); records: session `tabs`; sync, local, session: what storage
+// holds, in a session the worker has run in already (its start injects nothing).
+function setup({ tabs = [{ id: 1, url: SHOP }], records = {}, sync = {}, local = {}, session = {} } = {}) {
   const clock = createClock();
   const chrome = createChrome({ clock });
   Object.assign(chrome._.storage.sync, plain(sync));
+  Object.assign(chrome._.storage.local, plain(local));
   Object.assign(chrome._.storage.session, { meta: { startedAt: 0, incognitoReset: false } }, plain(session), { tabs: plain(records) });
   for (const t of tabs) {
-    chrome._.addTab({ id: t.id, windowId: t.incognito ? 2 : 1, active: true, incognito: Boolean(t.incognito), url: t.url });
+    chrome._.addTab({ id: t.id, windowId: t.incognito ? 2 : 1, active: true, incognito: Boolean(t.incognito), url: t.url, ...(t.tab || {}) });
     if (t.frames) chrome._.setFrames(t.id, t.frames);
   }
   const bg = loadBackground({ chrome, clock });
@@ -64,6 +74,8 @@ function setup({ tabs = [{ id: 1, url: SHOP }], records = {}, sync = {}, session
     // executeScript's calls so far, as given (a func does not clone).
     scripts: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript').map((c) => c.args[0]),
     record: async (tabId = 1) => plain(await bg.get('CJTabs').getTab(tabId)),
+    policy: async (tabId = 1) => plain(await bg.get('CJPolicy').forTab(tabId)),
+    autoPauses: (incognito = false) => plain(incognito ? chrome._.storage.session.incognitoAutoPauses : chrome._.storage.local.autoPauses),
   };
   return h;
 }
@@ -74,7 +86,7 @@ test('active tab: Active here with Something broken', async () => {
   const h = setup({ records: { 1: recordAt(SHOP, 'shop.com') } });
   assert.deepEqual(await h.status(1), {
     site: 'shop.com', url: SHOP, incognito: false, mode: 'active', reasons: [],
-    actions: [{ reason: 'active', action: 'something-broken' }], notes: [], paused: false,
+    actions: [{ reason: 'active', action: 'something-broken' }], notes: [], paused: false, split: null,
   });
   assert.deepEqual(h.scripts(), [], 'a page that has reported is not probed');
 });
@@ -234,17 +246,26 @@ test('several reasons show together, top first', async () => {
   assert.equal(status.paused, true);
 });
 
-test("incognito comes from Chrome's tab, and an incognito tab notes that a restart reset its session's pauses", async () => {
+test("incognito is the decision's, and an incognito tab notes that a restart reset its session's pauses", async () => {
   const reset = { meta: { startedAt: 0, incognitoReset: true } };
-  const tabs = [{ id: 1, url: SHOP, incognito: true }, { id: 2, url: 'https://news.org/' }];
-  // Tab 1's record says regular; Chrome says incognito.
-  const records = { 1: recordAt(SHOP, 'shop.com'), 2: recordAt('https://news.org/', 'news.org') };
+  const tabs = [{ id: 1, url: SHOP, incognito: true }, { id: 2, url: 'https://news.org/' }, { id: 3, url: SHOP, incognito: true }];
+  // Tab 3's record says regular, where Chrome says incognito: the decision, and so the
+  // status, go by the record once it knows the page (task-16-additions item 9).
+  const records = {
+    1: recordAt(SHOP, 'shop.com', { incognito: true }), 2: recordAt('https://news.org/', 'news.org'), 3: recordAt(SHOP, 'shop.com'),
+  };
   const h = setup({ tabs, records, session: reset });
   const incognito = await h.status(1);
   assert.equal(incognito.incognito, true);
   assert.deepEqual(incognito.notes, [{ kind: 'incognito-reset' }]);
   const regular = await h.status(2);
   assert.deepEqual([regular.incognito, regular.notes], [false, []], 'only in incognito');
+  assert.deepEqual([(await h.status(3)).incognito, (await h.policy(3)).page.incognito], [false, false]);
+
+  // A tab with no record yet: Chrome's tab says.
+  const unknown = setup({ tabs: [{ id: 1, url: SHOP, incognito: true, frames: [frame(0, -1, 'X', SHOP)] }], session: reset });
+  unknown.chrome._.onExecuteScript(() => [{ frameId: 0, documentId: 'X', result: 1 }]);
+  assert.equal((await unknown.status(1)).incognito, true);
 
   const quiet = setup({ tabs, records });
   assert.deepEqual((await quiet.status(1)).notes, [], 'no reset, no note');
@@ -260,4 +281,149 @@ test('RELOAD_TAB reloads only a tab it names', async () => {
   assert.deepEqual(await h.message({ type: 'RELOAD_TAB', tabId: 1 }), { ok: true });
   assert.deepEqual(await h.message({ type: 'RELOAD_TAB', tabId: 7 }), { ok: false }, 'a tab that has gone');
   assert.deepEqual(reloads(), [[1], [7]]);
+});
+
+// ── Phase 2 (task 16): every reason's actions, Keep paused once, split view, the site ──
+
+// An automatic pause of reason, from an hour ago for a week.
+const autoPause = (reason) => ({ reason, since: T0 - HOUR, until: T0 - HOUR + WEEK });
+// A sign-in hold on site, as CJHolds keeps it (session `holds`).
+const signinHold = (site) => ({ regular: { holds: { [site]: { kind: 'signin', since: T0, until: T0 + 15 * MIN, cap: T0 + HOUR } }, tabs: {}, popups: {} } });
+const LOGIN_RETURN = 'https://shop.com/cb?code=z&state=y';
+
+test('every Phase 2 reason comes with all its actions, in order', async () => {
+  const until = T0 - HOUR + WEEK;
+  const cases = [
+    {
+      local: { snoozeUntil: T0 + HOUR },
+      reasons: [{ reason: 'snoozed', until: T0 + HOUR }],
+      actions: [['snoozed', 'resume-now']],
+    },
+    {
+      local: { autoPauses: { 'shop.com': { standDown: autoPause('auto-reloads'), banners: autoPause('auto-banner-loop') } } },
+      reasons: [{ reason: 'auto-reloads', until, shown: false }, { reason: 'auto-banner-loop', until, shown: false }],
+      actions: [['auto-reloads', 'keep-paused'], ['auto-reloads', 'turn-back-on'], ['auto-banner-loop', 'turn-back-on']],
+    },
+    {
+      local: { autoPauses: { 'shop.com': { standDown: autoPause('auto-redirect-loop'), banners: autoPause('auto-page-covered') } } },
+      reasons: [{ reason: 'auto-redirect-loop', until, shown: false }, { reason: 'auto-page-covered', until, shown: false }],
+      actions: [
+        ['auto-redirect-loop', 'keep-paused'], ['auto-redirect-loop', 'turn-back-on'], ['auto-redirect-loop', 'clear-and-reload'],
+        ['auto-page-covered', 'turn-back-on'],
+      ],
+    },
+    {
+      local: { autoPauses: { 'shop.com': { banners: autoPause('auto-page-locked') } } },
+      reasons: [{ reason: 'auto-page-locked', until, shown: false }],
+      actions: [['auto-page-locked', 'turn-back-on']],
+    },
+    {
+      url: LOGIN_RETURN,
+      session: { holds: signinHold('shop.com') },
+      reasons: [{ reason: 'signin-page', until: null, structural: true }, { reason: 'signin-hold', until: T0 + 15 * MIN }],
+      actions: [['signin-page', 'not-signing-in'], ['signin-hold', 'not-signing-in']],
+    },
+    {
+      // A call that ended a second ago, and a capture that stopped then: each holds 60 s more.
+      session: {
+        live: {
+          tabs: { 1: { incognito: false, site: 'shop.com', endedAt: T0 - SEC, frames: {} } },
+          presenting: { signature: '', endedAt: T0 - SEC, ignoredSignature: null },
+        },
+      },
+      reasons: [{ reason: 'live-session', until: T0 + 59 * SEC }, { reason: 'presenting', until: T0 + 59 * SEC }],
+      actions: [['live-session', 'not-in-call'], ['presenting', 'turn-back-on-now']],
+    },
+    {
+      url: 'http://localhost:3000/',
+      reasons: [{ reason: 'local-site', until: null }],
+      actions: [['local-site', 'run-on-local-sites']],
+    },
+    {
+      sync: { preferences: { autoApply: false } },
+      reasons: [{ reason: 'cookies-off-by-you', until: null }],
+      actions: [['cookies-off-by-you', 'turn-on']],
+    },
+  ];
+  for (const c of cases) {
+    const url = c.url || SHOP;
+    const site = url.startsWith('http://localhost') ? 'localhost' : 'shop.com';
+    const h = setup({ tabs: [{ id: 1, url }], records: { 1: recordAt(url, site) }, local: c.local, sync: c.sync, session: c.session });
+    const status = await h.status(1);
+    const label = c.reasons.map((r) => r.reason).join(', ');
+    assert.deepEqual(status.reasons, c.reasons, label);
+    assert.deepEqual(status.actions, c.actions.map(([reason, action]) => ({ reason, action })), label);
+  }
+});
+
+test('the first status that shows an automatic pause stamps it shown; later replies drop keep-paused', async () => {
+  const until = T0 - HOUR + WEEK;
+  const pauses = { 'shop.com': { standDown: autoPause('auto-redirect-loop'), banners: autoPause('auto-page-covered') } };
+  for (const incognito of [false, true]) {
+    const stored = incognito ? { session: { incognitoAutoPauses: pauses } } : { local: { autoPauses: pauses } };
+    const h = setup({ tabs: [{ id: 1, url: SHOP, incognito }], records: { 1: recordAt(SHOP, 'shop.com', { incognito }) }, ...stored });
+    const first = await h.status(1);
+    assert.deepEqual(first.reasons, [
+      { reason: 'auto-redirect-loop', until, shown: false }, { reason: 'auto-page-covered', until, shown: false },
+    ]);
+    assert.deepEqual(first.actions.map((a) => a.action), ['keep-paused', 'turn-back-on', 'clear-and-reload', 'turn-back-on']);
+    // The reply stamped each kind it showed, once (CJBreakage.markShown, PC14).
+    const shownAt = h.clock.now();
+    const stamped = {
+      'shop.com': { standDown: { ...pauses['shop.com'].standDown, shownAt }, banners: { ...pauses['shop.com'].banners, shownAt } },
+    };
+    assert.deepEqual(h.autoPauses(incognito), stamped, incognito ? 'incognito' : 'regular');
+
+    await h.clock.advance(MIN);
+    const later = await h.status(1);
+    assert.deepEqual(later.reasons, [
+      { reason: 'auto-redirect-loop', until, shown: true }, { reason: 'auto-page-covered', until, shown: true },
+    ]);
+    assert.deepEqual(later.actions, [
+      { reason: 'auto-redirect-loop', action: 'turn-back-on' }, { reason: 'auto-redirect-loop', action: 'clear-and-reload' },
+      { reason: 'auto-page-covered', action: 'turn-back-on' },
+    ], 'no keep-paused');
+    assert.deepEqual(h.autoPauses(incognito), stamped, 'stamped once');
+  }
+
+  // A status with no automatic reason stamps nothing; one that shows only the banners kind
+  // stamps only that kind.
+  const quiet = setup({ local: { autoPauses: { 'other.net': { standDown: autoPause('auto-reloads') } } }, records: { 1: recordAt(SHOP, 'shop.com') } });
+  assert.deepEqual(names(await quiet.status(1)), []);
+  assert.equal(quiet.autoPauses()['other.net'].standDown.shownAt, undefined);
+});
+
+test('split view: two tabs sharing a splitViewId give both sites', async () => {
+  const NEWS = 'https://news.org/a';
+  const tabs = [
+    { id: 1, url: SHOP, tab: { index: 1, splitViewId: 7 } },
+    { id: 2, url: NEWS, tab: { index: 0, splitViewId: 7 } },
+    { id: 3, url: 'https://other.net/', tab: { index: 2, splitViewId: -1 } },
+    { id: 4, url: 'https://more.net/', tab: { index: 3, splitViewId: -1 } },
+    // A split whose other pane is in no tab of this window, and a tab from before split view.
+    { id: 5, url: 'https://alone.net/', tab: { index: 4, splitViewId: 9 } },
+    { id: 6, url: 'https://old.net/', tab: { index: 5 } },
+    { id: 7, url: 'https://elsewhere.net/', tab: { index: 0, windowId: 3, splitViewId: 9 } },
+  ];
+  const records = Object.fromEntries(tabs.map((t) => [t.id, recordAt(t.url, new URL(t.url).hostname)]));
+  const h = setup({ tabs, records });
+  const both = { tabs: [{ tabId: 2, site: 'news.org' }, { tabId: 1, site: 'shop.com' }] };
+  assert.deepEqual((await h.status(1)).split, both, 'the panes left to right');
+  assert.deepEqual((await h.status(2)).split, both);
+  for (const id of [3, 5, 6, 7]) assert.equal((await h.status(id)).split, null, `tab ${id}`);
+});
+
+// task-16-additions item 9: the site the status names is the one its reasons are about.
+test("on Chrome's error page after a link from a paused site, the status names the paused site, and Resume ends its pause", async () => {
+  const A = 'https://a.test/page';
+  const ERROR = 'https://b.test/missing';
+  // A link from A failed: Chrome shows its error page at the link's URL, with no commit.
+  const h = setup({ tabs: [{ id: 1, url: ERROR }], records: { 1: recordAt(A, 'a.test') }, sync: { pausedSites: ['a.test'] } });
+  const status = await h.status(1);
+  assert.deepEqual([status.site, status.url, status.paused, names(status)], ['a.test', ERROR, true, ['paused-by-you']]);
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: status.site, incognito: status.incognito }), { ok: true });
+  const after = await h.status(1);
+  assert.deepEqual([after.site, after.paused, names(after)], ['a.test', false, []]);
+  // The decision says which page it was made for.
+  assert.deepEqual((await h.policy(1)).page, { url: A, incognito: false });
 });

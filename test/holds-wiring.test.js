@@ -173,7 +173,7 @@ test('a sign-in URL committed in the top frame holds its site; GET_SITE_STATUS s
     site: 'app.test', url: APP_RETURN, incognito: false, mode: 'stand-down',
     reasons: [{ reason: 'signin-page', until: null, structural: true }, { reason: 'signin-hold', until: at + 15 * MIN }],
     actions: [{ reason: 'signin-page', action: 'not-signing-in' }, { reason: 'signin-hold', action: 'not-signing-in' }],
-    notes: [], paused: false,
+    notes: [], paused: false, split: null,
   });
   assert.deepEqual(await h.held('0'), ['app.test']);
 

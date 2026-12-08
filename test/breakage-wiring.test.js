@@ -37,6 +37,9 @@ const BANNER_STYLE = ['autoconsent-css-rules'];
 const CLEAR = { readyState: 'complete', cover: { covered: false, layerKey: null }, locked: false };
 const COVERED = (layerKey) => ({ ...CLEAR, cover: { covered: true, layerKey } });
 
+// The popup page, as a message's sender: an extension page (RESET_SITE answers only those).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 // A cookie as chrome.cookies reports it.
 const cookie = (name, domain, extra = {}) => ({
   name, value: '1', domain, path: '/', secure: false, httpOnly: false, hostOnly: !domain.startsWith('.'),
@@ -550,14 +553,14 @@ test('RESET_SITE deletes every cookie of the top site in its store, partitions i
   });
   await h.ready();
   await h.commit(1, A_URL);
-  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }), { ok: true });
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }, POPUP), { ok: true });
   assert.deepEqual(h.cookieNames(), [
     'both@widget.example:0', 'both@widget.example:0', 'sid@b.test:0', 'sid@www.a.test:1', 'wid@widget.example:0',
   ]);
   assert.deepEqual(h.autoPauses(), pauses, 'the pause stays');
   assert.deepEqual(h.reloads(), [1]);
   // A tab that is gone: {ok: false}, and nothing is reloaded.
-  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 99 }), { ok: false });
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 99 }, POPUP), { ok: false });
   assert.deepEqual(h.reloads(), [1]);
 });
 
@@ -575,10 +578,39 @@ test("RESET_SITE on Chrome's error page after a redirect loop resets the record'
   // refused, on B. Nothing commits, so the tab's record still shows A.
   h.chrome._.addTab({ ...h.chrome._.tabs.get(1), url: B_URL });
   assert.equal((await h.record(1)).topSite, A);
-  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }), { ok: true });
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }, POPUP), { ok: true });
   assert.deepEqual(h.cookieNames(), ['sid@b.test:0'], "A's cookies go, and B's stay");
   assert.deepEqual(h.autoPauses(), pauses, 'the pause stays');
   assert.deepEqual(h.reloads(), [1]);
+});
+
+// task-16-additions item 8: RESET_SITE, the one message that signs the person out, answers
+// only Cookie Jar's own pages, and acts only where the tab's decision offers Clear and reload.
+test("RESET_SITE refuses a content script's message, and a tab whose site has no automatic pause offering clear-and-reload; it deletes nothing", async () => {
+  const since = T0 - MIN;
+  const h = setup({
+    tabs: [{ id: 1, url: START }, { id: 2, url: START }, { id: 3, url: START }],
+    local: { autoPauses: { [A]: { standDown: { reason: 'auto-redirect-loop', since, until: since + WEEK } }, [B]: { standDown: { reason: 'auto-reloads', since, until: since + WEEK } } } },
+    cookies: [cookie('sid', 'www.a.test'), cookie('sid', 'b.test'), cookie('sid', 'c.test')],
+  });
+  await h.ready();
+  await h.commit(1, A_URL);
+  await h.commit(2, B_URL);
+  await h.commit(3, 'https://c.test/');
+  const all = h.cookieNames();
+  // A page's content script (its sender.url is the page's), a sender with no url, and
+  // another origin's page: refused, though tab 1's site offers clear-and-reload.
+  for (const sender of [h.sender(1), h.sender(2), {}, { url: 'https://evil.test/chrome-extension://cookiejar-test/' }]) {
+    assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }, sender), { ok: false }, JSON.stringify(sender.url));
+  }
+  // From the popup: B's automatic pause offers no clear-and-reload, and C has none.
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 2 }, POPUP), { ok: false });
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 3 }, POPUP), { ok: false });
+  assert.deepEqual(h.cookieNames(), all, 'nothing is deleted');
+  assert.deepEqual(h.reloads(), [], 'nothing is reloaded');
+  // And tab 1, from the popup, is reset.
+  assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }, POPUP), { ok: true });
+  assert.deepEqual(h.cookieNames(), ['sid@b.test:0', 'sid@c.test:0']);
 });
 
 test('events from a prerendering page are ignored until it activates', async () => {
@@ -1350,6 +1382,21 @@ test("a top-frame error sets the tab's title again, forced: Chrome's error page 
   await h.error(1, `${A_URL}/offline`, { error: 'net::ERR_INTERNET_DISCONNECTED' });
   assert.deepEqual(h.titles(1).slice(titles), [PAUSED]);
   assert.equal(h.badges(1).length, badges, 'the badge is left as it is');
+});
+
+// task-16-additions item 9: the title names the site its reasons are about.
+test("on Chrome's error page after a link from a paused site, the title names the paused site, not the one in the address bar", async () => {
+  const h = setup();
+  h.chrome._.addTab({ ...plain(h.chrome._.tabs.get(1)), active: true });
+  await h.commit(1, A_URL);
+  await h.chrome.storage.sync.set({ pausedSites: [A] });
+  await h.clock.advance(500);
+  assert.equal(h.titles(1).at(-1), 'Cookie Jar: Paused on a.test');
+  // A link to B fails: the tab shows Chrome's error page at B's URL, with no commit.
+  h.chrome._.addTab({ ...plain(h.chrome._.tabs.get(1)), url: B_URL });
+  await h.error(1, B_URL, { error: 'net::ERR_NAME_NOT_RESOLVED' });
+  assert.equal(h.titles(1).at(-1), 'Cookie Jar: Paused on a.test');
+  assert.deepEqual((await h.policy(1)).page, { url: A_URL, incognito: false });
 });
 
 test('a hide that blanks the page trips R4 as auto-page-covered', async () => {
