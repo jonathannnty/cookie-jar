@@ -55,6 +55,19 @@ const CookieJarReport = (() => {
     return typeof site === 'string' && site.length <= MAX_SITE && SITE_SHAPE.test(site) ? site : null;
   }
 
+  // The head of a report as fieldsOf makes it: the site only in a site's shape, else "(not
+  // included)"; the title that names it; the version as a word. textOf and buildUrl show the
+  // head of whatever fields they are given this way (OPEN_REPORT hands them the fields a page
+  // sent), so neither ever shows a path, a query or a long title.
+  function headOf(given) {
+    const site = siteShown(given.site);
+    return {
+      title: site ? `Broken site: ${site}` : 'Broken site',
+      site: site || NOT_INCLUDED,
+      version: typeof given.version === 'string' ? word(given.version) : 'unknown',
+    };
+  }
+
   // A time since the first event, floored: +5s, +2m05s, +2h03m.
   function since(ms) {
     const s = Math.max(0, Math.floor(ms / 1000));
@@ -150,12 +163,9 @@ const CookieJarReport = (() => {
   // The report's fields. options: {site (a registrable domain, or null to leave it out),
   // version, whatHappened, includeNames}.
   function fieldsOf(diagnostics, options = {}) {
-    const site = siteShown(options.site);
     const whatHappened = whatOf(options.whatHappened);
     return {
-      title: site ? `Broken site: ${site}` : 'Broken site',
-      site: site || NOT_INCLUDED,
-      version: typeof options.version === 'string' ? word(options.version) : 'unknown',
+      ...headOf(options),
       whatHappened: whatHappened || NOT_GIVEN,
       diagnostics: diagnosticsText(diagnostics, options.includeNames === true),
     };
@@ -167,12 +177,13 @@ const CookieJarReport = (() => {
   // diagnostics in a fenced text block whose fence is longer than any run of backticks in them.
   function textOf(fields) {
     const f = isObject(fields) ? fields : {};
+    const head = headOf(f);
     const diagnostics = text(f.diagnostics);
     const longest = Math.max(0, ...(diagnostics.match(/`+/g) || []).map((run) => run.length));
     const fence = '`'.repeat(Math.max(3, longest + 1));
     return [
-      `Site: ${text(f.site)}`,
-      `Version: ${text(f.version)}`,
+      `Site: ${head.site}`,
+      `Version: ${head.version}`,
       '',
       'What happened:',
       text(f.whatHappened),
@@ -217,11 +228,12 @@ const CookieJarReport = (() => {
     return start ? `${start}\n${TRUNCATED}` : TRUNCATED;
   }
 
-  // The link to the issue form, with the fields as its parameters, 6,000 characters at most:
-  // past that, the diagnostics are cut at a line; when even "[truncated]" in their place does
-  // not fit beside what happened, it is cut too.
+  // The link to the issue form, with the fields as its parameters (the head as headOf shows
+  // it), 6,000 characters at most: past that, the diagnostics are cut at a line; when even
+  // "[truncated]" in their place does not fit beside what happened, it is cut too.
   function buildUrl(fields) {
-    const f = isObject(fields) ? fields : {};
+    const given = isObject(fields) ? fields : {};
+    const f = { ...given, ...headOf(given) };
     const whole = linkOf(f, f.whatHappened, f.diagnostics);
     if (whole.length <= MAX_URL) return whole;
     const diagnostics = cut(f.diagnostics, MAX_URL - linkOf(f, f.whatHappened, '').length, { atLine: true });

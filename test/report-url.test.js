@@ -272,3 +272,29 @@ test('buildUrl uses the field ids site, version, what-happened and diagnostics, 
     assert.equal(hugeParams.title, 'Broken site: example.co.uk');
   }
 });
+
+// OPEN_REPORT hands textOf and buildUrl the fields a page sent, not ones fieldsOf just made:
+// whatever they hold, the site shows only in a site's shape and the title follows it, the
+// version is a word, and the link stays within 6,000 characters.
+test('textOf and buildUrl show the site, its title and the version only as fieldsOf makes them, whatever fields they are given', () => {
+  const made = plain(R.fieldsOf(DIAGNOSTICS, OPTIONS));
+  const given = {
+    ...made,
+    title: `Broken site: example.co.uk/cart?session=SECRET ${'t'.repeat(20000)}`,
+    site: 'example.co.uk/cart?session=SECRET',
+    version: `1.1.2 ${'v'.repeat(20000)}`,
+  };
+  const text = R.textOf(given);
+  assert.ok(text.startsWith('Site: (not included)\nVersion: 1.1.2-vvvv'), text.slice(0, 80));
+  assert.equal(text.includes('SECRET'), false);
+  assert.ok(text.split('\n')[1].length <= 'Version: '.length + 40, 'the version is a word');
+
+  const link = R.buildUrl(given);
+  assert.ok(link.length <= 6000, `${link.length} characters`);
+  const params = paramsOf(link);
+  assert.deepEqual([params.title, params.site, params.version], ['Broken site', '(not included)', `1.1.2-${'v'.repeat(34)}`]);
+  assert.equal(link.includes('SECRET'), false);
+  // The fields fieldsOf made come out as they went in.
+  assert.deepEqual(paramsOf(R.buildUrl(made)).title, 'Broken site: example.co.uk');
+  assert.ok(R.textOf(made).startsWith('Site: example.co.uk\nVersion: 1.1.2\n'));
+});
