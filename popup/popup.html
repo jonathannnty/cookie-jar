@@ -104,8 +104,31 @@
     <div class="settings-footer">
       <button type="button" class="btn btn-save" id="btnSheetPause">Pause on this site</button>
       <button type="button" class="btn btn-save" id="btnSheetReload">Reload page</button>
+      <button type="button" class="btn btn-cancel" id="btnSheetReport">Report this site</button>
       <button type="button" class="btn btn-cancel" id="btnSheetCancel">Cancel</button>
       <button type="button" class="btn btn-cancel" id="btnSheetDone">Done</button>
+    </div>
+  </dialog>
+
+  <!-- ══ "Report this site" sheet (non-modal, over the one above): the report's exact text,
+         as the worker builds it (BUILD_REPORT). Nothing leaves the browser until the person
+         picks a route: Open on GitHub (after a second step), Send privately or Copy. ══ -->
+  <dialog class="settings-overlay report-sheet" id="reportSheet" aria-labelledby="reportTitle">
+    <div class="settings-inner report-inner">
+      <div class="report-head">
+        <h2 class="report-title" id="reportTitle">Report this site</h2>
+        <button type="button" class="status-link" id="btnReportBack">Back</button>
+      </div>
+      <pre class="report-preview" id="reportPreview" tabindex="0" role="region" aria-label="Report preview"></pre>
+      <label class="report-check" id="reportSiteRow"><input type="checkbox" id="reportSite"><span id="reportSiteLabel"></span></label>
+      <label class="report-check"><input type="checkbox" id="reportNames"><span>Include cookie names</span></label>
+      <label class="report-what" for="reportWhat">What happened (optional)</label>
+      <textarea class="report-what-box" id="reportWhat" rows="2" maxlength="1000"></textarea>
+    </div>
+    <div class="settings-footer report-buttons">
+      <button type="button" class="btn btn-save" id="btnReportGithub">Open on GitHub</button>
+      <button type="button" class="btn btn-cancel" id="btnReportPrivate">Send privately</button>
+      <button type="button" class="btn btn-cancel" id="btnReportCopy">Copy</button>
     </div>
   </dialog>
 

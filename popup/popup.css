@@ -694,6 +694,80 @@ body {
 }
 .settings-footer .btn { flex: 1; }
 
+/* "Report this site": the sheet's look, over it, opaque so the sheet under it does not show
+   through. The preview scrolls in its own box and wraps its lines, so nothing scrolls
+   sideways (G5). */
+.report-sheet { background: rgb(250,240,220); }
+.report-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 8px;
+}
+.report-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.report-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--c-fg);
+}
+.report-preview {
+  flex: none;
+  max-height: 104px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--c-fg);
+  background: rgba(255,248,238,0.9);
+  border: 1px solid rgba(102,87,71,0.35);
+  border-radius: 8px;
+}
+.report-check,
+.report-what {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
+}
+.report-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.report-check input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--c-primary);
+}
+.report-what-box {
+  min-height: 38px;
+  padding: 4px 6px;
+  resize: none;
+  font-family: var(--font);
+  font-size: 12.5px;
+  color: var(--c-fg);
+  background: #fffaf2;
+  border: 1px solid rgba(102,87,71,0.35);
+  border-radius: 8px;
+}
+.report-preview:focus-visible,
+.report-what-box:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 1px;
+}
+.report-buttons { gap: 6px; padding: 8px 14px; }
+.report-buttons .btn { flex: 1 1 auto; padding: 8px 6px; font-size: 13px; }
+
 /* The questions (popup/ask.js): the sheet's look, in the top layer. Long answers wrap. */
 .ask-sheet::backdrop { background: transparent; }
 .ask-text {

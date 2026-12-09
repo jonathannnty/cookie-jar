@@ -647,8 +647,8 @@ const sheet = byId('brokenSheet');
 byId('brokenText').after(make('div', { className: 'status-notes', id: 'sheetNotes' }));
 const SHEET_STEPS = {
   ask: ['btnSheetPause', 'btnSheetCancel'],
-  paused: ['btnSheetReload', 'btnSheetDone'],
-  'not-acting': ['btnSheetDone'],
+  paused: ['btnSheetReload', 'btnSheetReport', 'btnSheetDone'],
+  'not-acting': ['btnSheetReport', 'btnSheetDone'],
 };
 // The tab the sheet is about, as it opened: {site, incognito}.
 let sheetTab = null;
@@ -700,10 +700,107 @@ byId('btnSheetReload').addEventListener('click', () => bg({ type: 'RELOAD_TAB', 
 byId('btnSheetCancel').addEventListener('click', closeSheet);
 byId('btnSheetDone').addEventListener('click', closeSheet);
 
-// Escape closes the sheet, or else the info popover.
+// ── "Report this site" ───────────────────────────────
+// A non-modal sheet over "Something broken?": the report's exact text, as the worker
+// builds it (BUILD_REPORT), built again at each change of its boxes or text. Nothing leaves
+// the browser until the person picks a route: Open on GitHub (after a second step), Send
+// privately (the full page's contact form, filled in) or Copy, each with the text the
+// preview shows. Back or Escape returns.
+const reportSheet = byId('reportSheet');
+let lastBuild = Promise.resolve(null); // the latest BUILD_REPORT's: only its reply shows
+
+// The report as the boxes and the text say now: shown, and resolved with; null when a
+// later build takes its place, or the worker does not answer.
+function buildReport() {
+  const build = bg({
+    type: 'BUILD_REPORT', tabId, includeSite: byId('reportSite').checked,
+    includeNames: byId('reportNames').checked, whatHappened: byId('reportWhat').value,
+  }).then((reply) => {
+    if (build !== lastBuild) return null;
+    if (!reply) toast(NO_REPLY);
+    else byId('reportPreview').textContent = reply.text;
+    return reply || null;
+  });
+  lastBuild = build;
+  return build;
+}
+
+// The fields of the text the preview shows, once the latest build shows (a build started
+// meanwhile is waited for too); null when the worker gave none.
+async function previewed() {
+  let build;
+  do { build = lastBuild; await build; } while (build !== lastBuild);
+  return (await build)?.fields ?? null;
+}
+
+// The site's box starts ticked for a public site only: a local or private host is left
+// out unless the person ticks it (F7). With no site, there is no box.
+byId('btnSheetReport').addEventListener('click', async () => {
+  byId('reportSite').checked = false;
+  byId('reportNames').checked = false;
+  byId('reportWhat').value = '';
+  const first = await buildReport();
+  if (!first) return;
+  byId('reportSiteRow').classList.toggle('hidden', !first.site);
+  byId('reportSiteLabel').textContent = first.site ? `Include the site (${first.site})` : '';
+  byId('reportSite').checked = Boolean(first.site) && first.isPublic;
+  if (byId('reportSite').checked && !await buildReport()) return;
+  reportSheet.show();
+  byId('reportPreview').focus();
+});
+
+for (const id of ['reportSite', 'reportNames']) byId(id).addEventListener('change', buildReport);
+byId('reportWhat').addEventListener('input', buildReport);
+
+function closeReport() {
+  reportSheet.close();
+  byId('btnSheetReport').focus();
+}
+byId('btnReportBack').addEventListener('click', closeReport);
+
+// OPEN_REPORT with the fields of the text the preview shows.
+async function openReport(route, fields) {
+  const reply = await bg({ type: 'OPEN_REPORT', tabId, route, fields });
+  toast(reply && reply.ok ? 'Opened in a new tab.' : NO_REPLY);
+}
+
+// GitHub only after the second step says the report becomes a public issue (D-16).
+byId('btnReportGithub').addEventListener('click', async () => {
+  const fields = await previewed();
+  if (!fields) return;
+  const answer = await CookieJarAsk.ask('This becomes a public issue under your GitHub account.', [
+    { label: 'Continue to GitHub', value: 'github', main: true },
+    { label: 'Back', value: null },
+  ]);
+  if (answer === 'github') await openReport('github', fields);
+});
+
+byId('btnReportPrivate').addEventListener('click', async () => {
+  const fields = await previewed();
+  if (fields) await openReport('private', fields);
+});
+
+// Copy, from the click. Where the clipboard refuses, the preview's text is selected instead.
+byId('btnReportCopy').addEventListener('click', async () => {
+  const preview = byId('reportPreview');
+  try {
+    await navigator.clipboard.writeText(preview.textContent);
+    toast('Copied.');
+  } catch {
+    preview.focus();
+    getSelection().selectAllChildren(preview);
+    toast('Select the text and press Ctrl+C to copy.');
+  }
+});
+
+// Escape closes the report sheet, else the sheet, else the info popover. A question
+// (CookieJarAsk) open on top takes its own Escape.
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
-  if (sheet.open) {
+  if (event.key !== 'Escape' || byId('askSheet').open) return;
+  if (reportSheet.open) {
+    event.preventDefault();
+    closeReport();
+  } else if (sheet.open) {
     event.preventDefault();
     closeSheet();
   } else if (popover.classList.contains('visible')) {

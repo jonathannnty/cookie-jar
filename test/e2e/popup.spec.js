@@ -18,11 +18,38 @@ const ROW_LABELS = ['Auto-reject banners', 'Block trackers & ads', 'Keep site pr
 let server;
 let ctx;
 
+// Every request for GitHub or Formspree that the browser makes, from any tab or worker, as it
+// was made: {url, method, body}. Each is answered 200 with an empty page, so nothing leaves
+// the machine, and the report scenarios check what is sent, and when. The browser's own
+// interception does it (CDP Fetch on the browser target), not context.route: a route misses
+// the first request of a tab the extension opens in the background, and can miss one it
+// opens in front.
+const OUTSIDE = ['https://github.com/*', 'https://formspree.io/*'];
+const outside = [];
+const bodyOf = (request) => request.postData
+  ?? (request.postDataEntries || []).map((entry) => Buffer.from(entry.bytes || '', 'base64').toString('utf8')).join('');
+async function recordOutside() {
+  const cdp = await ctx.context.browser().newBrowserCDPSession();
+  cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
+    outside.push({ url: request.url, method: request.method, body: bodyOf(request) });
+    cdp.send('Fetch.fulfillRequest', {
+      requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }], body: '',
+    }).catch(() => {}); // the tab may be gone
+  });
+  await cdp.send('Fetch.enable', { patterns: OUTSIDE.map((urlPattern) => ({ urlPattern })) });
+}
+
 before(async () => {
   server = await startServer();
-  ctx = await launch({ extensionDir: await prepareExtension() });
+  ctx = await launch({
+    extensionDir: await prepareExtension(),
+    // The harness's own rule for *.test (Chrome keeps the last of the flag), and GitHub and
+    // Formspree never found: a request the interception missed fails in the browser.
+    args: ['--host-resolver-rules=MAP *.test 127.0.0.1, MAP github.com ~NOTFOUND, MAP formspree.io ~NOTFOUND'],
+  });
   // The first-open view has been answered (popup-first-open shows it).
   await setNotices({ firstOpen: 'shown' });
+  await recordOutside();
 });
 
 after(async () => {
@@ -192,6 +219,54 @@ async function answer(popup, label) {
   await popup.locator('#askSheet[open]').waitFor({ state: 'hidden' });
 }
 
+// The report sheet as it shows: its preview's text, the site box (shown, its label, ticked)
+// and the names box (ticked).
+const reportOf = (popup) => popup.evaluate(() => ({
+  preview: document.getElementById('reportPreview').textContent,
+  siteShown: !document.getElementById('reportSiteRow').classList.contains('hidden'),
+  siteLabel: document.getElementById('reportSiteLabel').textContent,
+  site: document.getElementById('reportSite').checked,
+  names: document.getElementById('reportNames').checked,
+}));
+
+// Resolves once the report's preview matches pattern (a line of it, with ^ and $).
+const waitForPreview = (popup, pattern) => popup.waitForFunction(
+  (source) => new RegExp(source, 'm').test(document.getElementById('reportPreview').textContent), pattern.source, { polling: 50 },
+);
+
+// "Report this site" from the state the popup shows: Something broken?, its Pause on this
+// site when it asks that first, then Report this site; resolves once the report sheet shows
+// its preview.
+async function openReport(popup) {
+  await popup.click('#btnBroken');
+  if (await popup.locator('#btnSheetPause').isVisible()) await popup.click('#btnSheetPause');
+  await popup.click('#btnSheetReport');
+  await popup.locator('#reportSheet[open]').waitFor();
+  await waitForPreview(popup, /^Version: /);
+}
+
+// The person's pause of site ends, and nothing else: no automatic pause, as RESUME_SITE's
+// would.
+const unpause = (site) => ctx.sw.evaluate((s) => CJPauses.resume(s, false), site);
+
+// Report reached from the state the popup shows (G1): resolves with the report as it showed
+// (reportOf) once Back and Done have closed the sheets, and a pause the sheet made is undone,
+// so that the state shows again. With reason, the report's policy names it.
+async function reachReport(popup, site, reason) {
+  const pausedBefore = (await pausedSites()).includes(site);
+  try {
+    await openReport(popup);
+    const shown = await reportOf(popup);
+    assert.match(shown.preview, /^Version: \d+\.\d+\.\d+$/m);
+    if (reason) assert.match(shown.preview, new RegExp(`^\\+\\S+ mode \\w+, auto-reject (?:on|off), policy .*\\b${reason}\\b`, 'm'));
+    await popup.click('#btnReportBack');
+    await popup.click('#btnSheetDone');
+    return shown;
+  } finally {
+    if (!pausedBefore) await unpause(site);
+  }
+}
+
 // A row's switch, as the person clicks it.
 const toggleOf = (popup, id) => popup.locator(`#rows .cookie-toggle:has(#tog-${id})`);
 
@@ -262,12 +337,18 @@ test('popup-states: active, then paused by the ‖ button, then [Resume] gives A
   assert.equal(await pauseShown(popup), true);
   await page.waitForFunction(() => !document.querySelector('style#autoconsent-css-rules'), null, { timeout: 5000 });
   await assertFits(popup, 'paused');
+  // Report, from the paused state: the sheet opens at its second step.
+  await reachReport(popup, 'cwarn.test', 'paused-by-you');
 
   await action(popup, 'Resume').click();
   await waitForStatus(popup, ['Active here']);
   await waitForToast(popup, 'Done.');
   assert.deepEqual(await pausedSites(), []);
   assert.equal(await pauseShown(popup), false);
+  // Report, from Active here (G1); the pause the sheet asks for first is undone after.
+  await reachReport(popup, 'cwarn.test', 'active');
+  await waitForStatus(popup, ['Active here']);
+  assert.deepEqual(await pausedSites(), []);
 });
 
 test('popup-states: a local site stands down, and [Run on local sites] turns the switch on', { timeout: 90000 }, async (t) => {
@@ -275,13 +356,20 @@ test('popup-states: a local site stands down, and [Run on local sites] turns the
   const { page } = await openPage(t, 'localhost', '/cwarn.html');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Local site: Cookie Jar stays out of the way']);
+  // Report, from this state (G1). A local site is not public: its box starts unticked, and
+  // the report leaves it out (F7).
+  const report = await reachReport(popup, 'localhost', 'local-site');
+  assert.deepEqual([report.siteShown, report.siteLabel, report.site], [true, 'Include the site (localhost)', false]);
+  assert.match(report.preview, /^Site: \(not included\)$/m);
+  assert.doesNotMatch(report.preview, /localhost/);
+  await waitForStatus(popup, ['Local site: Cookie Jar stays out of the way']);
   assert.equal((await prefs()).runOnLocalSites, false);
   await action(popup, 'Run on local sites').click();
   await popup.waitForFunction(() => document.getElementById('toast').textContent === 'On for local sites. Reload the tab to apply.');
   assert.equal((await prefs()).runOnLocalSites, true);
 });
 
-test("popup-states: a chrome:// page shows Cookie Jar doesn't run there, and its sheet offers only Done", { timeout: 90000 }, async (t) => {
+test("popup-states: a chrome:// page shows Cookie Jar doesn't run there, and its sheet offers only Report this site", { timeout: 90000 }, async (t) => {
   const tab = await ctx.sw.evaluate(() => chrome.tabs.create({ url: 'chrome://version', active: true }));
   t.after(() => ctx.sw.evaluate((id) => chrome.tabs.remove(id), tab.id));
   const popup = await openPopup(t);
@@ -291,7 +379,16 @@ test("popup-states: a chrome:// page shows Cookie Jar doesn't run there, and its
 
   await popup.click('#btnBroken');
   assert.equal(await popup.locator('#brokenText').textContent(), 'Cookie Jar is not acting on this page.');
-  assert.deepEqual(await visibleSheetButtons(popup), ['Done']);
+  assert.deepEqual(await visibleSheetButtons(popup), ['Report this site', 'Done']);
+  // The report has no site to include: its box does not show.
+  await popup.click('#btnSheetReport');
+  await popup.locator('#reportSheet[open]').waitFor();
+  await waitForPreview(popup, /^Version: /);
+  const report = await reportOf(popup);
+  assert.equal(report.siteShown, false, 'no site box');
+  assert.match(report.preview, /^Site: \(not included\)$/m);
+  await popup.click('#btnReportBack');
+  assert.equal(await focusedId(popup), 'btnSheetReport');
   await popup.click('#btnSheetDone');
   assert.equal(await popup.locator('#brokenSheet').isVisible(), false);
 
@@ -312,6 +409,8 @@ test('popup-states: a tab waiting after an update, and [Reload this tab] reloads
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Cookie Jar just updated: waiting for this tab']);
   assert.deepEqual(await dotsOf(popup), ['status-dot--stand-down']);
+  await reachReport(popup, 'waiting.test', 'tab-unknown');
+  await waitForStatus(popup, ['Cookie Jar just updated: waiting for this tab']);
   const reloaded = page.waitForEvent('load');
   await action(popup, 'Reload this tab').click();
   await reloaded;
@@ -330,6 +429,8 @@ test('popup-states: with auto-reject off, a paused site reads "Paused on cwarn.t
   await popup.click('#btnPause');
   await waitForStatus(popup, ['Paused on cwarn.test', 'Banners left to you on all sites']);
   await assertFits(popup, 'paused, auto-reject off');
+  const report = await reachReport(popup, 'cwarn.test', 'paused-by-you');
+  assert.match(report.preview, /^\+\S+ mode \w+, auto-reject off, /m);
 });
 
 test('popup-states: while a tab waits for content.js, the status line follows its record', { timeout: 90000 }, async (t) => {
@@ -445,6 +546,10 @@ test('popup-states: a page left covered shows its automatic pause, and [Turn bac
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Banner handling off here: page looked blocked']);
   assert.deepEqual(await dotsOf(popup), ['status-dot--banners-off']);
+  // Report, from this state: the report has the automatic pause among its events.
+  const report = await reachReport(popup, 'overlay.test', 'auto-page-covered');
+  assert.match(report.preview, /^\+\S+ auto-pause auto-page-covered$/m);
+  await waitForStatus(popup, ['Banner handling off here: page looked blocked']);
   await action(popup, 'Turn back on').click();
   await waitForStatus(popup, ['Active here']);
   assert.equal(await autoPause(), null, 'the automatic pause is gone');
@@ -476,6 +581,8 @@ test("popup-states: the person's banners off on a site, synced in while the popu
   await page.waitForFunction(() => !document.querySelector('style#autoconsent-css-rules'), null, { timeout: 5000 });
   assert.equal(await page.locator('#cwarn-box').isVisible(), true, 'the banner shows again');
   await assertFits(popup, 'site-banners-off-by-you');
+  await reachReport(popup, 'boff.test', 'site-banners-off-by-you');
+  await waitForStatus(popup, ['Banners left to you on this site']);
 
   await action(popup, 'Turn back on').click();
   await waitForStatus(popup, ['Active here']);
@@ -495,6 +602,10 @@ test('popup-states: "N blocked" counts the deletions on the tab', { timeout: 900
   const popup = await openPopup(t, page);
   await popup.waitForFunction(() => document.getElementById('siteLabel').textContent !== '');
   assert.equal(await popup.locator('#siteLabel').textContent(), 'count.test · 2 blocked');
+  // Report, from this state: it counts the same two deletions, and names no cookie.
+  const report = await reachReport(popup, 'count.test', 'active');
+  assert.match(report.preview, /^Deleted cookies in the last 10 minutes: 2$/m);
+  assert.doesNotMatch(report.preview, /_fbp|_gcl_au/);
 });
 
 test('popup-rows: each row writes its setting for all sites; [Turn on] and the trackers row reach the open page', { timeout: 90000 }, async (t) => {
@@ -609,7 +720,7 @@ test('popup-states: [Run on local sites] and [Turn on] that cannot be stored say
   }
 });
 
-test('popup-broken-flow: Something broken? pauses the site live, then offers Reload page and Done', { timeout: 90000 }, async (t) => {
+test('popup-broken-flow: Something broken? pauses the site live, then offers Reload page, Report this site and Done', { timeout: 90000 }, async (t) => {
   t.after(() => resume('broken.test'));
   const { page, tabId } = await openPage(t, 'broken.test', '/cwarn.html');
   assert.equal(await hasEngineStyle(page), true, 'the engine hid the banner');
@@ -641,7 +752,7 @@ test('popup-broken-flow: Something broken? pauses the site live, then offers Rel
   assert.equal(await page.locator('#cwarn-box').isVisible(), true, 'the banner is back');
   assert.equal(await page.evaluate(() => window.__loaded), 'before', 'the page did not reload');
   assert.equal(await popup.locator('#brokenText').textContent(), 'Paused on broken.test');
-  assert.deepEqual(await visibleSheetButtons(popup), ['Reload page', 'Done']);
+  assert.deepEqual(await visibleSheetButtons(popup), ['Reload page', 'Report this site', 'Done']);
   await waitForStatus(popup, ['Paused on broken.test']);
 
   // Reload page reloads the scenario's tab.
@@ -654,6 +765,177 @@ test('popup-broken-flow: Something broken? pauses the site live, then offers Rel
   await popup.click('#btnSheetDone');
   assert.equal(await popup.locator('#brokenSheet').isVisible(), false, 'Done closes it');
   assert.equal(await focusedId(popup), 'btnBroken');
+});
+
+// ── Reporting (F3, F7; spec 5.10) ───────────────────────────────────────
+
+// The tabs Chrome has open now: {url, active} each, the URL a tab is loading if it has none yet.
+const tabsNow = () => ctx.sw.evaluate(async () => (await chrome.tabs.query({}))
+  .map((tab) => ({ url: tab.url || tab.pendingUrl || '', active: tab.active })));
+const FULL_PAGE_REPORT = /\/fullpage\/fullpage\.html\?panel=contact&report=1&from=\d+$/;
+const ISSUE_FORM = 'https://github.com/jonathannnty/cookie-jar/issues/new?';
+// The recorded requests whose URL starts with prefix.
+const outsideTo = (prefix) => outside.filter((request) => request.url.startsWith(prefix));
+
+// The next page that opens with a URL matching pattern.
+const nextPage = (pattern) => ctx.context.waitForEvent('page', { predicate: (p) => pattern.test(p.url()), timeout: 10000 });
+
+test('popup-broken-flow (F3, F7): Report this site shows the exact text and sends nothing; GitHub opens only after [Continue to GitHub], the contact form sends only when submitted, and Copy copies the text', { timeout: 120000 }, async (t) => {
+  t.after(() => resume('reported.test'));
+  // The page's _gcl_au and _fbp go after their grace: the report counts them.
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url('reported.test', '/trackers.html?q=secret'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  await waitForState(ctx.sw, tabId, () => ctx.sw.evaluate((id) => CJTabs.blockedCount(id) === 2, tabId), { timeout: 20000 });
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  // What the popup asks of the network, outside the extension, from now on.
+  const asked = [];
+  popup.on('request', (request) => { if (!request.url().startsWith('chrome-extension://')) asked.push(request.url()); });
+  outside.length = 0;
+  const tabsBefore = await tabsNow();
+
+  // Something broken?, Pause on this site, then Report this site: the report as it would be
+  // sent. The site is public, so its box starts ticked; the names box does not.
+  await popup.click('#btnBroken');
+  await popup.click('#btnSheetPause');
+  await popup.click('#btnSheetReport');
+  await popup.locator('#reportSheet[open]').waitFor();
+  await waitForPreview(popup, /^Version: /);
+  let report = await reportOf(popup);
+  assert.deepEqual([report.siteShown, report.siteLabel, report.site, report.names], [true, 'Include the site (reported.test)', true, false]);
+  assert.match(report.preview, /^Site: reported\.test\nVersion: \d+\.\d+\.\d+\n\nWhat happened:\n\(not given\)\n\nDiagnostics:\n```text\nEvents \(time since the first\):\n/);
+  assert.match(report.preview, /^Version: 1\.1\.2$/m);
+  assert.match(report.preview, /^\+0s mode simple, auto-reject on, policy active$/m);
+  assert.match(report.preview, /^\+\S+ mode simple, auto-reject on, policy paused-by-you$/m);
+  assert.match(report.preview, /^Deleted cookies in the last 10 minutes: 2$/m);
+  assert.doesNotMatch(report.preview, /_fbp|_gcl_au|trackers\.html|secret/, 'no cookie name, path or query');
+  assert.equal(await focusedId(popup), 'reportPreview');
+  assert.deepEqual([asked, outside, await tabsNow()], [[], [], tabsBefore], 'nothing asked of the network, nothing opened');
+
+  // Each box and the text change the preview: the names, then the site left out, then put back.
+  await popup.check('#reportNames');
+  await waitForPreview(popup, /^Cookie names \(2\):\n_fbp\n_gcl_au\n```$/);
+  await popup.uncheck('#reportSite');
+  await waitForPreview(popup, /^Site: \(not included\)$/);
+  assert.doesNotMatch((await reportOf(popup)).preview, /reported\.test/);
+  await popup.check('#reportSite');
+  await waitForPreview(popup, /^Site: reported\.test$/);
+  await popup.fill('#reportWhat', 'The basket stays empty.');
+  await waitForPreview(popup, /^What happened:\nThe basket stays empty\.$/);
+  report = await reportOf(popup);
+
+  // Copy: the clipboard takes the text as the preview shows it, with no clipboardWrite
+  // permission (the real writeText, watched). Where it refuses, the text is selected for
+  // Ctrl+C instead.
+  await popup.evaluate(() => {
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = (text) => { window.copied = text; return write(text); };
+  });
+  await popup.click('#btnReportCopy');
+  await waitForToast(popup, 'Copied.');
+  assert.equal(await popup.evaluate(() => window.copied), report.preview);
+  await popup.evaluate(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
+  });
+  await popup.click('#btnReportCopy');
+  await waitForToast(popup, 'Select the text and press Ctrl+C to copy.');
+  assert.equal(await popup.evaluate(() => getSelection().toString()), report.preview, 'the whole text is selected');
+  assert.equal(await focusedId(popup), 'reportPreview');
+  assert.deepEqual([asked, outside, await tabsNow()], [[], [], tabsBefore], 'still nothing asked or opened');
+
+  // Open on GitHub asks first; Back leaves the report as it is, and nothing reaches GitHub.
+  await popup.click('#btnReportGithub');
+  assert.deepEqual(await askOf(popup), ['This becomes a public issue under your GitHub account.', 'Continue to GitHub', 'Back']);
+  assert.deepEqual([outside, await tabsNow()], [[], tabsBefore], 'nothing reaches GitHub while it asks');
+  await answer(popup, 'Back');
+  assert.equal(await popup.locator('#reportSheet').isVisible(), true, 'the report stays');
+  assert.equal(await focusedId(popup), 'btnReportGithub');
+  assert.deepEqual([outside, await tabsNow()], [[], tabsBefore], 'nothing reaches GitHub after Back');
+
+  // Continue to GitHub: one request, for the issue form with the text the preview shows, in a
+  // tab in front (the reported tab is neither live nor fullscreen).
+  await popup.click('#btnReportGithub');
+  const issueOpened = nextPage(/^https:\/\/github\.com\//);
+  await answer(popup, 'Continue to GitHub');
+  const issue = await issueOpened;
+  t.after(() => issue.close());
+  await until('the issue form is asked for', async () => outsideTo(ISSUE_FORM).length > 0);
+  await waitForToast(popup, 'Opened in a new tab.');
+  assert.equal(outsideTo(ISSUE_FORM).length, 1, JSON.stringify(outside));
+  assert.deepEqual(outsideTo('https://formspree.io/'), []);
+  const { url, method } = outsideTo(ISSUE_FORM)[0];
+  assert.equal(method, 'GET');
+  assert.ok(url.length <= 6000, `the URL is ${url.length} characters`);
+  const link = new URL(url);
+  assert.equal(link.origin + link.pathname, 'https://github.com/jonathannnty/cookie-jar/issues/new');
+  const params = Object.fromEntries(link.searchParams);
+  assert.deepEqual(Object.keys(params), ['template', 'title', 'site', 'version', 'what-happened', 'diagnostics']);
+  assert.deepEqual([params.template, params.title, params.site, params.version, params['what-happened']],
+    ['broken-site.yml', 'Broken site: reported.test', 'reported.test', '1.1.2', 'The basket stays empty.']);
+  assert.ok(report.preview.includes(`\`\`\`text\n${params.diagnostics}\n\`\`\``), 'the diagnostics are the ones previewed');
+  assert.match(params.diagnostics, /^Cookie names \(2\):\n_fbp\n_gcl_au$/m);
+  assert.ok((await tabsNow()).some((tab) => /^https:\/\/github\.com\//.test(tab.url) && tab.active), 'the issue form is in front');
+
+  // Send privately: the full page's contact form, with the previewed text in it. Nothing is
+  // sent until the form is.
+  outside.length = 0;
+  const fullOpened = nextPage(FULL_PAGE_REPORT);
+  await popup.click('#btnReportPrivate');
+  const full = await fullOpened;
+  t.after(() => full.close());
+  assert.ok(full.url().endsWith(`&from=${tabId}`), full.url());
+  await full.waitForFunction(() => document.getElementById('cfMessage').value !== '', null, { polling: 50 });
+  assert.equal(await full.locator('#contactPanel').isVisible(), true);
+  assert.equal(await full.inputValue('#cfSubject'), 'Broken site report');
+  assert.equal(await full.inputValue('#cfMessage'), report.preview);
+  assert.equal(await ctx.sw.evaluate(async () => (await chrome.storage.session.get('reportDraft')).reportDraft), undefined,
+    'the draft is taken once');
+  await sleep(500);
+  assert.deepEqual(outsideTo('https://formspree.io/'), [], 'nothing sent before the form is');
+  await full.fill('#cfName', 'Sam');
+  await full.fill('#cfEmail', 'sam@example.com');
+  await full.click('#recaptchaCheck');
+  await full.click('#contactSubmit');
+  await until('the form is sent', async () => outsideTo('https://formspree.io/').length > 0);
+  const sent = outsideTo('https://formspree.io/');
+  assert.equal(sent.length, 1, JSON.stringify(sent));
+  assert.equal(sent[0].method, 'POST');
+  assert.ok(sent[0].body.includes('Broken site report') && sent[0].body.includes('Site: reported.test'), 'the form sends the report');
+  assert.deepEqual(asked, [], 'the popup itself asked nothing of the network');
+});
+
+test('popup-broken-flow (F3): while the reported tab is fullscreen, GitHub and the contact form each open in the background, and the tab stays fullscreen', { timeout: 90000 }, async (t) => {
+  t.after(() => resume('exam.test'));
+  const { page, tabId } = await openPage(t, 'exam.test', '/live/exam.html', { settled: false });
+  await page.click('#start');
+  await page.waitForFunction(() => Boolean(document.fullscreenElement));
+  await until('the tab is live-session', async () => (await reasonsFor(tabId)).includes('live-session'));
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Call or fullscreen: holding still']);
+  await openReport(popup);
+  outside.length = 0;
+
+  await popup.click('#btnReportGithub');
+  const issueOpened = nextPage(/^https:\/\/github\.com\//);
+  await answer(popup, 'Continue to GitHub');
+  const issue = await issueOpened;
+  t.after(() => issue.close());
+  const fullOpened = nextPage(FULL_PAGE_REPORT);
+  await popup.click('#btnReportPrivate');
+  const full = await fullOpened;
+  t.after(() => full.close());
+  await full.waitForFunction(() => document.getElementById('cfMessage').value !== '', null, { polling: 50 });
+
+  const opened = (await tabsNow()).filter((tab) => /^https:\/\/github\.com\//.test(tab.url) || FULL_PAGE_REPORT.test(tab.url));
+  assert.deepEqual(opened.map((tab) => tab.active), [false, false], JSON.stringify(opened));
+  // The issue form's request, from a tab in the background, is seen too.
+  await until('the issue form is asked for', async () => outsideTo(ISSUE_FORM).length > 0);
+  assert.equal(outsideTo(ISSUE_FORM).length, 1, JSON.stringify(outside));
+  assert.equal(await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId), true, 'the reported tab stays in front');
+  assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), true, 'the tab stays fullscreen');
+  assert.ok((await reasonsFor(tabId)).includes('live-session'), 'the hold stays');
 });
 
 test('popup-typing-note: a banner left alone because the person was typing says so', { timeout: 90000 }, async (t) => {
@@ -786,6 +1068,8 @@ test('popup-states: snoozed, [Resume now] ends the snooze in every tab and says 
   const popup = await openPopup(t, page);
   await waitForFirst(popup, /^Snoozed everywhere until \S+/);
   assert.deepEqual(await actionsOf(popup), ['Resume now']);
+  await reachReport(popup, 'snoozed.test', 'snoozed');
+  await waitForFirst(popup, /^Snoozed everywhere until \S+/);
   await action(popup, 'Resume now').click();
   await waitForStatus(popup, ['Active here']);
   await waitForToast(popup, 'Done.');
@@ -832,6 +1116,8 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] for as l
   const later = await openPopup(t, page);
   await waitForStatus(later, [text]);
   assert.deepEqual(await actionsOf(later), ['Turn back on']);
+  await reachReport(later, 'reloads.test', 'auto-reloads');
+  await waitForStatus(later, [text]);
   await action(later, 'Turn back on').click();
   await waitForStatus(later, ['Active here']);
   await waitForToast(later, 'Done.');
@@ -876,6 +1162,8 @@ test("popup-states: an automatic pause for a redirect loop, and its real [Clear 
   await popup.evaluate(() => render());
   await waitForActions(popup, ['Keep paused', 'Turn back on', clear]);
   assert.deepEqual(await mainActionsOf(popup), ['Keep paused']);
+  await reachReport(popup, 'loop.test', 'auto-redirect-loop');
+  await waitForStatus(popup, [text]);
 });
 
 test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on here] ends it; the tracker the page sets afterwards goes', { timeout: 120000 }, async (t) => {
@@ -890,6 +1178,8 @@ test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on h
   const popup = await openPopup(t, page);
   await waitForFirst(popup, /^Signing in: standing down until \S+/);
   assert.deepEqual(await actionsOf(popup), ['Not signing in? Turn back on here']);
+  await reachReport(popup, 'pwpop.test', 'signin-hold');
+  await waitForFirst(popup, /^Signing in: standing down until \S+/);
   await action(popup, 'Not signing in? Turn back on here').click();
   await waitForStatus(popup, ['Active here']);
   await waitForToast(popup, 'Done.');
@@ -906,6 +1196,8 @@ test('popup-states: an exam in fullscreen holds its tab still, and [Not in a cal
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Call or fullscreen: holding still']);
   assert.deepEqual(await actionsOf(popup), ['Not in a call? Turn back on here']);
+  await reachReport(popup, 'exam.test', 'live-session');
+  await waitForStatus(popup, ['Call or fullscreen: holding still']);
   await action(popup, 'Not in a call? Turn back on here').click();
   await waitForStatus(popup, ['Active here']);
   await waitForToast(popup, 'Done.');
@@ -927,6 +1219,8 @@ test('popup-states: presenting (a fullscreen window) holds every tab still, and 
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Presenting or full screen: holding still in every tab']);
   assert.deepEqual(await actionsOf(popup), ['Turn back on now']);
+  await reachReport(popup, 'present.test', 'presenting');
+  await waitForStatus(popup, ['Presenting or full screen: holding still in every tab']);
   await action(popup, 'Turn back on now').click();
   await waitForStatus(popup, ['Active here']);
   await waitForToast(popup, 'Done.');
@@ -967,6 +1261,8 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
   }
   assert.match(texts[2], /^Apply automatically is off in Options/, "the trackers row's ⓘ says why it is inactive");
   for (const text of texts) assert.doesNotMatch(text, /(?<!not )\bdelet(?:es|ing)\b/i);
+  await reachReport(popup, 'applyoff.test', 'cookies-off-by-you');
+  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
 
   await action(popup, 'Turn on').click();
   await waitForStatus(popup, ['Active here']);
@@ -975,7 +1271,7 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
   assert.deepEqual(await rowsShown(), [[null, false], [null, false], [null, false]]);
 });
 
-test('popup-states: a page Cookie Jar has no access to says so, with nothing to pause', { timeout: 90000 }, async (t) => {
+test('popup-states: a page Cookie Jar has no access to says so, with nothing to pause; its sheet offers only Report this site', { timeout: 90000 }, async (t) => {
   const page = await ctx.context.newPage();
   t.after(() => page.close());
   // Chrome refuses an unsafe port itself, with no request made: its error page is a web
@@ -986,6 +1282,11 @@ test('popup-states: a page Cookie Jar has no access to says so, with nothing to 
   assert.equal(await popup.locator('#btnPause').isVisible(), false, 'nothing to pause');
   assert.deepEqual(await actionsOf(popup), []);
   assert.equal(await popup.locator('#btnBroken').isVisible(), true);
+  await popup.click('#btnBroken');
+  assert.deepEqual(await visibleSheetButtons(popup), ['Report this site', 'Done']);
+  await popup.click('#btnSheetDone');
+  await reachReport(popup, 'noaccess.test');
+  assert.deepEqual(await pausedSites(), [], 'nothing paused');
 });
 
 // ── The rows' questions (G2, G7) and split view ───────────────────────────
@@ -1265,6 +1566,25 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
     const box = document.getElementById('infoSnooze').getBoundingClientRect();
     return document.getElementById('infoSnooze').contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
   }), true, 'the snooze row is reached');
+
+  // The report sheet, at the same size and over this state (G1): nothing in it reaches past
+  // the popup's width, the preview's lines included, and each of its controls has a name.
+  await openReport(popup);
+  const sheet = await popup.evaluate(() => {
+    const view = document.scrollingElement;
+    const preview = document.getElementById('reportPreview');
+    const past = [...document.querySelectorAll('#reportSheet *')]
+      .filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > view.clientWidth + 0.5)
+      .map((el) => el.id || el.className || el.tagName);
+    return { page: view.scrollWidth - view.clientWidth, preview: preview.scrollWidth - preview.clientWidth, past };
+  });
+  assert.deepEqual(sheet, { page: 0, preview: 0, past: [] });
+  const sheetControls = await controlsOf(popup);
+  assert.deepEqual(sheetControls.filter((control) => /: $/.test(control)), [], 'no control without a name');
+  for (const control of [`checkbox: Include the site (${site})`, 'checkbox: Include cookie names', 'button: Back',
+    'button: Open on GitHub', 'button: Send privately', 'button: Copy']) {
+    assert.ok(sheetControls.includes(control), `${control} in ${JSON.stringify(sheetControls)}`);
+  }
 });
 
 // ── G4 ───────────────────────────────────────────────────────────────────

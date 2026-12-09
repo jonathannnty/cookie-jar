@@ -872,6 +872,21 @@ document.getElementById('contactForm')?.addEventListener('submit', async e => {
   }
 });
 
+// The popup's "Send privately" (spec 5.10) opens this page with ?panel=contact&report=1:
+// the contact panel, with "Broken site report" as the subject and the report the person
+// previewed as the message, taken from the worker once (TAKE_REPORT_DRAFT). Nothing is sent
+// until the person submits the form.
+async function takeReportDraft() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('panel') !== 'contact' || params.get('report') !== '1') return;
+  showPanel('contact');
+  const draft = await chrome.runtime.sendMessage({ type: 'TAKE_REPORT_DRAFT' }).catch(() => null);
+  if (!draft || typeof draft.text !== 'string') return;
+  document.getElementById('cfSubject').value = 'Broken site report';
+  document.getElementById('cfMessage').value = draft.text;
+}
+takeReportDraft();
+
 // ── Render orchestrator ────────────────────────────────
 // The period's counts (CookieJarStats, at the page's time): the headline its total; "By
 // Website" today's top sites, today only; "Over Time" its series, by hour for Today and by
