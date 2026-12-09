@@ -200,7 +200,7 @@
           <button class="stats-btn active" data-type="bar">By Website</button>
           <button class="stats-btn" data-type="line">Over Time</button>
           <button class="stats-btn" data-type="donut">Breakdown</button>
-          <button class="stats-export-btn" id="statsExportBtn" title="Export blocked log as CSV">
+          <button class="stats-export-btn" id="statsExportBtn" title="Export daily counts as CSV">
             <img src="../figma/svg/Download.svg" alt="Download CSV" width="16" height="16">
           </button>
         </div>
@@ -208,8 +208,7 @@
           <button class="stats-btn active" data-period="today">Today</button>
           <button class="stats-btn" data-period="week">Week</button>
           <button class="stats-btn" data-period="month">Month</button>
-          <button class="stats-btn" data-period="year">Year</button>
-          <button class="stats-btn" data-period="all">All Time</button>
+          <button class="stats-btn" data-period="all">Last 90 days</button>
         </div>
       </div>
     </div>
@@ -455,6 +454,7 @@
 <script src="../utils/site.js"></script>
 <script src="../utils/cookie-rules.js"></script>
 <script src="../utils/pref-rows.js"></script>
+<script src="../utils/stats.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>

@@ -218,7 +218,7 @@ let chartHitData = null;
 const chartTooltip = document.getElementById('chartTooltip');
 
 // The tooltip: a dot in the series' colour (when there is one), the label and the
-// value, as text. Labels come from the blocked log (sites, categories).
+// value, as text. Labels come from the stats (sites, categories).
 function showTooltip({ label, value, color }, cx, cy) {
   if (!chartTooltip) return;
   const parts = [make('span', { className: 'tt-label', textContent: label }), make('strong', { textContent: value })];
@@ -276,98 +276,24 @@ if (statsCanvas) {
 }
 
 // ── Data helpers ───────────────────────────────────────
-function getPeriodStart(period) {
-  const now = Date.now();
-  const d = new Date();
-  switch (period) {
-    case 'today': {
-      d.setHours(0, 0, 0, 0);
-      return d.getTime();
-    }
-    case 'week':  return now - 7  * 86400000;
-    case 'month': return now - 30 * 86400000;
-    case 'year':  return now - 365 * 86400000;
-    default:      return 0;
+// The stats as stored (local `stats`, CookieJarStats), or null when they cannot be read.
+// This page never loads in incognito (spanning mode), so it shows the regular store's
+// counts; the incognito store's stay in session storage (task-19-additions item 1).
+async function readStats() {
+  try {
+    return (await chrome.storage.local.get('stats')).stats ?? null;
+  } catch {
+    return null; // chrome.storage unavailable outside extension context
   }
 }
 
-function getFilteredLog(log, period) {
-  const start = getPeriodStart(period);
-  return log.filter(e => e.ts >= start);
-}
-
-function aggregateByDomain(entries) {
-  const map = {};
-  for (const e of entries) {
-    if (!map[e.domain]) map[e.domain] = { value: 0, cats: {} };
-    map[e.domain].value++;
-    const cat = e.category || 'unknown';
-    map[e.domain].cats[cat] = (map[e.domain].cats[cat] || 0) + 1;
-  }
-  return Object.entries(map)
-    .sort((a, b) => b[1].value - a[1].value)
-    .slice(0, 15)
-    .map(([label, d]) => ({ label, value: d.value, cats: d.cats }));
-}
-
-function aggregateByTime(entries, period) {
-  if (!entries.length) return [];
-
-  const buckets = new Map();
-
-  if (period === 'today') {
-    // Bucket by hour (0–23)
-    for (let h = 0; h < 24; h++) {
-      const label = h === 0 ? '12am' : h < 12 ? `${h}am` : h === 12 ? '12pm' : `${h - 12}pm`;
-      buckets.set(h, { label, value: 0 });
-    }
-    for (const e of entries) {
-      const h = new Date(e.ts).getHours();
-      buckets.get(h).value++;
-    }
-  } else if (period === 'week') {
-    // Bucket by day (last 7 days)
-    const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-    const today = new Date(); today.setHours(0,0,0,0);
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(today.getTime() - i * 86400000);
-      buckets.set(d.toDateString(), { label: DAY_NAMES[d.getDay()], value: 0 });
-    }
-    for (const e of entries) {
-      const key = new Date(e.ts).toDateString();
-      if (buckets.has(key)) buckets.get(key).value++;
-    }
-  } else if (period === 'month') {
-    // Bucket by day (last 30 days, every 3rd labeled)
-    const today = new Date(); today.setHours(0,0,0,0);
-    for (let i = 29; i >= 0; i--) {
-      const d = new Date(today.getTime() - i * 86400000);
-      const label = i % 5 === 0 ? `${d.getMonth()+1}/${d.getDate()}` : '';
-      buckets.set(d.toDateString(), { label, value: 0 });
-    }
-    for (const e of entries) {
-      const key = new Date(e.ts).toDateString();
-      if (buckets.has(key)) buckets.get(key).value++;
-    }
-  } else {
-    // year / all — bucket by month
-    const now = new Date();
-    const MONTH_NAMES = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    const count = period === 'year' ? 12 : 24;
-    for (let i = count - 1; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${d.getMonth()}`;
-      buckets.set(key, { label: MONTH_NAMES[d.getMonth()], value: 0 });
-    }
-    for (const e of entries) {
-      const d = new Date(e.ts);
-      const key = `${d.getFullYear()}-${d.getMonth()}`;
-      if (buckets.has(key)) buckets.get(key).value++;
-    }
-  }
-
-  return Array.from(buckets.values());
-}
+// "By Website" draws this many of today's top sites (CookieJarStats.topSites, the top 100).
+const BAR_ROWS = 15;
+// What the chart area says when there is nothing to draw: the page's own text when nothing
+// was counted; for "By Website" over a longer period, that sites are kept for today only (H10).
+const STATS_EMPTY_TEXT = statsEmpty?.textContent ?? '';
+const SITES_TODAY_ONLY = 'Websites are kept for today only. Choose Today to see them.';
+const NO_SITES_TODAY = 'No websites to show for today.';
 
 // ── Canvas chart drawing ───────────────────────────────
 const C = {
@@ -541,20 +467,22 @@ function drawBarChart(canvas, data) {
       ctx.fillText(d.value, padLeft + bw + 6, y);
     });
 
-    // Legend
-    ctx.font = `400 ${labelFs}px Fredoka, sans-serif`;
-    ctx.textBaseline = 'middle';
-    const legY     = h - 14;
-    const legItemW = Math.min(88, (w - padLeft - 8) / LEGEND_ITEMS.length);
-    LEGEND_ITEMS.forEach((item, i) => {
-      const lx = padLeft + i * legItemW;
-      ctx.fillStyle = item.color;
-      roundRect(ctx, lx, legY - 5, 11, 10, 3);
-      ctx.fill();
-      ctx.fillStyle = C.text;
-      ctx.textAlign = 'left';
-      ctx.fillText(item.label, lx + 15, legY);
-    });
+    // Legend, for bars split by category (today's sites are counted without categories)
+    if (data.some((d) => d.cats)) {
+      ctx.font = `400 ${labelFs}px Fredoka, sans-serif`;
+      ctx.textBaseline = 'middle';
+      const legY     = h - 14;
+      const legItemW = Math.min(88, (w - padLeft - 8) / LEGEND_ITEMS.length);
+      LEGEND_ITEMS.forEach((item, i) => {
+        const lx = padLeft + i * legItemW;
+        ctx.fillStyle = item.color;
+        roundRect(ctx, lx, legY - 5, 11, 10, 3);
+        ctx.fill();
+        ctx.fillStyle = C.text;
+        ctx.textAlign = 'left';
+        ctx.fillText(item.label, lx + 15, legY);
+      });
+    }
   }
 
   return { type: 'bar', regions: hitRegions };
@@ -945,6 +873,9 @@ document.getElementById('contactForm')?.addEventListener('submit', async e => {
 });
 
 // ── Render orchestrator ────────────────────────────────
+// The period's counts (CookieJarStats, at the page's time): the headline its total; "By
+// Website" today's top sites, today only; "Over Time" its series, by hour for Today and by
+// day otherwise; "Breakdown" its categories.
 async function renderStats() {
   if (!statsCanvas) return;
 
@@ -953,28 +884,40 @@ async function renderStats() {
   statsEmpty.style.display  = 'none';
   if (statsLoading) statsLoading.classList.add('visible');
 
-  let log = [];
-  try {
-    const data = await chrome.storage.local.get('blockedLog');
-    log = data.blockedLog || [];
-  } catch (e) { /* chrome.storage unavailable outside extension context */ }
+  const stats = await readStats();
+  const now = Date.now();
 
   if (statsLoading) statsLoading.classList.remove('visible');
 
-  const filtered = getFilteredLog(log, activePeriod);
-  statsCount.textContent = `${filtered.length} cookie${filtered.length === 1 ? '' : 's'} blocked`;
+  const { total, byCategory } = CookieJarStats.totals(stats, activePeriod, now);
+  statsCount.textContent = `${total} cookie${total === 1 ? '' : 's'} blocked`;
 
-  const isEmpty = filtered.length === 0;
+  let data = [];
+  let emptyText = STATS_EMPTY_TEXT;
+  if (activeType === 'bar') {
+    if (activePeriod !== 'today') emptyText = SITES_TODAY_ONLY;
+    else {
+      data = CookieJarStats.topSites(stats, now).slice(0, BAR_ROWS).map(({ site, count }) => ({ label: site, value: count }));
+      if (total && !data.length) emptyText = NO_SITES_TODAY;
+    }
+  } else if (total) {
+    data = activeType === 'line'
+      ? CookieJarStats.series(stats, activePeriod, now).map((point) => ({ label: point.label, value: point.total }))
+      : Object.entries(byCategory).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }));
+  }
+
+  const isEmpty = data.length === 0;
+  statsEmpty.textContent = emptyText;
   statsEmpty.style.display  = isEmpty ? '' : 'none';
   statsCanvas.style.display = '';
 
   requestAnimationFrame(() => {
     if (activeType === 'bar') {
-      chartHitData = drawBarChart(statsCanvas, isEmpty ? [] : aggregateByDomain(filtered));
+      chartHitData = drawBarChart(statsCanvas, data);
     } else if (activeType === 'line') {
-      chartHitData = drawLineChart(statsCanvas, isEmpty ? [] : aggregateByTime(filtered, activePeriod));
+      chartHitData = drawLineChart(statsCanvas, data);
     } else {
-      chartHitData = drawDonutChart(statsCanvas, isEmpty ? [] : aggregateByCategory(filtered));
+      chartHitData = drawDonutChart(statsCanvas, data);
     }
   });
 }
@@ -990,17 +933,6 @@ const DONUT_COLORS = {
   functional:     { fill: '#8aaa7a', stroke: '#4a7a5a' },
   unknown:        { fill: '#a8876a', stroke: '#7a5c3f' },
 };
-
-function aggregateByCategory(entries) {
-  const map = {};
-  for (const e of entries) {
-    const cat = e.category || 'unknown';
-    map[cat] = (map[cat] || 0) + 1;
-  }
-  return Object.entries(map)
-    .sort((a, b) => b[1] - a[1])
-    .map(([label, value]) => ({ label, value }));
-}
 
 function drawDonutChart(canvas, data) {
   const { ctx, w, h } = setupCanvas(canvas);
@@ -1076,23 +1008,15 @@ function drawDonutChart(canvas, data) {
 }
 
 // ── Export stats CSV ───────────────────────────────────
+// Every day kept (90 at most), one row each: date, total, then each category's count
+// (CookieJarStats.toCsv). Nothing is exported before the first count.
 document.getElementById('statsExportBtn')?.addEventListener('click', async () => {
-  let log = [];
-  try {
-    const data = await chrome.storage.local.get('blockedLog');
-    log = data.blockedLog || [];
-  } catch (e) {}
-  const filtered = getFilteredLog(log, activePeriod);
-  if (!filtered.length) return;
-  const rows = [['Date', 'Time', 'Domain', 'Category']];
-  for (const e of filtered) {
-    const d = new Date(e.ts);
-    rows.push([d.toLocaleDateString(), d.toLocaleTimeString(), e.domain, e.category]);
-  }
-  const csv  = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-  const blob = new Blob([csv], { type: 'text/csv' });
+  const now = Date.now();
+  const stats = CookieJarStats.rollover(await readStats(), now);
+  if (!Object.keys(stats.days).length) return;
+  const blob = new Blob([CookieJarStats.toCsv(stats)], { type: 'text/csv' });
   const url  = URL.createObjectURL(blob);
-  const a    = Object.assign(document.createElement('a'), { href: url, download: `cookie-jar-${activePeriod}-${new Date().toISOString().slice(0,10)}.csv` });
+  const a    = Object.assign(document.createElement('a'), { href: url, download: `cookie-jar-stats-${CookieJarStats.dateKey(now)}.csv` });
   a.click();
   URL.revokeObjectURL(url);
 });

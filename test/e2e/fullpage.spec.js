@@ -393,19 +393,39 @@ test('fullpage-rules: the age rule stores at least 1 day, whatever the days fiel
   assert.equal(await maxAgeDays(), 1);
 });
 
-test('fullpage-stats: a logged category shows as text in the chart\'s tooltip', { timeout: 60000 }, async (t) => {
-  t.after(() => ctx.sw.evaluate(() => chrome.storage.local.remove('blockedLog')));
-  // The markup-like category's slice comes second: the donut's hit test misses a slice
-  // that wraps past 0 rad, as the first one does.
-  await ctx.sw.evaluate((now) => chrome.storage.local.set({
-    blockedLog: [
-      { ts: now, domain: 'a.example', category: 'tracking' },
-      { ts: now, domain: 'b.example', category: 'tracking' },
-      { ts: now, domain: 'c.example', category: '<img src=x>' },
-    ],
-  }), Date.now());
+test('fullpage-stats: the panel reads the counters, websites for today only, and a logged category shows as text in the chart\'s tooltip', { timeout: 60000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => CJState.writer.run(() => chrome.storage.local.remove('stats'))));
+  // Today's three deletions, and one three days ago (a day's counts, with no site). The
+  // markup-like category's slice comes second: the donut's hit test misses a slice that
+  // wraps past 0 rad, as the first one does.
+  await ctx.sw.evaluate(() => {
+    const now = Date.now();
+    const before = new Date(now);
+    before.setDate(before.getDate() - 3);
+    const earlier = CookieJarStats.add(CookieJarStats.empty(before.getTime()), { category: 'advertising' }, before.getTime());
+    const today = CookieJarStats.addAll(CookieJarStats.empty(now), [
+      { category: 'tracking', site: 'a.example' },
+      { category: 'tracking', site: 'a.example' },
+      { category: '<img src=x>', site: 'c.example' },
+    ], now);
+    return CJState.writer.run(() => chrome.storage.local.set({ stats: CookieJarStats.merge(earlier, today, now) }));
+  });
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  const headline = () => page.locator('#statsCount').textContent();
+  assert.deepEqual(await page.locator('.stats-period-btns .stats-btn').allTextContents(), ['Today', 'Week', 'Month', 'Last 90 days']);
   await page.click('#btnStats');
+  // By Website (the default), today: today's sites, largest first.
+  await page.waitForFunction(() => chartHitData?.type === 'bar' && chartHitData.regions.length === 2);
+  assert.deepEqual(await page.evaluate(() => chartHitData.regions.map((r) => [r.label, r.count])), [['a.example', 2], ['c.example', 1]]);
+  assert.equal(await headline(), '3 cookies blocked');
+  // The week counts the earlier day too; no website is kept for it.
+  await page.click('.stats-period-btns .stats-btn[data-period="week"]');
+  await until('the week is counted', async () => await headline() === '4 cookies blocked');
+  await page.waitForFunction(() => chartHitData?.type === 'bar' && chartHitData.regions.length === 0);
+  assert.equal(await page.locator('#statsEmpty').textContent(), 'Websites are kept for today only. Choose Today to see them.');
+  assert.ok(await page.locator('#statsEmpty').isVisible());
+  await page.click('.stats-period-btns .stats-btn[data-period="today"]');
+  await until('today is counted', async () => await headline() === '3 cookies blocked');
   await page.click('.stats-type-btns .stats-btn[data-type="donut"]');
   await page.waitForFunction(() => chartHitData?.type === 'donut' && chartHitData.slices.length === 2);
   const point = await page.evaluate(() => {
