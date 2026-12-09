@@ -27,6 +27,7 @@ importScripts('./worker/pauses.js');
 importScripts('./worker/snooze.js');
 importScripts('./worker/stats.js');
 importScripts('./worker/cookies.js');
+importScripts('./worker/visits.js');
 importScripts('./worker/holds.js');
 importScripts('./worker/live.js');
 importScripts('./worker/pagecheck.js');
@@ -93,15 +94,17 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 // A closed tab: its navigation holds nothing back any more (CJCookies), its record and
 // count go (CJTabs), and so does its sign-in record; the holds it made stay (CJHolds).
 // Its live-session record goes, and its live hold with it (CJLive). Its breakage window
-// goes (CJBreakage).
+// goes (CJBreakage). It leaves its site's visit, whose analytics IDs go if it was the
+// last tab there (CJVisits).
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
   CJCookies.onTabGone(tabId);
   const holding = CJHolds.onTabRemoved(tabId);
   const live = CJLive.onTabRemoved(tabId);
   const breaking = CJBreakage.onTabRemoved(tabId);
+  const visiting = CJVisits.onTabGone(tabId);
   await CJTabs.onTabRemoved(tabId);
-  await Promise.all([holding, live, breaking]);
+  await Promise.all([holding, live, breaking, visiting]);
 });
 
 // A top-level navigation starts: deletions for the tab's site and the one it goes
@@ -117,8 +120,9 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 // A new top-level page: the tab's navigation has ended (CJCookies), the tab record
 // follows it (CJTabs.onTopCommit), a sign-in URL holds its site (CJHolds), the tab's
 // breakage window hears of it (CJBreakage), and the old page's live-session reports end
-// with it (CJLive). A page back from the back/forward cache is restored
-// (CJEngine.onRestore). A sub-frame's site joins the record's frame sites
+// with it (CJLive). The tab's visit follows its page: a site it leaves as its last tab
+// has its analytics IDs judged again (CJVisits). A page back from the back/forward cache
+// is restored (CJEngine.onRestore). A sub-frame's site joins the record's frame sites
 // (CJTabs.onFrameCommit). All are called before anything is awaited, so their writes
 // queue on the writer in the order the commits came: a page's top commit and its frames'
 // commits can wait for the worker's start together. CJBreakage's comes before the tab
@@ -130,8 +134,9 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   const holding = CJHolds.onCommitted(details);
   const breaking = CJBreakage.onCommitted(details);
   const live = CJLive.onTopCommit(details);
+  const visiting = CJVisits.onCommitted(details);
   if (await CJTabs.onTopCommit(details)) await CJEngine.onRestore(details.tabId, details.documentId);
-  await Promise.all([frameSite, holding, breaking, live]);
+  await Promise.all([frameSite, holding, breaking, live, visiting]);
 });
 
 // A top-level page has loaded (CJBreakage: a reload counts only after the page it reloads).
@@ -162,15 +167,17 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
 // replaced tab's navigation holds nothing back any more (CJCookies), the record moves
 // to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does;
-// so do its live-session record (CJLive) and its breakage window (CJBreakage).
+// so do its live-session record (CJLive) and its breakage window (CJBreakage), and it
+// leaves its site's visit (CJVisits).
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   CJCookies.onTabGone(replacedTabId);
   const holding = CJHolds.onTabRemoved(replacedTabId);
   const live = CJLive.onTabRemoved(replacedTabId);
   const breaking = CJBreakage.onTabRemoved(replacedTabId);
+  const visiting = CJVisits.onTabGone(replacedTabId);
   await CJTabs.onTabReplaced(replacedTabId, tabId);
-  await Promise.all([holding, live, breaking]);
+  await Promise.all([holding, live, breaking, visiting]);
 });
 
 // Auto-reject turned off in sync preferences, and a pause or a site's banners turned off

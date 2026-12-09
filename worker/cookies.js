@@ -1,7 +1,7 @@
 'use strict';
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
-// Cookie deletion. A cookie the rule deletes (CookieJarRules.shouldDelete, with the
+// Cookie deletion. A cookie the rule deletes (CookieJarRules.deleteReason, with the
 // cookie classified by its own host) and that nothing holds (CookieJarPolicy.cookieHeld:
 // a pause, a local site, a sign-in provider's domain, a tab whose state is unknown)
 // waits in the queue (CookieJarQueue): 5 s, or while a top-level navigation involves its
@@ -15,6 +15,10 @@
 // domain. Its partition plays no part. Batches run one at a time. The queue is in
 // memory: a worker that stops drops it, and the next time the site sets the cookie it is
 // queued again.
+// A site's own analytics IDs that the mode alone deletes wait while a tab of their store is
+// on the site, for 24 hours at most, and are judged again as a sweep when the visit ends
+// (CJVisits, story D8); the person's own rules (a chip, a pattern, the age rule) delete them
+// at once (PC16).
 // The breakage rules (CJBreakage) hear of every confirmed deletion, and whether Cookie
 // Jar made it as the site set the cookie ('real-time') or judged cookies already there
 // ('sweep'); of every cookie set after a deletion on its site; and of each tab whose own
@@ -83,14 +87,17 @@ const CJCookies = (() => {
     return all.filter((c) => !c.partitionKey || (site !== null && c.partitionKey.topLevelSite === site));
   }
 
-  // The cookie's classification, and whether the rule deletes it.
+  // The cookie's classification, and whether the rule deletes it now: a deletion the mode
+  // alone decided (CookieJarRules.deleteReason) of a site's own analytics ID waits while a tab
+  // of its store is on the site, for 24 hours at most (CJVisits.defers, PC16).
   function judge(cookie, prefs, rules, compiledPatterns, now) {
     const host = hostOfCookie(cookie);
     const classification = CookieClassifier.classifyCookie(cookie, host);
-    const del = CookieJarRules.shouldDelete(classification, prefs, rules, {
+    const reason = CookieJarRules.deleteReason(classification, prefs, rules, {
       name: cookie.name, domain: cookie.domain, site: CookieJarSite.siteOf(host),
       expirationDate: cookie.expirationDate, now, compiledPatterns,
     });
+    const del = reason !== null && !CJVisits.defers(cookie, reason, classification.category, (cookie.storeId || '0') !== '0', now);
     return { classification, del };
   }
 
@@ -115,9 +122,9 @@ const CJCookies = (() => {
   }
 
   // Queues the cookies the rule deletes and nothing holds, as seen now; source says why
-  // they are judged ('real-time': the site has just set it; 'sweep': already there). A
-  // cookie queued as the site set it stays so. The timer is set even when a later cookie
-  // fails, for those queued before it.
+  // they are judged ('real-time': the site has just set it; 'sweep': already there, as a
+  // visit's end judges its site's analytics IDs, CJVisits). A cookie queued as the site set
+  // it stays so. The timer is set even when a later cookie fails, for those queued before it.
   async function consider(cookies, source) {
     const now = CJState.now();
     if (!cookies.length) return;
@@ -165,15 +172,18 @@ const CJCookies = (() => {
   // A cookie set (a removal changes nothing): queued if the rule deletes it and nothing
   // holds it, as the site's set ('real-time'). The breakage rules hear of the set first: a
   // cookie set again after Cookie Jar deleted one of its site's is a loop's evidence
-  // (R2(b)). Never rejects.
+  // (R2(b)). A visit of its site past its 24 hours has the site's analytics IDs judged
+  // again (CJVisits.onCookieSet). Never rejects.
   async function onChanged({ removed, cookie } = {}) {
     if (removed || !cookie) return;
     CJBreakage.cookieEvent(cookie.storeId || '0', CookieJarSite.siteOf(hostOfCookie(cookie)), cookie.name, 'set');
+    const visit = CJVisits.onCookieSet(cookie, CJState.now());
     try {
       await consider([cookie], 'real-time');
     } catch (e) {
       console.warn('Cookie Jar: could not queue a cookie', e);
     }
+    await visit;
   }
 
   // The cookies a request to the page carries, from the tab's store and every
@@ -419,7 +429,7 @@ const CJCookies = (() => {
   }
 
   return {
-    getCustomRules, storeIdFor, onChanged, applyPreferences, applyToSite, clearSiteCookies,
+    getCustomRules, storeIdFor, consider, onChanged, applyPreferences, applyToSite, clearSiteCookies,
     onBeforeNavigate, onNavigationCommitted, onNavigationFailed,
     // tabs.onRemoved, and webNavigation.onTabReplaced for the tab replaced.
     onTabGone: endNavigation,

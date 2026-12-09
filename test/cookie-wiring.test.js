@@ -15,8 +15,11 @@ import { createClock } from './helpers/clock.js';
 const plain = (value) => structuredClone(value);
 // Lets every queued promise chain finish.
 const flush = () => new Promise((resolve) => setImmediate(resolve));
-// The session of a worker that has run already: its start re-injects nothing.
-const RUNNING = { meta: { startedAt: 1, incognitoReset: false } };
+// The session of a worker that has run already: its start re-injects nothing, and finds
+// session visits, so it sweeps no analytics ID. As with its other records of a tab, a tab's
+// visit (CJVisits, which visits.test.js tests) starts at its next commit: until then a site's
+// analytics IDs go as any tracker does.
+const RUNNING = { meta: { startedAt: 1, incognitoReset: false }, visits: { regular: {}, incognito: {} } };
 // An expiry (seconds) far beyond the fake clock.
 const FAR = 1_800_000_000;
 const P_TOP = { hasCrossSiteAncestor: true, topLevelSite: 'https://top.com' };
@@ -775,11 +778,11 @@ test('a batch reads heldState once per store and compiles the patterns once', as
   const P = h.bg.get('CJPauses');
   const R = h.bg.get('CookieJarRules');
   const heldState = P.heldState;
-  const shouldDelete = R.shouldDelete;
+  const deleteReason = R.deleteReason;
   const held = [];
   const compiled = [];
   P.heldState = (storeId) => { held.push(storeId); return heldState(storeId); };
-  R.shouldDelete = (c, prefs, rules, ctx) => { compiled.push(ctx.compiledPatterns); return shouldDelete(c, prefs, rules, ctx); };
+  R.deleteReason = (c, prefs, rules, ctx) => { compiled.push(ctx.compiledPatterns); return deleteReason(c, prefs, rules, ctx); };
   for (const name of ['_fbp', '_gcl_au', '_ga', '_gid', 'lang']) await h.set(cookie(name, '.shop.com'));
   for (const name of ['_fbp', 'lang']) await h.set(cookie(name, '.shop.com', { storeId: '1' }));
   held.length = 0;

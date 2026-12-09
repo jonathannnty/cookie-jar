@@ -45,10 +45,12 @@ const frame = (frameId, parentFrameId, documentId, url) => ({ frameId, parentFra
 const names = (decision) => decision.reasons.map((r) => r.reason);
 
 // tabs: [{id, url, incognito}] open in a session the worker has run in already (its start
-// re-injects nothing), in window 1, or window 2 for incognito ones. share: a setup whose
-// browser this worker starts in, as after a restart: its storage, tabs, windows, frames and
-// cookies, at its time; the worker's memory and timers start again. wrap: the chrome the
-// worker gets, made from the stub (framesFailWhile).
+// re-injects nothing, and finds session visits, so it sweeps no analytics ID; as with its
+// other records of a tab, a tab's visit (CJVisits) starts at its next commit), in window 1,
+// or window 2 for incognito ones. share: a setup whose browser this worker starts in, as
+// after a restart: its storage, tabs, windows, frames and cookies, at its time; the worker's
+// memory and timers start again. wrap: the chrome the worker gets, made from the stub
+// (framesFailWhile).
 function setup({ tabs = [{ id: 1, url: CALL }], share = null, wrap = null } = {}) {
   const clock = createClock(share ? share.now() : undefined);
   const chrome = createChrome({ clock });
@@ -56,6 +58,7 @@ function setup({ tabs = [{ id: 1, url: CALL }], share = null, wrap = null } = {}
     for (const key of ['storage', 'tabs', 'windows', 'frames', 'cookies']) chrome._[key] = share.chrome._[key];
   } else {
     chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+    chrome._.storage.session.visits = { regular: {}, incognito: {} };
     chrome._.addWindow({ id: 1, incognito: false, type: 'normal', state: 'normal' });
     if (tabs.some((t) => t.incognito)) chrome._.addWindow({ id: 2, incognito: true, type: 'normal', state: 'normal' });
     for (const t of tabs) {
@@ -161,9 +164,15 @@ function setup({ tabs = [{ id: 1, url: CALL }], share = null, wrap = null } = {}
     applied: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && 'url' in c.args[0] && !('name' in c.args[0]))
       .map((c) => c.args[0].url),
     // A site's cookies read to be judged again (CJCookies.applyToSite), as store|domain, and
-    // store|topLevelSite for those partitioned under it; sorted.
-    siteReads: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && !('url' in c.args[0]))
-      .map((c) => `${c.args[0].storeId}|${c.args[0].domain || c.args[0].partitionKey.topLevelSite}`).sort(),
+    // store|topLevelSite for those partitioned under it; sorted. applyToSite reads the site's
+    // own cookies and, in the same breath, those partitioned under https://site; the end of a
+    // visit (CJVisits) reads a site's own only, and is not counted.
+    siteReads: () => {
+      const reads = chrome._.calls.filter((c) => c.api === 'cookies.getAll' && !('url' in c.args[0])).map((c) => c.args[0]);
+      const next = (i) => (reads[i + 1] && reads[i + 1].partitionKey ? reads[i + 1].partitionKey.topLevelSite : null);
+      return reads.filter((r, i) => r.partitionKey || (r.domain && next(i) === `https://${r.domain}`))
+        .map((r) => `${r.storeId}|${r.domain || r.partitionKey.topLevelSite}`).sort();
+    },
     // Where the engine's styles were taken out (CJPauses.removeEngineStyles), in order.
     styleRemovals: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript' && c.args[0].func.name === 'removeStyleElements')
       .map((c) => ({ ...plain(c.args[0].target), ids: plain(c.args[0].args[0]) })),

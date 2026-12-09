@@ -204,7 +204,9 @@ const CJLifecycle = (() => {
   // hostnames merge into pausedSites, its per-site rules are keyed by site, and a key the
   // popup no longer needs goes. The automatic pauses that have expired with no tab relying on
   // them end, and old breakage records go (CJBreakage.sweep). 1.1.2's blockedLog becomes stats
-  // once, and the stats roll over to the day (CJStats.migrate). A start without session
+  // once, and the stats roll over to the day (CJStats.migrate). The open tabs' visits are
+  // read; a session without them begins them now, and sweeps the analytics IDs of the sites
+  // no tab is on, behind (CJVisits.sweepAtStart). A start without session
   // `meta` comes after a reload of the extension or of the browser: it notes whether an
   // incognito window is open (its pauses were lost), and re-injects content.js into the
   // open tabs. Never rejects: a step that fails is logged, and the listeners run.
@@ -216,6 +218,7 @@ const CJLifecycle = (() => {
       await CJState.writer.run(() => chrome.storage.local.remove('_originTabUrl'));
       await CJBreakage.sweep();
       await CJStats.migrate();
+      await CJVisits.sweepAtStart();
       const fresh = await CJState.writer.run(async () => {
         if (await CJState.get('session', 'meta', null)) return false;
         const incognitoReset = await incognitoOpen().catch(() => false);
@@ -335,7 +338,8 @@ const CJLifecycle = (() => {
   // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
   // so do the deletions, names and windows of its tabs that breakage keeps
   // (CJBreakage.purgeIncognito), its stats with the counts not yet written
-  // (CJStats.purgeIncognito), and the note that a reload reset them. Never rejects.
+  // (CJStats.purgeIncognito), its tabs' visits (CJVisits.purgeIncognito), and the note that
+  // a reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
@@ -350,6 +354,7 @@ const CJLifecycle = (() => {
         await CJHolds.purgeIncognito();
         await CJLive.purgeIncognito();
         await CJBreakage.purgeIncognito();
+        await CJVisits.purgeIncognito();
       });
     } catch (e) {
       console.warn('Cookie Jar: could not end the incognito session', e);

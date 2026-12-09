@@ -5,9 +5,10 @@
 <title>Field notes</title>
 <!-- F2's negative case: a page with no banner that sets an analytics ID (_ga) and an
      advertising one (_gcl_au) as each load comes, as a site's tags would. Cookie Jar deletes
-     both, and neither deletion is an action on the site (F2). __present lists the names the
-     page could read right after. Like a live page, it changes the DOM every 100 ms: the
-     engine's detection waits for a change between its tries. -->
+     _gcl_au, and _ga once no tab is on the site (D8); neither deletion is an action on the
+     site (F2). __present lists the names the page could read right after. Like a live page,
+     it changes the DOM every 100 ms: the engine's detection waits for a change between its
+     tries. -->
 <style>
   body { margin: 0; font: 16px/1.5 sans-serif; }
   main { padding: 24px; }

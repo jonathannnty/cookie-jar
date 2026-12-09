@@ -43,35 +43,46 @@ const CookieJarRules = (() => {
     return patterns.filter((p) => typeof p === 'string').map(patternToRegex);
   }
 
-  // ctx: {name, domain, site, expirationDate, now}, and optionally compiledPatterns
+  // Why the rule deletes a cookie: the step of spec 5.5's order that decided, 'chip' (the
+  // site's chip for its category is off), 'pattern', 'age' or 'mode' (Simple or Advanced);
+  // null when it keeps the cookie. Visit scoping (CJVisits, PC16) defers only what the mode
+  // decided. ctx: {name, domain, site, expirationDate, now}, and optionally compiledPatterns
   // (compilePatterns(customRules)), used in place of customRules.blockedPatterns.
-  function shouldDelete(classification, prefs, customRules, ctx) {
-    if (!ctx) return false;
+  function deleteReason(classification, prefs, customRules, ctx) {
+    if (!ctx) return null;
     prefs = CookiePrefs.mergePrefs(prefs || {});
-    if (prefs.autoApply === false) return false;
+    if (prefs.autoApply === false) return null;
     const category = classification && classification.category;
-    if (FLOOR.has(category) || isKept(ctx.name, ctx.domain)) return false;
+    if (FLOOR.has(category) || isKept(ctx.name, ctx.domain)) return null;
 
     const rules = customRules || {};
     const domains = Array.isArray(rules.domains) ? rules.domains : [];
     const rule = ctx.site ? domains.find((r) => r && r.domain === ctx.site) : undefined;
     const chip = rule && rule.overrides && CHIP_CATEGORIES.includes(category) ? rule.overrides[category] : undefined;
-    if (typeof chip === 'boolean') return !chip;
+    if (typeof chip === 'boolean') return chip ? null : 'chip';
 
     const patterns = Array.isArray(ctx.compiledPatterns) ? ctx.compiledPatterns : compilePatterns(rules);
-    if (patterns.some((re) => re.test(ctx.name))) return true;
+    if (patterns.some((re) => re.test(ctx.name))) return 'pattern';
     // The age rule: 1 day at least. A smaller number (a negative one would take every
     // persistent cookie) is no rule.
     if (category !== 'functional' && Number.isFinite(rules.maxAgeDays) && rules.maxAgeDays >= 1 &&
         typeof ctx.expirationDate === 'number' &&
-        ctx.expirationDate * 1000 - ctx.now > rules.maxAgeDays * 86400 * 1000) return true;
+        ctx.expirationDate * 1000 - ctx.now > rules.maxAgeDays * 86400 * 1000) return 'age';
 
+    let byMode;
     if (prefs.mode === 'advanced') {
-      return (TRACKERS.has(category) || category === 'functional') && prefs.categories[category] === false;
+      byMode = (TRACKERS.has(category) || category === 'functional') && prefs.categories[category] === false;
+    } else if (TRACKERS.has(category)) {
+      byMode = !prefs.simple.optional;
+    } else {
+      byMode = category === 'functional' && prefs.simple.functional === false;
     }
-    if (TRACKERS.has(category)) return !prefs.simple.optional;
-    if (category === 'functional') return prefs.simple.functional === false;
-    return false;
+    return byMode ? 'mode' : null;
+  }
+
+  // Whether the rule deletes the cookie (deleteReason gives a step).
+  function shouldDelete(classification, prefs, customRules, ctx) {
+    return deleteReason(classification, prefs, customRules, ctx) !== null;
   }
 
   function migrateCustomRules(rules) {
@@ -91,5 +102,5 @@ const CookieJarRules = (() => {
     return { rules: { ...rules, domains }, changed: JSON.stringify(domains) !== JSON.stringify(rules.domains) };
   }
 
-  return { FLOOR, TRACKERS, isKept, patternToRegex, isAcceptablePattern, compilePatterns, shouldDelete, migrateCustomRules };
+  return { FLOOR, TRACKERS, isKept, patternToRegex, isAcceptablePattern, compilePatterns, deleteReason, shouldDelete, migrateCustomRules };
 })();

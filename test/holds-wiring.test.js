@@ -58,10 +58,12 @@ function holdBack(namespace, method, pick = () => true) {
 }
 
 // tabs: [{id, url, incognito, frames}] open in a session the worker has run in already (its
-// start re-injects nothing). share: a setup whose browser this worker starts in, as after a
-// restart: its storage, tabs, windows, frames and cookies, at its time; the worker's memory
-// and timers start again (the stopped worker's never fire: its clock no longer moves).
-// wrap(chrome): the chrome the worker is given (answering, holdBack), around the stub.
+// start re-injects nothing, and finds session visits, so it sweeps no analytics ID; as with
+// its other records of a tab, a tab's visit (CJVisits) starts at its next commit). share: a
+// setup whose browser this worker starts in, as after a restart: its storage, tabs, windows,
+// frames and cookies, at its time; the worker's memory and timers start again (the stopped
+// worker's never fire: its clock no longer moves). wrap(chrome): the chrome the worker is
+// given (answering, holdBack), around the stub.
 function setup({ tabs = [{ id: 1, url: APP }], sync = {}, share = null, wrap = null } = {}) {
   const clock = share ? createClock(share.clock.now()) : createClock();
   const chrome = createChrome({ clock });
@@ -70,6 +72,7 @@ function setup({ tabs = [{ id: 1, url: APP }], sync = {}, share = null, wrap = n
   } else {
     Object.assign(chrome._.storage.sync, plain(sync));
     chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+    chrome._.storage.session.visits = { regular: {}, incognito: {} };
     chrome._.addWindow({ id: 1, incognito: false, type: 'normal' });
     if (tabs.some((t) => t.incognito)) chrome._.addWindow({ id: 2, incognito: true, type: 'normal' });
     for (const t of tabs) {
@@ -149,9 +152,15 @@ function setup({ tabs = [{ id: 1, url: APP }], sync = {}, share = null, wrap = n
     applied: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && 'url' in c.args[0] && !('name' in c.args[0]))
       .map((c) => c.args[0].url),
     // A site's cookies read to be judged again (CJCookies.applyToSite), as store|domain, and
-    // store|topLevelSite for those partitioned under it; sorted.
-    siteReads: () => chrome._.calls.filter((c) => c.api === 'cookies.getAll' && !('url' in c.args[0]))
-      .map((c) => `${c.args[0].storeId}|${c.args[0].domain || c.args[0].partitionKey.topLevelSite}`).sort(),
+    // store|topLevelSite for those partitioned under it; sorted. applyToSite reads the site's
+    // own cookies and, in the same breath, those partitioned under https://site; the end of a
+    // visit (CJVisits) reads a site's own only, and is not counted.
+    siteReads: () => {
+      const reads = chrome._.calls.filter((c) => c.api === 'cookies.getAll' && !('url' in c.args[0])).map((c) => c.args[0]);
+      const next = (i) => (reads[i + 1] && reads[i + 1].partitionKey ? reads[i + 1].partitionKey.topLevelSite : null);
+      return reads.filter((r, i) => r.partitionKey || (r.domain && next(i) === `https://${r.domain}`))
+        .map((r) => `${r.storeId}|${r.domain || r.partitionKey.topLevelSite}`).sort();
+    },
     // Where the engine's styles were taken out (CJPauses.removeEngineStyles), in order.
     styleRemovals: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript' && c.args[0].func.name === 'removeStyleElements')
       .map((c) => ({ ...plain(c.args[0].target), ids: plain(c.args[0].args[0]) })),
@@ -363,7 +372,8 @@ test('a hold that ends, turned back on or expired, re-applies preferences to the
 });
 
 // B13: once a hold ends, the site's cookies follow the normal rules again, the ones no open
-// tab's page reaches as well.
+// tab's page reaches as well. The tracker on another host of the site is ajs_uid: an analytics
+// ID of the site's own (_ga) would be kept while tab 1 is on it (CJVisits, D8).
 test("a hold that ends, expired or turned back on, judges its site's cookies again in its store, with or without a tab: on any host or path, and partitioned under it", async () => {
   const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: APP, incognito: true }] });
   // Tab 1 signs in at idp.test and comes back to app.test: both are held, and no tab shows idp.test.
@@ -374,13 +384,13 @@ test("a hold that ends, expired or turned back on, judges its site's cookies aga
   // Set while they are held: nothing queued them.
   await h.clock.advance(10 * SEC);
   await h.setCookie({ name: '_gcl_au', domain: '.idp.test' });
-  await h.setCookie({ name: '_ga', domain: 'login.app.test' });
+  await h.setCookie({ name: 'ajs_uid', domain: 'login.app.test' });
   await h.setCookie({ name: '_fbp', domain: '.app.test', path: '/billing' });
   await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
   await h.setCookie({ name: 'sessionid', domain: 'app.test' });
   // The incognito store has no hold that ends.
   h.chrome._.cookies.push({ name: '_fbp', domain: '.app.test', path: '/', storeId: '1', secure: false, value: 'v' });
-  const all = ['0|.app.test|_fbp', '0|.idp.test|_gcl_au', '0|.widget.test|_fbp|https://app.test', '0|app.test|sessionid', '0|login.app.test|_ga', '1|.app.test|_fbp'];
+  const all = ['0|.app.test|_fbp', '0|.idp.test|_gcl_au', '0|.widget.test|_fbp|https://app.test', '0|app.test|sessionid', '0|login.app.test|ajs_uid', '1|.app.test|_fbp'];
   await h.clock.advance(15 * MIN - 10 * SEC - 1);
   assert.deepEqual(h.cookies(), all);
   assert.deepEqual(h.siteReads(), [], 'not before their end');
@@ -396,9 +406,9 @@ test("a hold that ends, expired or turned back on, judges its site's cookies aga
   // Turned back on: the same.
   await h.navigate(1, APP_RETURN);
   await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
-  await h.setCookie({ name: '_ga', domain: 'login.app.test' });
+  await h.setCookie({ name: 'ajs_uid', domain: 'login.app.test' });
   await h.clock.advance(10 * SEC);
-  assert.deepEqual(h.cookies(), ['0|.widget.test|_fbp|https://app.test', '0|app.test|sessionid', '0|login.app.test|_ga', '1|.app.test|_fbp']);
+  assert.deepEqual(h.cookies(), ['0|.widget.test|_fbp|https://app.test', '0|app.test|sessionid', '0|login.app.test|ajs_uid', '1|.app.test|_fbp']);
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: 'signin-hold' }), { ok: true });
   await h.clock.advance(5 * SEC);
   assert.deepEqual(h.cookies(), ['0|app.test|sessionid', '1|.app.test|_fbp']);
@@ -431,15 +441,17 @@ test("a hold's end whose http:// partition read Chrome refuses still judges the 
   assert.equal(warn.mock.callCount(), 0);
 });
 
+// ajs_uid, a tracker: an analytics ID of the site's own (_ga) would be kept while tab 2 is on
+// the site (CJVisits, D8).
 test('a site another tab holds again as its hold ends keeps its cookies; they go when the new hold ends', async () => {
   const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: 'https://other.test/' }] });
   await h.navigate(1, APP_RETURN);
   await h.navigate(1, 'https://other.test/x');
   await h.clock.advance(10 * SEC);
   await h.setCookie({ name: '_fbp', domain: '.app.test' });
-  await h.setCookie({ name: '_ga', domain: 'login.app.test' });
+  await h.setCookie({ name: 'ajs_uid', domain: 'login.app.test' });
   await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
-  const all = ['0|.app.test|_fbp', '0|.widget.test|_fbp|https://app.test', '0|login.app.test|_ga'];
+  const all = ['0|.app.test|_fbp', '0|.widget.test|_fbp|https://app.test', '0|login.app.test|ajs_uid'];
   // The hold ends, its cookies are judged again, and a second later tab 2 signs in at app.test.
   await h.clock.advance(15 * MIN - 10 * SEC);
   assert.equal(h.siteReads().length, 3, 'judged again');
@@ -458,8 +470,11 @@ test('a site another tab holds again as its hold ends keeps its cookies; they go
 // The test above holds the site again once its cookies are queued, which only the
 // deletion's own check catches; here it is held again before they are read.
 test("a site held again before its hold's end has read its cookies has them skipped as they are queued: none waits to be deleted", async () => {
+  // The slow read is the hold's end's first read of the site's own cookies: the end of tab 1's
+  // visit to app.test reads them before that (CJVisits), and gets its answer at once.
+  let ending = false;
   let domainReads = 0;
-  const slow = holdBack('cookies', 'getAll', (details) => Boolean(details) && details.domain === 'app.test' && ++domainReads === 1);
+  const slow = holdBack('cookies', 'getAll', (details) => ending && Boolean(details) && details.domain === 'app.test' && ++domainReads === 1);
   const h = setup({ tabs: [{ id: 1, url: APP }, { id: 2, url: 'https://other.test/' }], wrap: slow.wrap });
   await h.navigate(1, APP_RETURN);
   await h.navigate(1, 'https://other.test/x');
@@ -467,6 +482,7 @@ test("a site held again before its hold's end has read its cookies has them skip
   await h.setCookie({ name: '_fbp', domain: '.widget.test', partitionKey: { topLevelSite: 'https://app.test' } });
   const all = ['0|.app.test|_fbp', '0|.widget.test|_fbp|https://app.test'];
   // The hold ends, and Chrome is slow to give the site's own cookies.
+  ending = true;
   await h.clock.advance(15 * MIN);
   assert.equal(slow.waiting(), 1);
   // Meanwhile tab 2 signs in at app.test; then the read answers.

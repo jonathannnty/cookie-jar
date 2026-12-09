@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Member sign-in</title>
+<!-- Story D9: a sign-in page that checks cookies work before it lets anyone sign in. As it
+     loads it sets test_cookie (a name DoubleClick's probe uses too: Cookie Jar keeps it on any
+     other site), and 10 s later it looks for it: found, #check says "Cookies work" and the
+     Sign in button (#signin) is enabled; gone, #check says "Turn cookies on to sign in", and
+     the button stays disabled. The form posts to /_/post, which goes on through /_/needs: the
+     server signs the visitor in (?view=home) only when the request carries test_cookie, else
+     ?view=failed. window.__checkedAt: when the page looked. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  label { display: block; margin: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Sign in</h1>
+  <p id="check">Checking that cookies work…</p>
+  <form id="login" method="post" hidden>
+    <label>Email <input name="email" autocomplete="username" value="maya@example.test"></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" value="correct horse"></label>
+    <button id="signin" type="submit" disabled>Sign in</button>
+  </form>
+</main>
+<script>
+  const view = new URLSearchParams(location.search).get('view');
+  const state = document.getElementById('state');
+  const check = document.getElementById('check');
+  if (view === 'home') {
+    state.textContent = 'Signed in';
+    check.remove();
+  } else if (view === 'failed') {
+    state.textContent = 'Sign-in failed';
+    check.remove();
+  } else {
+    const enc = encodeURIComponent;
+    const form = document.getElementById('login');
+    const needs = `/_/needs?cookie=test_cookie&ok=${enc('/visits/cookie-check.html?view=home')}&fail=${enc('/visits/cookie-check.html?view=failed')}`;
+    form.action = `/_/post?status=303&to=${enc(needs)}`;
+    form.hidden = false;
+    document.cookie = 'test_cookie=CheckForPermission; path=/; max-age=900';
+    setTimeout(() => {
+      window.__checkedAt = Date.now();
+      const works = document.cookie.split('; ').some((pair) => pair.startsWith('test_cookie='));
+      check.textContent = works ? 'Cookies work' : 'Turn cookies on to sign in';
+      document.getElementById('signin').disabled = !works;
+    }, 10000);
+  }
+</script>
+</body>
+</html>

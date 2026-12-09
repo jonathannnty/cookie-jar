@@ -394,3 +394,89 @@ test('incognito stats stay in session and go with the last incognito window', as
   assert.equal(chrome._.storage.session.incognitoStats, undefined);
   assert.deepEqual(local(), regularLocal);
 });
+
+// Visits (CJVisits, story D8): the incognito store's visits are the incognito half of session
+// `visits`, which keeps the sites incognito tabs are on. A closed incognito tab leaves its
+// visit; whatever is left of the half goes with the last incognito window, from memory and
+// from storage, or at the next worker's first load when none is open. The regular half stays.
+test('incognito visits go with the last incognito window', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  chrome._.storage.session.visits = { regular: {}, incognito: {} };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  const tabs = [
+    { id: 1, windowId: 1, incognito: false, url: 'https://r.test/' },
+    { id: 2, windowId: 2, incognito: true, url: 'https://i2.test/' },
+    { id: 3, windowId: 3, incognito: true, url: 'https://i3.test/' },
+    { id: 4, windowId: 3, incognito: true, url: 'https://i4.test/' },
+  ];
+  for (const tab of tabs) chrome._.addTab({ ...tab, active: false });
+  const load = () => {
+    const bg = loadBackground({ chrome, clock });
+    bg.get('CJState').now = clock.now;
+    return bg;
+  };
+  let bg = load();
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  // Each site's analytics ID, set in its tab's store, and kept while the tab is on the site.
+  const analytics = (site, storeId) => {
+    const id = {
+      name: '_ga', value: '1', domain: `.${site}`, path: '/', secure: false, httpOnly: false, hostOnly: false,
+      session: false, expirationDate: 1_800_000_000, sameSite: 'lax', storeId,
+    };
+    chrome._.cookies.push(plain(id));
+    return emit('cookies.onChanged', { removed: false, cookie: plain(id), cause: 'explicit' });
+  };
+  const since = clock.now();
+  for (const { id, url, incognito } of tabs) {
+    await emit('webNavigation.onCommitted', {
+      tabId: id, frameId: 0, parentFrameId: -1, documentId: `D${id}`, url, documentLifecycle: 'active',
+      frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
+    });
+    await analytics(new URL(url).hostname, incognito ? '1' : '0');
+  }
+  await clock.advance(10000);
+  const session = () => plain(chrome._.storage.session);
+  const regular = { 'r.test': { since, tabs: [1] } };
+  assert.deepEqual(session().visits, {
+    regular, incognito: { 'i2.test': { since, tabs: [2] }, 'i3.test': { since, tabs: [3] }, 'i4.test': { since, tabs: [4] } },
+  });
+  assert.equal(chrome._.cookies.length, 4, 'each kept for its visit');
+  assert.equal(/i[234]\.test/.test(JSON.stringify(plain(chrome._.storage.local))), false, 'no incognito site in local storage');
+
+  // One incognito window closes with its tab, and another is still open: only that tab's visit goes.
+  chrome._.tabs.delete(2);
+  chrome._.removeWindow(2);
+  await emit('tabs.onRemoved', 2, { windowId: 2, isWindowClosing: true });
+  await emit('windows.onRemoved', 2);
+  assert.deepEqual(session().visits, { regular, incognito: { 'i3.test': { since, tabs: [3] }, 'i4.test': { since, tabs: [4] } } });
+
+  // The last one closes. Tab 3's removal is seen; tab 4's never is. With the window, the
+  // incognito half goes, from storage and from memory: a later incognito tab's _ga on i4.test
+  // is no longer kept for a visit.
+  chrome._.tabs.delete(3);
+  chrome._.tabs.delete(4);
+  chrome._.removeWindow(3);
+  await emit('tabs.onRemoved', 3, { windowId: 3, isWindowClosing: true });
+  await emit('windows.onRemoved', 3);
+  assert.deepEqual(session().visits, { regular, incognito: {} });
+  chrome._.addWindow({ id: 5, incognito: true });
+  chrome._.addTab({ id: 5, windowId: 5, active: true, incognito: true, url: 'https://other.test/' });
+  chrome._.cookies = chrome._.cookies.filter((c) => c.storeId === '0');
+  await analytics('i4.test', '1');
+  await clock.advance(5000);
+  assert.deepEqual(chrome._.cookies.map((c) => `${c.name}@${c.domain}:${c.storeId}`), ['_ga@.r.test:0'], 'the regular visit keeps its _ga');
+  chrome._.tabs.delete(5);
+  chrome._.removeWindow(5);
+  await emit('tabs.onRemoved', 5, { windowId: 5, isWindowClosing: true });
+  await emit('windows.onRemoved', 5);
+
+  // An incognito half a failed purge left in storage goes at the next worker's first load,
+  // when no incognito window is open.
+  chrome._.storage.session.visits = { regular: plain(regular), incognito: { 'i9.test': { since, tabs: [9] } } };
+  bg = load();
+  await bg.get('CJState').ready;
+  await flush();
+  assert.deepEqual(session().visits, { regular, incognito: {} });
+});

@@ -250,3 +250,86 @@ test('age rule boundary is in days, with expirationDate in seconds and now in mi
   assert.equal(del('_ga', '.x.com', prefs, rules, { expirationDate: days(30) - 60 }), false);
   assert.equal(del('_ga', '.x.com', prefs, rules, { expirationDate: days(30) + 60 }), true);
 });
+
+// shouldDelete as it was before deleteReason (Task 20), kept as the oracle its results are held to.
+function shouldDeleteBefore(classification, prefs, customRules, ctx) {
+  if (!ctx) return false;
+  prefs = CookiePrefs.mergePrefs(prefs || {});
+  if (prefs.autoApply === false) return false;
+  const category = classification && classification.category;
+  if (R.FLOOR.has(category) || R.isKept(ctx.name, ctx.domain)) return false;
+  const rules = customRules || {};
+  const domains = Array.isArray(rules.domains) ? rules.domains : [];
+  const rule = ctx.site ? domains.find((r) => r && r.domain === ctx.site) : undefined;
+  const chip = rule && rule.overrides && ['tracking', 'advertising', 'analytics', 'functional'].includes(category) ? rule.overrides[category] : undefined;
+  if (typeof chip === 'boolean') return !chip;
+  const patterns = Array.isArray(ctx.compiledPatterns) ? ctx.compiledPatterns : R.compilePatterns(rules);
+  if (patterns.some((re) => re.test(ctx.name))) return true;
+  if (category !== 'functional' && Number.isFinite(rules.maxAgeDays) && rules.maxAgeDays >= 1 &&
+      typeof ctx.expirationDate === 'number' &&
+      ctx.expirationDate * 1000 - ctx.now > rules.maxAgeDays * 86400 * 1000) return true;
+  if (prefs.mode === 'advanced') {
+    return (R.TRACKERS.has(category) || category === 'functional') && prefs.categories[category] === false;
+  }
+  if (R.TRACKERS.has(category)) return !prefs.simple.optional;
+  if (category === 'functional') return prefs.simple.functional === false;
+  return false;
+}
+
+// Task 20 (PC16): visit scoping defers only what the mode step decided, so the rule names its step.
+test('deleteReason names the step that decided; shouldDelete gives the same results as before', () => {
+  const optional = CookiePrefs.mergePrefs({ mode: 'simple', simple: { optional: true } });
+  const reason = (name, domain, prefs, rules, extra) => R.deleteReason(classify(name, domain), prefs, rules, ctx(name, domain, extra));
+  // Each step, in spec 5.5's order.
+  const chipOff = { domains: [{ domain: 'shop.com', overrides: { analytics: false } }], maxAgeDays: null, blockedPatterns: [] };
+  const chipOn = { domains: [{ domain: 'shop.com', overrides: { analytics: true } }], maxAgeDays: 1, blockedPatterns: ['_ga'] };
+  const pattern = { domains: [], maxAgeDays: 1, blockedPatterns: ['_g*'] };
+  const age = { domains: [], maxAgeDays: 30, blockedPatterns: [] };
+  assert.equal(reason('_ga', '.shop.com', optional, chipOff), 'chip');
+  assert.equal(reason('_ga', '.shop.com', simpleStrict, chipOn), null, 'a chip that keeps decides too');
+  assert.equal(reason('_ga', '.shop.com', simpleStrict, pattern), 'pattern', 'the pattern before the age rule and the mode');
+  assert.equal(reason('_ga', '.shop.com', simpleStrict, age), 'age', 'the age rule before the mode');
+  assert.equal(reason('_ga', '.shop.com', optional, age, { expirationDate: days(10) }), null);
+  assert.equal(reason('_ga', '.shop.com', simpleStrict, noRules), 'mode');
+  assert.equal(reason('_fbp', '.shop.com', advancedAllOff, noRules), 'mode');
+  assert.equal(reason('lang', '.shop.com', simpleStrict, noRules), 'mode');
+  assert.equal(reason('_ga', '.shop.com', optional, noRules), null);
+  // What keeps a cookie whatever the rules say: no reason.
+  assert.equal(reason('__cf_bm', '.shop.com', simpleStrict, patternsMatchingEverything), null);
+  assert.equal(reason('test_cookie', '.shop.com', simpleStrict, patternsMatchingEverything), null);
+  assert.equal(R.deleteReason(classify('_ga', '.shop.com'), CookiePrefs.mergePrefs({ ...simpleStrict, autoApply: false }), pattern, ctx('_ga', '.shop.com')), null);
+  assert.equal(R.deleteReason(classify('_ga', '.shop.com'), simpleStrict, pattern, null), null);
+
+  // shouldDelete is deleteReason !== null, and answers as it did, across the rule's inputs.
+  const allPrefs = [
+    simpleStrict, optional, advancedAllOff, undefined, null,
+    CookiePrefs.mergePrefs({ mode: 'advanced', categories: { analytics: true, tracking: false } }),
+    CookiePrefs.mergePrefs({ ...simpleStrict, autoApply: false }),
+  ];
+  const allRules = [
+    noRules, chipOff, chipOn, pattern, age, patternsMatchingEverything, undefined, null, {},
+    { domains: [{ domain: 'shop.com', overrides: { tracking: 'yes', functional: false } }], maxAgeDays: 0.5, blockedPatterns: [null, '__utm*'] },
+  ];
+  const cookies = [
+    ['_ga', '.shop.com'], ['_ga_X', 'www.shop.com'], ['_fbp', '.shop.com'], ['_gcl_au', '.other.com'], ['lang', 'shop.com'],
+    ['sessionid', 'shop.com'], ['__cf_bm', '.shop.com'], ['test_cookie', '.shop.com'], ['test_cookie', '.doubleclick.net'],
+    ['__utma', '.shop.com'], ['whatever', '.shop.com'],
+  ];
+  let checked = 0;
+  for (const prefs of allPrefs) {
+    for (const rules of allRules) {
+      for (const [name, domain] of cookies) {
+        for (const extra of [{}, { expirationDate: days(10) }, { expirationDate: undefined }, { site: null }, { compiledPatterns: R.compilePatterns(rules) }]) {
+          const c = classify(name, domain);
+          const x = ctx(name, domain, extra);
+          const label = `${name} on ${domain}, prefs ${JSON.stringify(prefs)}, rules ${JSON.stringify(rules)}, ${JSON.stringify(extra)}`;
+          const before = shouldDeleteBefore(c, prefs, rules, x);
+          assert.equal(R.shouldDelete(c, prefs, rules, x), before, label);
+          assert.equal(R.deleteReason(c, prefs, rules, x) !== null, before, label);
+          checked += 1;
+        }
+      }
+    }
+  }
+  assert.equal(checked, allPrefs.length * allRules.length * cookies.length * 5);
+});
