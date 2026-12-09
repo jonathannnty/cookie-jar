@@ -431,17 +431,32 @@ chrome.tabs.onUpdated.addListener((id, changeInfo) => {
   if (id === tabId && changeInfo.status === 'complete') render();
 });
 
+// A render 200 ms after the last of a burst of storage changes: the burst renders once.
+let renderTimer = null;
+function renderSoon() {
+  clearTimeout(renderTimer);
+  renderTimer = setTimeout(render, 200);
+}
+
 // While the tab waits for content.js (tab-unknown), the status line follows the tab's
 // record (session `tabs`, by tab id), which content.js's report changes with no load
-// event. A burst of changes renders once.
-let recordTimer = null;
+// event.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'session' || !changes.tabs || !reasonsOf().includes('tab-unknown')) return;
   const key = String(tabId);
   if (JSON.stringify(changes.tabs.oldValue?.[key]) === JSON.stringify(changes.tabs.newValue?.[key])) return;
-  clearTimeout(recordTimer);
-  recordTimer = setTimeout(render, 200);
+  renderSoon();
 });
+
+// The stored values that change what the popup shows, which it follows while open (spec
+// 5.9, finding F1): the preferences, in sync or an older install's local copy (the rows and
+// the status); snoozeUntil (the snooze row and the status); and the pause lists the worker
+// reads for a site (the status): the person's pauses (CJPauses) and the automatic ones
+// (CJBreakage). A change to any other key renders nothing. CJPolicy.INPUT_KEYS has every
+// key a decision reads; the tab records, holds and live states among them are not
+// followed here.
+const FOLLOWED_KEYS = ['preferences', 'snoozeUntil', 'pausedSites', 'pausedDomains', 'unsyncedPauses',
+  'incognitoPauses', 'incognitoResumes', 'autoPauses', 'incognitoAutoPauses'];
 
 // ── Snooze (every tab of this Chrome profile) ──────────
 // A menu button: 1 hour, 3 hours or until tomorrow, and Resume now while snoozed. The
@@ -725,5 +740,8 @@ byId('btnFullPage').addEventListener('click', () => {
   buildRows();
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab ? tab.id : null;
+  // From here on, with the tab known, a change to what the popup shows renders it again
+  // (renderSoon). A change before this shows in the render below.
+  CookieJarSettings.follow(FOLLOWED_KEYS, () => renderSoon());
   await Promise.all([renderNotices(), render()]);
 })();

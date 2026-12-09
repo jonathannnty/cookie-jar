@@ -221,6 +221,25 @@ const waitForFirst = (popup, pattern) => popup.waitForFunction(
   (source) => new RegExp(source).test(document.querySelector('#statusRows .status-text')?.textContent || ''), pattern.source,
 );
 
+// From now on the popup counts its renders: each sends one GET_SITE_STATUS (render), and
+// nothing else sends it. rendersOf gives the count.
+const countRenders = (popup) => popup.evaluate(() => {
+  const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+  window.renderCount = 0;
+  chrome.runtime.sendMessage = (msg, ...rest) => {
+    if (msg && msg.type === 'GET_SITE_STATUS') window.renderCount += 1;
+    return send(msg, ...rest);
+  };
+});
+const rendersOf = (popup) => popup.evaluate(() => window.renderCount);
+
+// sync.pausedSites with site added, or taken out (paused: false), as sync brings another
+// device's pause or resume: written in the worker, past CJPauses.
+const syncPause = (site, paused = true) => ctx.sw.evaluate(async ({ s, p }) => {
+  const { pausedSites = [] } = await chrome.storage.sync.get('pausedSites');
+  await chrome.storage.sync.set({ pausedSites: p ? [...pausedSites.filter((x) => x !== s), s] : pausedSites.filter((x) => x !== s) });
+}, { s: site, p: paused });
+
 test('popup-states: active, then paused by the ‖ button, then [Resume] gives Active here again', { timeout: 90000 }, async (t) => {
   t.after(() => resume('cwarn.test'));
   const { page } = await openPage(t, 'cwarn.test', '/cwarn.html');
@@ -327,6 +346,96 @@ test('popup-states: while a tab waits for content.js, the status line follows it
     );
   }, tabId);
   await waitForStatus(popup, ['Active here']);
+});
+
+// Finding F1 (task 17, round 1; spec 5.9): the open popup follows the stored values that
+// change what it shows: the preferences, in sync or an older install's local copy (the
+// rows and the status), snoozeUntil and the pause lists (the status). A burst of changes
+// renders once; a change to any other key renders nothing.
+
+// Resolves once check() holds in the popup, checked every 50 ms; an error after a second.
+// waitForFunction's default polls on animation frames, which the popup, in a tab opened
+// inactive, gets about once a second: too few to see a change within a second.
+const withinASecond = (popup, check) => popup.waitForFunction(check, null, { timeout: SEC, polling: 50 });
+
+test('popup-follows: preferences stored elsewhere show in the open popup within a second, rows and status; so does an older install\'s local copy while sync holds none, and a change to it', { timeout: 90000 }, async (t) => {
+  // What sync and local hold of the preferences now, put back after.
+  const kept = await ctx.sw.evaluate(async () => ({
+    synced: (await chrome.storage.sync.get('preferences')).preferences ?? null,
+    local: (await chrome.storage.local.get('preferences')).preferences ?? null,
+  }));
+  t.after(() => ctx.sw.evaluate(async ({ synced, local }) => {
+    await (synced === null ? chrome.storage.sync.remove('preferences') : chrome.storage.sync.set({ preferences: synced }));
+    await (local === null ? chrome.storage.local.remove('preferences') : chrome.storage.local.set({ preferences: local }));
+  }, kept));
+  const { page } = await openPage(t, 'follow.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  assert.deepEqual([await popup.isChecked('#tog-banners'), await popup.isChecked('#tog-trackers')], [true, true]);
+
+  // Another device turns auto-reject off: sync brings the preferences.
+  await setPrefs({ autoConsent: { enabled: false } });
+  await withinASecond(popup, () => !document.getElementById('tog-banners').checked);
+  await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
+
+  // An older install's preferences in local, and none in sync (its start's copy to sync
+  // failed): the local copy is in force (R58), and the popup shows it. Its trackers row is
+  // off, unlike sync's preferences or the defaults.
+  await ctx.sw.evaluate(async (simple) => {
+    await chrome.storage.local.set({ preferences: { autoConsent: { enabled: false }, simple } });
+    await chrome.storage.sync.remove('preferences');
+  }, { ...SIMPLE_DEFAULTS, optional: true });
+  await withinASecond(popup, () => !document.getElementById('tog-trackers').checked);
+  assert.equal(await popup.isChecked('#tog-banners'), false);
+  // A change to the local copy alone shows too.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ preferences: { autoConsent: { enabled: true } } }));
+  await withinASecond(popup, () => document.getElementById('tog-banners').checked && document.getElementById('tog-trackers').checked);
+  await waitForStatus(popup, ['Active here']);
+});
+
+test('popup-follows: a pause or resume synced in from another device, and a snooze, show in the open popup\'s status', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume('follow.test'), ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, {}))]));
+  const { page } = await openPage(t, 'follow.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+
+  await syncPause('follow.test');
+  await waitForStatus(popup, ['Paused on follow.test']);
+  assert.equal(await pauseShown(popup), true);
+  await syncPause('follow.test', false);
+  await waitForStatus(popup, ['Active here']);
+  assert.equal(await pauseShown(popup), false);
+
+  // A snooze from another popup, or another window: its end, in local storage.
+  assert.equal((await ctx.sw.evaluate((end) => CJMessages.handle({ type: 'SNOOZE', until: end }, {}), Date.now() + HOUR)).ok, true);
+  await waitForFirst(popup, /^Snoozed everywhere until \S+/);
+  await popup.waitForFunction(() => /^Snoozed until \S+/.test(document.getElementById('btnSnooze').textContent));
+});
+
+test('popup-follows: a burst of changes renders the open popup once, and a change to a key it does not follow renders nothing', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume('burst.test'), setPrefs({ autoConsent: { enabled: true } }),
+    ctx.sw.evaluate(() => chrome.storage.local.remove('notFollowedByThePopup'))]));
+  const { page } = await openPage(t, 'burst.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await countRenders(popup);
+
+  // Auto-reject off and a pause of the site, as sync brings them together.
+  await ctx.sw.evaluate(async () => {
+    const [{ preferences }, { pausedSites = [] }] = await Promise.all([chrome.storage.sync.get('preferences'), chrome.storage.sync.get('pausedSites')]);
+    await Promise.all([
+      chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), autoConsent: { enabled: false } } }),
+      chrome.storage.sync.set({ pausedSites: [...pausedSites, 'burst.test'] }),
+    ]);
+  });
+  await waitForStatus(popup, ['Paused on burst.test', 'Banners left to you on all sites']);
+  assert.equal(await popup.isChecked('#tog-banners'), false);
+  await sleep(600);
+  assert.equal(await rendersOf(popup), 1, 'one render for the burst');
+
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notFollowedByThePopup: Date.now() }));
+  await sleep(600);
+  assert.equal(await rendersOf(popup), 1, 'no render for a key the popup does not follow');
 });
 
 test('popup-states: a page left covered shows its automatic pause, and [Turn back on] ends it', { timeout: 90000 }, async (t) => {
