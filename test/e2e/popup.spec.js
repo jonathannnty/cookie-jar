@@ -161,6 +161,15 @@ const focusedText = (popup) => popup.evaluate(() => {
 
 // The status line's action buttons, by label, top first.
 const actionsOf = (popup) => popup.locator('#statusRows .status-action').allTextContents();
+// The status line's buttons that show as the main button, by label: those with the colours
+// of the popup's main button (.btn-save, as the sheet's "Pause on this site" has them).
+const mainActionsOf = (popup) => popup.evaluate(() => {
+  const main = getComputedStyle(document.getElementById('btnSheetPause'));
+  return [...document.querySelectorAll('#statusRows .status-action')].filter((el) => {
+    const style = getComputedStyle(el);
+    return style.backgroundColor === main.backgroundColor && style.color === main.color;
+  }).map((el) => el.textContent);
+});
 // Resolves once the status line's action buttons are exactly labels, top first.
 async function waitForActions(popup, labels) {
   try {
@@ -652,6 +661,8 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] once, wh
   await waitForStatus(popup, [text]);
   assert.deepEqual(await dotsOf(popup), ['status-dot--stand-down']);
   assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  // Keep paused is the row's main button, and first (spec 5.8; task-16-rulings-1, 1).
+  assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
   await until('the status that showed it stamped it shown', async () => typeof (await stored())?.shownAt === 'number');
 
   // Keep paused closes the notice: nothing is written or said, and focus stays on the row.
@@ -662,6 +673,7 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] once, wh
   assert.deepEqual(await stored(), before, 'the pause is as it was');
   assert.equal(await popup.locator('#toast').textContent(), '', 'nothing said');
   assert.equal(await focusedText(popup), 'Turn back on');
+  assert.deepEqual(await mainActionsOf(popup), [], 'Turn back on is not the main button');
 
   // A popup opened later offers no Keep paused. Turn back on ends the pause.
   const later = await openPopup(t, page);
@@ -686,6 +698,7 @@ test("popup-states: an automatic pause for a redirect loop, and its real [Clear 
   const popup = await openPopup(t, page);
   await waitForStatus(popup, [text]);
   assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on', clear]);
+  assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
   assert.deepEqual(await cookieNames(page), ['lang', 'sid']);
 
   const reloaded = page.waitForEvent('load');
@@ -854,6 +867,38 @@ test('popup-g7: turning a row off asks first; [Pause on {site}] pauses the site 
   await waitForStatus(popup, ['Active here']);
   assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
   assert.equal((await prefs()).simple.optional, false);
+});
+
+// task-16-rulings-1, 2: where the person's own pause covers the site, "Pause on {site}" would
+// change nothing, so turning a row off applies at once. A pause that ends by itself (an
+// automatic one, a hold, a snooze) still gets the question.
+test('popup-g7: on a site the person paused, turning a row off applies at once, with no question; on a site paused only automatically, it still asks', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume('g7-paused.test'), resume('g7-auto.test'), setPrefs({ simple: SIMPLE_DEFAULTS })]));
+  await setPrefs({ simple: SIMPLE_DEFAULTS });
+
+  // Paused by the person (the ‖ button): the change is written with no question.
+  const { page } = await openPage(t, 'g7-paused.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await popup.click('#btnPause');
+  await waitForStatus(popup, ['Paused on g7-paused.test']);
+  await toggleOf(popup, 'trackers').click();
+  await until('trackers are kept on all sites', async () => (await prefs()).simple.optional === true);
+  assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
+  await popup.waitForFunction(() => document.getElementById('tog-trackers').checked === false);
+  assert.deepEqual(await pausedSites(), ['g7-paused.test'], 'the pause is as it was');
+  await setPrefs({ simple: SIMPLE_DEFAULTS });
+
+  // Paused only automatically: the question still comes, and Escape writes nothing.
+  const auto = await openPage(t, 'g7-auto.test', '/plain.html', { settled: false });
+  await autoPause('g7-auto.test', 'auto-reloads');
+  const later = await openPopup(t, auto.page);
+  await waitForStatus(later, ['This site broke while Cookie Jar was on: page reloaded repeatedly']);
+  await toggleOf(later, 'trackers').click();
+  assert.deepEqual(await askOf(later), ['Only this site? Pause here instead.', 'Pause on g7-auto.test', 'Off on all sites']);
+  await later.keyboard.press('Escape');
+  await later.locator('#askSheet[open]').waitFor({ state: 'hidden' });
+  assert.equal((await prefs()).simple.optional, false, 'nothing written');
 });
 
 test('popup-g2: a row whose categories disagree shows mixed, and asks before it sets every category under it; nothing is written before [Change all]', { timeout: 90000 }, async (t) => {

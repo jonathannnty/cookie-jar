@@ -237,6 +237,9 @@ body {
   filter: url('#hd');
 }
 .status-action:hover { background: #E4D3B4; }
+/* A row's main action (Keep paused): the main button's colours, as .btn-save has them. */
+.status-action--main { background: var(--c-primary); color: #fff; }
+.status-action--main:hover { background: #7B4B1F; }
 /* Focus shows on every control a keyboard reaches (G5). */
 .status-action:focus-visible,
 .status-link:focus-visible,

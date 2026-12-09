@@ -156,10 +156,12 @@ async function renderRows() {
 
 // A row changed; checked is what its switch shows now. A row that showed mixed first asks
 // to set every category under it (G2). Turning a row off first asks whether to pause the
-// site instead (G7); with no site (a page that is not on the web) it applies at once.
-// Nothing is written before the answer. Then the setting is written, and the open page's
-// cookies are judged again under a changed cookie row. A write that fails says so; the
-// rows then show what is stored.
+// site instead (G7). It applies at once with no site (a page that is not on the web), and
+// where the person's own pause covers the site already (status.paused): a pause there would
+// change nothing. A pause that ends by itself (automatic, a hold, a snooze) still gets the
+// question (task-16-rulings-1, 2). Nothing is written before the answer. Then the setting
+// is written, and the open page's cookies are judged again under a changed cookie row. A
+// write that fails says so; the rows then show what is stored.
 async function changeRow(id, checked) {
   const { label } = CookieJarRows.ROWS.find((row) => row.id === id);
   try {
@@ -169,7 +171,7 @@ async function changeRow(id, checked) {
         { label: 'Cancel', value: false },
       ]);
       if (!sure) return;
-    } else if (!checked && status && status.site) {
+    } else if (!checked && status && status.site && !status.paused) {
       const answer = await CookieJarAsk.ask('Only this site? Pause here instead.', [
         { label: `Pause on ${status.site}`, value: 'pause', main: true },
         { label: 'Off on all sites', value: 'all' },
@@ -266,8 +268,14 @@ function keepFocus(reason) {
 // right, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
 
+// The actions that show as their row's main button, first on the row: "Keep paused", which
+// keeps the site working (spec 5.8; task-16-rulings-1, 1). The others keep the secondary look.
+const MAIN_ACTIONS = new Set(['keep-paused']);
+const mainFirst = (names) => [...names].sort((a, b) => Number(MAIN_ACTIONS.has(b)) - Number(MAIN_ACTIONS.has(a)));
+
 // One row per reason, top first ('active' when there is none): the dot, the text, and a
-// labelled button for each of the reason's actions, in order. A button that would do what
+// labelled button for each of the reason's actions, in order, its main one first (Keep
+// paused, styled as the main button: MAIN_ACTIONS). A button that would do what
 // one on a row above does shows only there: on a sign-in page known by its shape, under a
 // sign-in hold, "Not signing in?" clears both (CookieJarStatus.remainingAfter). Each text
 // knows whether other reasons show beside it, and the reason's end, if it has one. The
@@ -280,9 +288,9 @@ function renderStatus() {
   const now = Date.now();
   const offered = [];
   const rows = shown.map((r) => {
-    const names = actions.filter((a) => a.reason === r.reason && hasButton(a.action)
+    const names = mainFirst(actions.filter((a) => a.reason === r.reason && hasButton(a.action)
       && !offered.some((o) => o.action === a.action && CookieJarStatus.remainingAfter(o, [r]).length === 0))
-      .map((a) => a.action);
+      .map((a) => a.action));
     offered.push(...names.map((action) => ({ reason: r.reason, action })));
     return {
       reason: r.reason,
@@ -297,7 +305,8 @@ function renderStatus() {
       // Each button is described by its row's text: the row says what it turns back on.
       const textId = `status-text-${i}`;
       const buttons = names.map((action) => {
-        const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(action) });
+        const className = MAIN_ACTIONS.has(action) ? 'status-action status-action--main' : 'status-action';
+        const button = make('button', { type: 'button', className, textContent: CookieJarStatus.actionLabel(action) });
         button.setAttribute('aria-describedby', textId);
         button.addEventListener('click', () => runAction(action, reason));
         return button;
