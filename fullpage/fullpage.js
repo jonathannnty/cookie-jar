@@ -135,11 +135,12 @@ function buildRows() {
   }));
 }
 
-// Each row's switch shows the stored preferences.
+// Each row's switch shows the preferences in force (CookieJarSettings.read: sync's, else an
+// older install's local copy; finding F2); the defaults when they cannot be read.
 async function renderRows() {
   let prefs;
   try {
-    prefs = CookiePrefs.mergePrefs((await chrome.storage.sync.get('preferences')).preferences);
+    prefs = await CookieJarSettings.read('sync', 'preferences');
   } catch {
     prefs = CookiePrefs.mergePrefs(null);
   }
@@ -705,10 +706,11 @@ btnCustomize?.addEventListener('click', () => {
   showPanel('customize');
 });
 
+// The per-site rules in force (CookieJarSettings.read: sync's, else an older install's
+// local copy; finding F2), or none; those shown stay when they cannot be read.
 async function loadCustomRules() {
   try {
-    const data = await chrome.storage.sync.get('customRules');
-    customRules = data.customRules || noRules();
+    customRules = (await CookieJarSettings.read('sync', 'customRules')) || noRules();
   } catch (e) { /* unavailable outside extension context */ }
   updateCustRuleCount();
 }

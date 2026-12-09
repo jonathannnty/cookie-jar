@@ -1,8 +1,9 @@
 'use strict';
 
 // Global namespace for MV3 compatibility (<script src>)
-// The settings pages' one writer (D-26), loaded by the popup, Options and the full page.
-// A write reads the stored value again, applies the page's change to it and writes that
+// The settings pages' one reader and one writer (D-26), loaded by the popup, Options and
+// the full page. A page reads the settings in force as the worker does (finding F2). A
+// write reads the stored value again, applies the page's change to it and writes that
 // key alone, so what another page, the popup or sync stored since the page loaded is kept
 // (findings M3, M8). A page's writes run one after another, in call order. Also the diff
 // Options saves (only what the person changed), and the follower a page renders again
@@ -11,13 +12,35 @@ const CookieJarSettings = (() => {
   // The page's writes: each starts once the one before it has ended, stored or failed.
   let writes = Promise.resolve();
 
-  // area[key] as stored now; preferences merged over the defaults (CookiePrefs.mergePrefs).
+  // The settings an older install kept in local storage. The worker's start copies them
+  // to sync (CJLifecycle.copyLegacyLocal); until that copy lands (sync full, say), the
+  // local copy is in force.
+  const LEGACY_LOCAL = new Set(['preferences', 'customRules']);
+
+  const stored = async (area, key) => (await chrome.storage[area].get(key))[key];
+
+  // One of LEGACY_LOCAL as the worker reads it (R58, CJPolicy.readSetting): sync's value;
+  // else the local copy, also when sync cannot be read. Local is read only when sync gives
+  // nothing. Rejects when the local copy is needed and cannot be read.
+  async function inForce(key) {
+    let synced;
+    try {
+      synced = await stored('sync', key);
+    } catch (_) {
+      return stored('local', key);
+    }
+    return synced ?? stored('local', key);
+  }
+
+  // area[key] as stored now; for preferences and customRules in sync, the value in force
+  // (inForce), which a page shows and a write builds on (finding F2). Preferences are merged
+  // over the defaults (CookiePrefs.mergePrefs). Rejects when it cannot be read.
   async function read(area, key) {
-    const value = (await chrome.storage[area].get(key))[key];
+    const value = area === 'sync' && LEGACY_LOCAL.has(key) ? await inForce(key) : await stored(area, key);
     return key === 'preferences' ? CookiePrefs.mergePrefs(value) : value;
   }
 
-  // After the page's earlier writes: change(area[key] as stored then) is written to
+  // After the page's earlier writes: change(area[key] as read then, by read) is written to
   // area[key], and no other key. Resolves with the value written, once it is stored.
   // Rejects when the read, the change or the write fails (sync is full, say): nothing is
   // written then, and the caller says the change was not saved.
@@ -83,5 +106,5 @@ const CookieJarSettings = (() => {
     });
   }
 
-  return { write, diff, applyDiff, follow };
+  return { read, write, diff, applyDiff, follow };
 })();

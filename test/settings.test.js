@@ -1,8 +1,10 @@
 // CookieJarSettings (utils/settings.js), the settings pages' one writer (D-26): each write
 // reads the stored value again and writes its key alone, a page's writes run in call order,
 // Options saves only what the person changed (finding M8) and the full page edits the rules
-// stored now (finding M3). The pages call it as these tests do; test/e2e/settings.spec.js and
-// test/e2e/fullpage.spec.js drive the pages themselves.
+// stored now (finding M3). Preferences and customRules are read as the worker reads them,
+// sync's else an older install's local copy (finding F2, R58). The pages call it as these
+// tests do; test/e2e/settings.spec.js, test/e2e/fullpage.spec.js and test/e2e/popup.spec.js
+// drive the pages themselves.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadScripts } from './helpers/load.js';
@@ -15,10 +17,11 @@ const NO_RULES = { domains: [], maxAgeDays: null, blockedPatterns: [] };
 const RULES = { domains: [{ domain: 'a.com', overrides: {} }], maxAgeDays: null, blockedPatterns: ['_ga*'] };
 
 // A settings page: utils/prefs.js and utils/settings.js as the page loads them, with sync
-// holding `sync`.
-function setup({ sync = {} } = {}) {
+// holding `sync` and local `local`.
+function setup({ sync = {}, local = {} } = {}) {
   const chrome = createChrome();
   Object.assign(chrome._.storage.sync, structuredClone(sync));
+  Object.assign(chrome._.storage.local, structuredClone(local));
   const loaded = loadScripts(['utils/prefs.js', 'utils/settings.js'], { chrome, structuredClone }, ['CookiePrefs', 'CookieJarSettings']);
   return {
     chrome,
@@ -71,11 +74,12 @@ test('write writes only its key, in call order; a quota failure rejects', async 
   await next;
   assert.deepEqual(h.stored('customRules').blockedPatterns, ['_ga*', 'one', 'two', 'three', 'four']);
 
-  // A change that throws, or a read that fails, rejects too, and writes nothing.
+  // A change that throws, or a read that fails, rejects too, and writes nothing (a key with
+  // no local copy to read instead: finding F2's test below has those).
   const sets = h.sets().length;
   await assert.rejects(h.S.write('sync', 'customRules', () => { throw new Error('test: a broken change'); }), /a broken change/);
   h.chrome._.storage.sync = null;
-  await assert.rejects(h.S.write('sync', 'customRules', add('five')));
+  await assert.rejects(h.S.write('sync', 'pausedSites', (fresh) => [...(fresh ?? []), 'b.com']));
   assert.equal(h.sets().length, sets, 'no set');
 });
 
@@ -134,6 +138,84 @@ test('finding M3: a full-page rule edit keeps rules that arrived by sync after t
   delete h.chrome._.storage.sync.customRules;
   await edit((rules) => { rules.maxAgeDays = 30; });
   assert.deepEqual(h.stored('customRules'), { ...NO_RULES, maxAgeDays: 30 });
+});
+
+// Finding F2 (round 1): an older install kept preferences and customRules in local, and the
+// worker's start copies them to sync (CJLifecycle.copyLegacyLocal). Until that copy lands
+// (sync full, say), the worker acts on the local copy (R58, CJPolicy.readSetting), so a page
+// shows it and a write builds on it. Before, a page showed the defaults, and its first save
+// stored the defaults with the one change, in sync, over the person's other settings.
+const LEGACY_PREFS = { mode: 'advanced', categories: { analytics: true }, autoConsent: { enabled: false } };
+const syncUnreadable = () => new Error('test: sync cannot be read');
+
+test('finding F2: while sync holds no preferences, a write stores the local copy with its change in sync, and a page shows the local copy', async () => {
+  for (const sync of [{}, { preferences: null }]) {
+    const h = setup({ sync, local: { preferences: LEGACY_PREFS } });
+    const legacy = plain(h.CookiePrefs.mergePrefs(LEGACY_PREFS));
+    // A page saves one change: a popup row, Options' Save, a full-page switch.
+    const value = plain(await h.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true })));
+    assert.deepEqual(h.stored('preferences'), { ...legacy, runOnLocalSites: true },
+      `the local settings and the change, in sync (sync held ${JSON.stringify(sync.preferences)})`);
+    assert.deepEqual(value, h.stored('preferences'), 'write resolves with what it stored');
+    assert.deepEqual(plain(h.chrome._.storage.local.preferences), LEGACY_PREFS, 'the local copy as it was');
+
+    const page = setup({ sync, local: { preferences: LEGACY_PREFS } });
+    assert.deepEqual(plain(await page.S.read('sync', 'preferences')), legacy, 'what a page shows: the settings in force');
+  }
+});
+
+test('finding F2: the same for customRules', async () => {
+  const h = setup({ local: { customRules: RULES } });
+  // The full page's edit (editRules): no rules stored is no rules.
+  await h.S.write('sync', 'customRules', (fresh) => {
+    const rules = structuredClone(fresh ?? NO_RULES);
+    rules.blockedPatterns.push('__utm*');
+    return rules;
+  });
+  assert.deepEqual(h.stored('customRules'), { ...RULES, blockedPatterns: ['_ga*', '__utm*'] }, 'the local rules and the change, in sync');
+  assert.deepEqual(plain(h.chrome._.storage.local.customRules), RULES, 'the local copy as it was');
+  assert.deepEqual(plain(await setup({ local: { customRules: RULES } }).S.read('sync', 'customRules')), RULES, 'what a page shows');
+});
+
+test('finding F2: with both stored, sync wins and local is not read; a key with no local copy reads sync alone', async () => {
+  const synced = { mode: 'simple', autoApply: false };
+  const h = setup({
+    sync: { preferences: synced, customRules: NO_RULES },
+    local: { preferences: LEGACY_PREFS, customRules: RULES, bannersOffSites: ['a.com'] },
+  });
+  assert.deepEqual(plain(await h.S.read('sync', 'preferences')), plain(h.CookiePrefs.mergePrefs(synced)));
+  assert.deepEqual(plain(await h.S.read('sync', 'customRules')), NO_RULES);
+  assert.equal(await h.S.read('sync', 'bannersOffSites'), undefined, 'only preferences and customRules have a local copy');
+  assert.deepEqual(plain(await h.S.read('local', 'preferences')), plain(h.CookiePrefs.mergePrefs(LEGACY_PREFS)), 'local read as local');
+  await h.S.write('sync', 'customRules', (fresh) => ({ ...fresh, maxAgeDays: 7 }));
+  assert.deepEqual(h.stored('customRules'), { ...NO_RULES, maxAgeDays: 7 }, 'the write builds on sync\'s rules');
+  // With sync holding them, local is never read: it can even be unreadable.
+  h.chrome._.storage.local = null;
+  assert.deepEqual(plain(await h.S.read('sync', 'preferences')), plain(h.CookiePrefs.mergePrefs(synced)));
+  await h.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true }));
+  assert.deepEqual(h.stored('preferences'), { ...plain(h.CookiePrefs.mergePrefs(synced)), runOnLocalSites: true });
+});
+
+test('finding F2: a sync read that fails reads the local copy, for what a page shows and for what a write builds on; with nothing readable to build on, a write writes nothing', async () => {
+  const h = setup({ sync: { preferences: { mode: 'simple' } }, local: { preferences: LEGACY_PREFS, customRules: RULES } });
+  const legacy = plain(h.CookiePrefs.mergePrefs(LEGACY_PREFS));
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  assert.deepEqual(plain(await h.S.read('sync', 'preferences')), legacy, 'the local copy, as the worker reads it (R58)');
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  assert.deepEqual(plain(await h.S.read('sync', 'customRules')), RULES);
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  await h.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true }));
+  assert.deepEqual(h.stored('preferences'), { ...legacy, runOnLocalSites: true }, 'the write built on what the page showed');
+
+  // Sync holds nothing and local cannot be read, or neither can be read: the read rejects
+  // (the page keeps what it shows), and a write writes nothing.
+  for (const unreadable of [['local'], ['sync', 'local']]) {
+    const g = setup({ local: { preferences: LEGACY_PREFS } });
+    for (const area of unreadable) g.chrome._.storage[area] = null;
+    await assert.rejects(g.S.read('sync', 'preferences'));
+    await assert.rejects(g.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true })));
+    assert.deepEqual(g.sets(), [], `no set (${unreadable.join(' and ')} unreadable)`);
+  }
 });
 
 test('diff and applyDiff round-trip nested preferences', () => {

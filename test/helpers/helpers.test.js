@@ -55,6 +55,16 @@ test('failNextSet: the next set of that area rejects with the error and writes n
   assert.deepEqual(changes, [['local', ['a']], ['session', ['a']]]);
 });
 
+test('failNextGet: the next get of that area rejects with the error; the one after it reads', async () => {
+  const chrome = createChrome({ clock: createClock() });
+  await chrome.storage.sync.set({ a: 1 });
+  const unreadable = new Error('test: sync cannot be read');
+  chrome._.failNextGet('sync', unreadable);
+  assert.deepEqual(await chrome.storage.local.get('a'), {}, 'another area is not affected');
+  await assert.rejects(chrome.storage.sync.get('a'), (e) => e === unreadable);
+  assert.deepEqual(await chrome.storage.sync.get('a'), { a: 1 }, 'only the next get fails');
+});
+
 test('storage get accepts string, array, defaults object, null and undefined', async () => {
   const chrome = createChrome({ clock: createClock() });
   await chrome.storage.local.set({ a: 1, b: { c: 2 } });

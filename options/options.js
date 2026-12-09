@@ -12,9 +12,10 @@ const ADVANCED_DEFS = [
   { cat: 'advertising',   icon: '📢', bg: '#FDECEA', required: false, label: 'Advertising',  desc: 'Deliver targeted ads and measure conversions.' },
 ];
 
-// The preferences as stored when last read or written (loaded), and what the controls
-// show (edited): loaded with the person's unsaved changes. Save writes only those changes,
-// onto the preferences stored then (finding M8).
+// The preferences in force when last read or written (loaded: CookieJarSettings.read, sync's
+// else an older install's local copy), and what the controls show (edited): loaded with the
+// person's unsaved changes. Save writes only those changes, onto the preferences in force
+// then (finding M8).
 let loaded = CookiePrefs.mergePrefs(null);
 let edited = structuredClone(loaded);
 
@@ -41,10 +42,9 @@ function render() {
   applySavedToAdvanced();
 }
 
-// The stored preferences, shown with no unsaved changes.
+// The preferences in force, shown with no unsaved changes (finding F2).
 async function load() {
-  const data = await chrome.storage.sync.get('preferences');
-  loaded = CookiePrefs.mergePrefs(data.preferences);
+  loaded = await CookieJarSettings.read('sync', 'preferences');
   edited = structuredClone(loaded);
   render();
 }
@@ -262,11 +262,20 @@ document.getElementById('importFile')?.addEventListener('change', async e => {
 });
 
 // A change made elsewhere (the popup, the full page, another device by sync) shows at
-// once: stored preferences move loaded, and the unsaved changes stay on top. The per-site
-// rules and the pauses do not show here; a change to them renders the page again.
-CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], (changes, area) => {
-  if (area === 'sync' && changes.preferences) rebase(CookiePrefs.mergePrefs(changes.preferences.newValue));
-  else render();
+// once. A change to the preferences, in sync or local, moves loaded to the preferences in
+// force, read again, and the unsaved changes stay on top; a read that fails leaves the page
+// as it is. The per-site rules and the pauses do not show here; a change to them renders
+// the page again.
+CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], async (changes) => {
+  if (!changes.preferences) {
+    render();
+    return;
+  }
+  try {
+    rebase(await CookieJarSettings.read('sync', 'preferences'));
+  } catch {
+    // keep what shows
+  }
 });
 
 buildAdvancedRows();

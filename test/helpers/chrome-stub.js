@@ -127,6 +127,12 @@ function createHandlers(ctl, fire) {
     const area = () => ctl.storage[areaName];
     const apply = (changes) => { if (Object.keys(changes).length) fire('storage.onChanged', changes, areaName); };
     h[`storage.${areaName}.get`] = (keys) => {
+      // A failure failNextGet(areaName, error) asked for: this get rejects.
+      if (ctl.failingGets.has(areaName)) {
+        const error = ctl.failingGets.get(areaName);
+        ctl.failingGets.delete(areaName);
+        throw error;
+      }
       const a = area();
       if (keys === null || keys === undefined) return clone(a);
       const out = {};
@@ -207,6 +213,8 @@ export function createChrome({ clock } = {}) {
     syncItemQuota: 8192,
     // area -> the error its next storage set rejects with (failNextSet).
     failingSets: new Map(),
+    // area -> the error its next storage get rejects with (failNextGet).
+    failingGets: new Map(),
   };
 
   // Fire-and-forget (used for storage.onChanged); listeners start synchronously.
@@ -271,6 +279,9 @@ export function createChrome({ clock } = {}) {
     // The next chrome.storage[area].set rejects with error and writes nothing (a quota
     // error, say); the sets after it write as before.
     failNextSet: (area, error) => { ctl.failingSets.set(area, error); },
+    // The next chrome.storage[area].get rejects with error (an area that cannot be read);
+    // the gets after it read as before.
+    failNextGet: (area, error) => { ctl.failingGets.set(area, error); },
   });
 
   return new Proxy({}, {

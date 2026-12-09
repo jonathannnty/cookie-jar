@@ -80,18 +80,20 @@ const reasonsOf = () => (status ? status.reasons.map((r) => r.reason) : []);
 const notActing = () => reasonsOf().some((reason) => reason === 'not-web' || reason === 'no-access');
 
 // ── Preferences ────────────────────────────────────────
+// The preferences in force, as the worker reads them (CookieJarSettings.read): sync's, else
+// an older install's local copy until the worker's start copies it to sync (finding F2). The
+// defaults when they cannot be read.
 async function readPrefs() {
   try {
-    const { preferences } = await chrome.storage.sync.get('preferences');
-    return CookiePrefs.mergePrefs(preferences);
+    return await CookieJarSettings.read('sync', 'preferences');
   } catch {
     return CookiePrefs.mergePrefs(null);
   }
 }
 
-// After any earlier write of the popup's, reads the stored preferences again, merged, and
-// writes change(prefs) (CookieJarSettings.write). Rejects when the read or the write fails;
-// a failed read writes nothing.
+// After any earlier write of the popup's, reads the preferences in force again, merged, and
+// writes change(prefs) to sync (CookieJarSettings.write). Rejects when the read or the write
+// fails; a failed read writes nothing.
 const writePrefs = (change) => CookieJarSettings.write('sync', 'preferences', change);
 
 // writePrefs(change), resolving true once stored and false when it was not.
