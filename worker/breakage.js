@@ -647,7 +647,8 @@ const CJBreakage = (() => {
   // in, on its verdict, whether or not it tripped (task-14-additions item 7). The tab of an
   // R1 to R3 trip shows the mark, its title naming the reason (CJTabs.markTrip, which reads
   // through the writer, so it is an effect too); R4's is marked by its page check, while
-  // the page it judged is still shown.
+  // the page it judged is still shown. The trip's tab's report diagnostics note the
+  // automatic pause and its reason (CJReport), after the drain.
   async function tripped(trip, snap, m, tabId, at, effects) {
     const { site, kind, reason, rule } = trip;
     const names = namesFor(m.recent[halfOf(snap.incognito)][site], at);
@@ -659,6 +660,7 @@ const CJBreakage = (() => {
     const exceptTabId = rule === 'R4' ? tabId : undefined;
     effects.push(() => CJPauses.removeEngineStylesForTopSite(site, snap.incognito, STYLE_IDS[kind], exceptTabId));
     if (rule !== 'R4') effects.push(() => CJTabs.markTrip(tabId));
+    effects.push(() => CJReport.record(tabId, { kind: 'auto-pause', reason }));
     return trip;
   }
 

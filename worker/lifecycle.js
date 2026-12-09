@@ -338,8 +338,9 @@ const CJLifecycle = (() => {
   // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
   // so do the deletions, names and windows of its tabs that breakage keeps
   // (CJBreakage.purgeIncognito), its stats with the counts not yet written
-  // (CJStats.purgeIncognito), its tabs' visits (CJVisits.purgeIncognito), and the note that
-  // a reload reset them. Never rejects.
+  // (CJStats.purgeIncognito), its tabs' visits (CJVisits.purgeIncognito), a report draft made
+  // from one of its tabs and its tabs' report diagnostics (CJReport.purgeIncognito), and the
+  // note that a reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
@@ -355,6 +356,7 @@ const CJLifecycle = (() => {
         await CJLive.purgeIncognito();
         await CJBreakage.purgeIncognito();
         await CJVisits.purgeIncognito();
+        await CJReport.purgeIncognito();
       });
     } catch (e) {
       console.warn('Cookie Jar: could not end the incognito session', e);

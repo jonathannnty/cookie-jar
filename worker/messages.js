@@ -286,6 +286,19 @@ const CJMessages = (() => {
       if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId) || typeof msg.site !== 'string') return { ok: false };
       return CJBannersOff.chooseAgain(msg.tabId, msg.site);
     },
+    // The broken-site report (CJReport; spec 5.10). Only Cookie Jar's own pages may ask: a
+    // tab's diagnostics name the cookies deleted there, and the draft may name its site
+    // (task-21-additions item 5). Else BUILD_REPORT and TAKE_REPORT_DRAFT get null and
+    // OPEN_REPORT {ok: false}, and nothing is opened, read out or taken.
+    // BUILD_REPORT {tabId, includeSite, includeNames, whatHappened}: the preview, {text,
+    // fields, site, isPublic}; nothing is opened or sent.
+    BUILD_REPORT: (msg, sender) => (fromExtensionPage(sender) && Number.isInteger(msg.tabId) ? CJReport.build(msg.tabId, msg) : null),
+    // OPEN_REPORT {tabId, route: 'github' | 'private', fields}, after the person's confirming
+    // click: the issue form, or the full page's contact form with the draft.
+    OPEN_REPORT: (msg, sender) => (fromExtensionPage(sender) && Number.isInteger(msg.tabId)
+      ? CJReport.open(msg.tabId, msg.route, msg.fields) : { ok: false }),
+    // TAKE_REPORT_DRAFT: the full page's contact form takes the draft, {text}, once.
+    TAKE_REPORT_DRAFT: (msg, sender) => (fromExtensionPage(sender) ? CJReport.takeDraft() : null),
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.
     IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),

@@ -21,11 +21,13 @@ importScripts('./utils/engine-config.js');
 importScripts('./utils/status-copy.js');
 importScripts('./utils/page-check.js');
 importScripts('./utils/stats.js');
+importScripts('./utils/report.js');
 importScripts('./worker/tabs.js');
 importScripts('./worker/policy.js');
 importScripts('./worker/pauses.js');
 importScripts('./worker/snooze.js');
 importScripts('./worker/stats.js');
+importScripts('./worker/report.js');
 importScripts('./worker/cookies.js');
 importScripts('./worker/visits.js');
 importScripts('./worker/holds.js');
@@ -94,11 +96,12 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 // A closed tab: its navigation holds nothing back any more (CJCookies), its record and
 // count go (CJTabs), and so does its sign-in record; the holds it made stay (CJHolds).
 // Its live-session record goes, and its live hold with it (CJLive). Its breakage window
-// goes (CJBreakage). It leaves its site's visit, whose analytics IDs go if it was the
-// last tab there (CJVisits).
+// goes (CJBreakage), and so do its report diagnostics (CJReport). It leaves its site's
+// visit, whose analytics IDs go if it was the last tab there (CJVisits).
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   await CJState.ready;
   CJCookies.onTabGone(tabId);
+  CJReport.onTabRemoved(tabId);
   const holding = CJHolds.onTabRemoved(tabId);
   const live = CJLive.onTabRemoved(tabId);
   const breaking = CJBreakage.onTabRemoved(tabId);
@@ -167,12 +170,13 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
 // replaced tab's navigation holds nothing back any more (CJCookies), the record moves
 // to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does;
-// so do its live-session record (CJLive) and its breakage window (CJBreakage). The new
-// tab joins its page's site's visit before the replaced tab leaves its own (CJVisits),
-// so a replacement on the same site ends no visit.
+// so do its live-session record (CJLive), its breakage window (CJBreakage) and its report
+// diagnostics (CJReport). The new tab joins its page's site's visit before the replaced
+// tab leaves its own (CJVisits), so a replacement on the same site ends no visit.
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   CJCookies.onTabGone(replacedTabId);
+  CJReport.onTabRemoved(replacedTabId);
   const holding = CJHolds.onTabRemoved(replacedTabId);
   const live = CJLive.onTabRemoved(replacedTabId);
   const breaking = CJBreakage.onTabRemoved(replacedTabId);

@@ -480,3 +480,70 @@ test('incognito visits go with the last incognito window', async () => {
   await flush();
   assert.deepEqual(session().visits, { regular, incognito: {} });
 });
+
+// The broken-site report (CJReport): the diagnostics are per tab and go with the tab, which
+// covers incognito tabs; the private route's draft made from an incognito tab's report carries
+// incognito: true and goes with the last incognito window. A regular tab's draft stays.
+test('an incognito report draft goes with the last incognito window; a regular one stays', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  for (const tab of [{ id: 1, windowId: 1, incognito: false }, { id: 2, windowId: 2, incognito: true }, { id: 3, windowId: 3, incognito: true }]) {
+    chrome._.addTab({ ...tab, active: false, url: `https://site${tab.id}.test/` });
+  }
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+  const message = async (msg) => {
+    const reply = await chrome._.emit('runtime.onMessage', msg, POPUP);
+    await flush();
+    return plain(reply);
+  };
+  // The popup's Send privately for the tab: the draft's text.
+  const sendPrivately = async (tabId) => {
+    const { fields, text } = await message({ type: 'BUILD_REPORT', tabId, includeSite: true, includeNames: false, whatHappened: '' });
+    assert.deepEqual(await message({ type: 'OPEN_REPORT', tabId, route: 'private', fields }), { ok: true });
+    return text;
+  };
+  const draft = () => plain(chrome._.storage.session.reportDraft);
+  const diagnostics = () => plain(chrome._.storage.session.diagnostics);
+  const closeWindow = async (windowId, tabId) => {
+    chrome._.tabs.delete(tabId);
+    chrome._.removeWindow(windowId);
+    await emit('tabs.onRemoved', tabId, { windowId, isWindowClosing: true });
+    await emit('windows.onRemoved', windowId);
+  };
+
+  // What happened in each tab, kept per tab.
+  for (const tabId of [1, 2, 3]) bg.get('CJReport').record(tabId, { kind: 'auto-pause', reason: 'auto-reloads' });
+  await clock.advance(5000);
+  assert.deepEqual(Object.keys(diagnostics()).sort(), ['1', '2', '3']);
+
+  // From incognito tab 2: the draft says so.
+  const incognitoText = await sendPrivately(2);
+  assert.ok(incognitoText.includes('Site: site2.test'));
+  assert.deepEqual(draft(), { text: incognitoText, at: clock.now(), incognito: true });
+
+  // One incognito window closes, another is still open: tab 2's diagnostics go with it, the draft stays.
+  await closeWindow(2, 2);
+  await clock.advance(5000);
+  assert.deepEqual(Object.keys(diagnostics()).sort(), ['1', '3']);
+  assert.equal(draft().text, incognitoText);
+
+  // The last one closes: its tab's diagnostics go, and so does the draft.
+  await closeWindow(3, 3);
+  assert.equal(draft(), undefined);
+  await clock.advance(5000);
+  assert.deepEqual(Object.keys(diagnostics()), ['1']);
+  assert.equal(/site[23]\.test/.test(JSON.stringify(plain(chrome._.storage.session))), false, 'nothing of incognito is left');
+
+  // From regular tab 1: the draft stays when the next incognito session ends.
+  chrome._.addWindow({ id: 4, incognito: true });
+  chrome._.addTab({ id: 4, windowId: 4, active: false, incognito: true, url: 'https://site4.test/' });
+  const regularText = await sendPrivately(1);
+  assert.deepEqual(draft(), { text: regularText, at: clock.now(), incognito: false });
+  await closeWindow(4, 4);
+  assert.deepEqual(draft(), { text: regularText, at: clock.now(), incognito: false });
+});

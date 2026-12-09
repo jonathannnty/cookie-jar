@@ -535,7 +535,8 @@ test('a tab that closes, or that another replaces, holds nothing back', async ()
   assert.deepEqual(h.removals().map((d) => d.url), ['http://a.com/', 'http://b.com/']);
 });
 
-// The stats write (CJStats) has a timer of its own, 5 s after the first deletion it counts.
+// The stats write (CJStats) has a timer of its own, 5 s after the first deletion it counts,
+// and so does the write of the tab's report diagnostics (CJReport).
 test('one timer: set for the next item due, none while nothing waits', async () => {
   const h = setup();
   await h.ready();
@@ -547,10 +548,10 @@ test('one timer: set for the next item due, none while nothing waits', async () 
   assert.equal(h.timers(), 1);
   await h.clock.advance(4000);
   assert.deepEqual(h.removals().map((d) => d.name), ['_fbp']);
-  assert.equal(h.timers(), 2, "for _gcl_au, and the stats write _fbp's deletion waits for");
+  assert.equal(h.timers(), 3, "for _gcl_au, and the stats and diagnostics writes _fbp's deletion waits for");
   await h.clock.advance(1000);
   assert.deepEqual(h.removals().map((d) => d.name), ['_fbp', '_gcl_au']);
-  assert.equal(h.timers(), 1, 'the stats write alone');
+  assert.equal(h.timers(), 2, 'the stats and diagnostics writes alone');
   await h.clock.advance(4000);
   assert.equal(h.counted().total, 2);
   assert.equal(h.timers(), 0);

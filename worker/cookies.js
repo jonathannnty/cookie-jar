@@ -88,10 +88,10 @@ const CJCookies = (() => {
     return all.filter((c) => !c.partitionKey || (site !== null && c.partitionKey.topLevelSite === site));
   }
 
-  // The cookie's classification, and whether the rule deletes it now: a deletion the mode
-  // alone decided (CookieJarRules.deleteReason) of a site's own analytics ID waits while a tab
-  // of its store is on the site (CJVisits.defers, PC16), unless exempt (a visit's 24-hour
-  // release judges it).
+  // The cookie's classification, the rule that deletes it (CookieJarRules.deleteReason: 'chip',
+  // 'pattern', 'age', 'mode', or null), and whether it goes now: a deletion the mode alone
+  // decided of a site's own analytics ID waits while a tab of its store is on the site
+  // (CJVisits.defers, PC16), unless exempt (a visit's 24-hour release judges it).
   function judge(cookie, prefs, rules, compiledPatterns, now, exempt = false) {
     const host = hostOfCookie(cookie);
     const classification = CookieClassifier.classifyCookie(cookie, host);
@@ -100,7 +100,7 @@ const CJCookies = (() => {
       expirationDate: cookie.expirationDate, now, compiledPatterns,
     });
     const del = reason !== null && (exempt || !CJVisits.defers(cookie, reason, classification.category, (cookie.storeId || '0') !== '0'));
-    return { classification, del };
+    return { classification, reason, del };
   }
 
   // What Cookie Jar holds back from deletion in a store (CJPauses.heldState), with the sites
@@ -301,10 +301,11 @@ const CJCookies = (() => {
     return new Set([topSiteOf(tab, records), ...((record && record.frameSites) || [])].filter(Boolean));
   }
 
-  // Confirmed deletions ({cookie, category, source}): to the breakage rules, each with the
-  // source of the removal that took it; on the badge of each tab of the cookie's store
+  // Confirmed deletions ({cookie, category, rule, source}): to the breakage rules, each with
+  // the source of the removal that took it; on the badge of each tab of the cookie's store
   // (regular tabs for '0', incognito ones otherwise) whose top site, or one of whose frame
-  // sites, is the cookie's site, one refresh per tab (showDeleted joins them); as Cookie
+  // sites, is the cookie's site, one refresh per tab (showDeleted joins them), and in that
+  // tab's report diagnostics, by category and rule, with its name (CJReport); as Cookie
   // Jar's action on each such tab whose top site it is, outside analytics and advertising
   // (F2), once per tab; and in the stats of its store, with the site of its own domain
   // (CJStats, which writes them later).
@@ -320,12 +321,15 @@ const CJCookies = (() => {
     const sites = new Map(tabs.map((tab) => [tab.id, sitesOf(tab, records)]));
     // tabId -> the tab's top site, where a deletion was an action.
     const acted = new Map();
-    for (const { cookie, category } of deleted) {
+    for (const { cookie, category, rule } of deleted) {
       const incognito = (cookie.storeId || '0') !== '0';
       const site = CookieJarSite.siteOf(cookie.domain);
       for (const tab of tabs) {
         if (Boolean(tab.incognito) !== incognito || !site) continue;
-        if (sites.get(tab.id).has(site)) showDeleted(tab.id, 1);
+        if (sites.get(tab.id).has(site)) {
+          showDeleted(tab.id, 1);
+          CJReport.deleted(tab.id, { category, rule, name: cookie.name });
+        }
         if (!NOT_ACTED.has(category) && topSiteOf(tab, records) === site) acted.set(tab.id, site);
       }
     }
@@ -367,10 +371,11 @@ const CJCookies = (() => {
           if (!holds.has(ref.storeId)) holds.set(ref.storeId, heldFor(ref.storeId));
           const held = await holds.get(ref.storeId);
           if (CookieJarPolicy.cookieHeld(fresh, held)) continue;
-          const { classification, del } = judge(fresh, prefs, rules, compiledPatterns, now, ref.exempt);
+          const { classification, reason, del } = judge(fresh, prefs, rules, compiledPatterns, now, ref.exempt);
           if (!del) continue;
-          // The removal takes every cookie in reach: key -> category of each, once it may go.
-          const categories = new Map([[keyOf(fresh), classification.category]]);
+          // The removal takes every cookie in reach: key -> the category of each, and the rule
+          // that deletes it, once it may go.
+          const verdicts = new Map([[keyOf(fresh), { category: classification.category, rule: reason }]]);
           const reach = await reachOf(details);
           // The queued cookie gone by now (fresh may be an older sibling: get gives the
           // first the URL carries): nothing is removed or counted; a sibling goes with
@@ -378,17 +383,17 @@ const CJCookies = (() => {
           if (!reach.some((c) => keyOf(c) === keyOf(ref))) continue;
           let kept = false;
           for (const other of reach) {
-            if (categories.has(keyOf(other))) continue;
+            if (verdicts.has(keyOf(other))) continue;
             if (CookieJarPolicy.cookieHeld(other, held)) { kept = true; break; }
             const verdict = judge(other, prefs, rules, compiledPatterns, now, ref.exempt);
             if (!verdict.del) { kept = true; break; }
-            categories.set(keyOf(other), verdict.classification.category);
+            verdicts.set(keyOf(other), { category: verdict.classification.category, rule: verdict.reason });
           }
           if (kept) continue;
           await chrome.cookies.remove(details);
           const left = new Set((await reachOf(details)).map(keyOf));
           for (const c of reach) {
-            if (!left.has(keyOf(c))) deleted.push({ cookie: c, category: categories.get(keyOf(c)), source: ref.source });
+            if (!left.has(keyOf(c))) deleted.push({ cookie: c, ...verdicts.get(keyOf(c)), source: ref.source });
           }
         } catch (e) {
           console.warn('Cookie Jar: could not delete a cookie', e);

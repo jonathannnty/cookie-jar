@@ -61,11 +61,21 @@ const CJEngine = (() => {
     return { url, top, decision: await CJPolicy.forFrame(sender.tab.id, url, hint) };
   }
 
+  // What the engine reported or Cookie Jar decided in a document, for the tab's report
+  // (CJReport): not while its page is prerendering.
+  function note(sender, platform, action, why) {
+    if (sender.documentLifecycle === 'prerender') return;
+    CJReport.record(sender.tab.id, { kind: 'engine', platform, action, ...(why ? { why } : {}) });
+  }
+
   // The engine runs in the top frame, and in a sub-frame only where one of its
   // frame rules could match: a compact frame rule's urlPattern, or the URL check
-  // of the Sourcepoint frame rule. Nowhere while the policy is not active.
+  // of the Sourcepoint frame rule. Nowhere while the policy is not active. A top
+  // document's init, unless its page is prerendering, records the state it found
+  // for the tab's report (CJReport), ahead of what the engine reports there.
   async function onInit(sender) {
     const { url, top, decision } = await policyFor(sender);
+    if (top && sender.documentLifecycle !== 'prerender') await CJReport.recordMode(sender.tab.id, decision);
     const compact = self.autoconsentFilterCompactRules(await loadRules(), { url, mainFrame: top });
     const enabled = decision.mode === 'active'
       && (top || compact.r.length > 0 || CookieJarEngineConfig.isSourcepointFrameUrl(url));
@@ -154,8 +164,13 @@ const CJEngine = (() => {
     if (!why && await typingSeen(tabId)) why = 'typing';
     // A pause, or auto-reject turned off, may have landed during the input check.
     if (!why) why = await standDownWhy(tabId, doc.url);
+    // For the tab's report (CJReport): the banner's platform, what was decided, and why.
+    const decided = (action, reason) => CJReport.record(tabId, {
+      kind: 'engine', platform: doc.engine && doc.engine.cmp, action, ...(reason ? { why: reason } : {}),
+    });
     if (why) {
       await CJTabs.recordDecision(tabId, documentId, 'left-alone', why);
+      decided('left-alone', why);
       return 'left-alone';
     }
     // Not when the doc has left the record meanwhile: its page has been replaced.
@@ -164,8 +179,10 @@ const CJEngine = (() => {
       await chrome.tabs.sendMessage(tabId, { type: 'optOut' }, { documentId });
     } catch (_) {
       await CJTabs.recordDecision(tabId, documentId, 'left-alone', 'gone');
+      decided('left-alone', 'gone');
       return 'left-alone';
     }
+    decided('opt-out');
     // Cookie Jar acted on the tab's site: the reloads that follow can count (R1, F2).
     if (record.topSite) CJBreakage.acted(tabId, record.topSite, 'engine');
     return 'opt-out';
@@ -247,9 +264,11 @@ const CJEngine = (() => {
         await onEval(sender, msg);
         return;
       case 'cmpDetected':
+        note(sender, msg.cmp, 'detected');
         await CJTabs.recordEngine(sender, 'cmp-detected', { cmp: msg.cmp });
         return;
       case 'popupFound':
+        note(sender, msg.cmp, 'popup-found');
         await onPopupFound(sender, msg);
         return;
       // The page checks run behind it, for seconds (CJPageCheck.afterDone never rejects). A
@@ -257,6 +276,7 @@ const CJEngine = (() => {
       // its page is still prerendering. One it only hid does not: a hide stores no answer, so
       // the banner comes back on every page by design (task-14-round-1-findings, finding 4).
       case 'autoconsentDone':
+        note(sender, msg.cmp, msg.isCosmetic === true ? 'hidden' : 'done');
         if (sender.documentLifecycle !== 'prerender' && msg.isCosmetic !== true) {
           CJBreakage.engineDone(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
         }
@@ -269,6 +289,7 @@ const CJEngine = (() => {
       // prerendering, and the status says so there. A cosmetic rule's only hides the banner,
       // and a hide stores no answer.
       case 'optOutResult':
+        note(sender, msg.cmp, msg.result === true ? 'opted-out' : 'opt-out-failed');
         if (msg.result === true && sender.documentLifecycle !== 'prerender' && !await hidesOnly(msg.cmp)) {
           await CJBannersOff.recordAnswered(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
         }
@@ -279,7 +300,11 @@ const CJEngine = (() => {
         if (state) await CJTabs.recordEngine(sender, state);
         return;
       }
-      // optInResult, selfTestResult, autoconsentError and visualDelay need nothing.
+      // An error the engine reports is noted for the tab's report, without its details.
+      case 'autoconsentError':
+        note(sender, msg.cmp, 'error');
+        return;
+      // optInResult, selfTestResult and visualDelay need nothing.
       default:
         return;
     }
