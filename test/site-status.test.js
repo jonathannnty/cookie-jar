@@ -70,7 +70,9 @@ function setup({ tabs = [{ id: 1, url: SHOP }], records = {}, sync = {}, local =
       await flush();
       return plain(reply);
     },
-    status: (tabId = 1) => h.message({ type: 'GET_SITE_STATUS', tabId }),
+    // The popup's GET_SITE_STATUS; session, when given, is the popup session's token (its
+    // open time).
+    status: (tabId = 1, session) => h.message({ type: 'GET_SITE_STATUS', tabId, ...(session === undefined ? {} : { session }) }),
     // executeScript's calls so far, as given (a func does not clone).
     scripts: () => chrome._.calls.filter((c) => c.api === 'scripting.executeScript').map((c) => c.args[0]),
     record: async (tabId = 1) => plain(await bg.get('CJTabs').getTab(tabId)),
@@ -356,13 +358,17 @@ test('every Phase 2 reason comes with all its actions, in order', async () => {
   }
 });
 
-test('the first status that shows an automatic pause stamps it shown; later replies drop keep-paused', async () => {
+// PC14 and task-16-round-1-findings I1: the popup session that first shows an automatic pause
+// (its token: the popup's open time, at or before the stamp) is offered Keep paused for as
+// long as it lasts, its later replies too; a later session, or a reply with no token, is not.
+test('the first status that shows an automatic pause stamps it shown, once; that popup session keeps Keep paused, later sessions get none', async () => {
   const until = T0 - HOUR + WEEK;
   const pauses = { 'shop.com': { standDown: autoPause('auto-redirect-loop'), banners: autoPause('auto-page-covered') } };
+  const opened = T0 - SEC; // the first popup session's token
   for (const incognito of [false, true]) {
     const stored = incognito ? { session: { incognitoAutoPauses: pauses } } : { local: { autoPauses: pauses } };
     const h = setup({ tabs: [{ id: 1, url: SHOP, incognito }], records: { 1: recordAt(SHOP, 'shop.com', { incognito }) }, ...stored });
-    const first = await h.status(1);
+    const first = await h.status(1, opened);
     assert.deepEqual(first.reasons, [
       { reason: 'auto-redirect-loop', until, shown: false }, { reason: 'auto-page-covered', until, shown: false },
     ]);
@@ -374,15 +380,25 @@ test('the first status that shows an automatic pause stamps it shown; later repl
     };
     assert.deepEqual(h.autoPauses(incognito), stamped, incognito ? 'incognito' : 'regular');
 
+    // The same session asks again (its tab finished loading, say): Keep paused stays, and the
+    // stamp is not moved.
     await h.clock.advance(MIN);
-    const later = await h.status(1);
-    assert.deepEqual(later.reasons, [
-      { reason: 'auto-redirect-loop', until, shown: true }, { reason: 'auto-page-covered', until, shown: true },
-    ]);
-    assert.deepEqual(later.actions, [
+    const again = await h.status(1, opened);
+    assert.deepEqual(again.reasons, first.reasons, 'the same session');
+    assert.deepEqual(again.actions, first.actions, 'Keep paused still offered');
+    assert.deepEqual(h.autoPauses(incognito), stamped, 'stamped once');
+
+    // A later session, opened after the stamp, and a reply with no token: no Keep paused.
+    const noKeep = [
       { reason: 'auto-redirect-loop', action: 'turn-back-on' }, { reason: 'auto-redirect-loop', action: 'clear-and-reload' },
       { reason: 'auto-page-covered', action: 'turn-back-on' },
-    ], 'no keep-paused');
+    ];
+    for (const later of [await h.status(1, shownAt + SEC), await h.status(1)]) {
+      assert.deepEqual(later.reasons, [
+        { reason: 'auto-redirect-loop', until, shown: true }, { reason: 'auto-page-covered', until, shown: true },
+      ]);
+      assert.deepEqual(later.actions, noKeep, 'no keep-paused');
+    }
     assert.deepEqual(h.autoPauses(incognito), stamped, 'stamped once');
   }
 
@@ -391,6 +407,26 @@ test('the first status that shows an automatic pause stamps it shown; later repl
   const quiet = setup({ local: { autoPauses: { 'other.net': { standDown: autoPause('auto-reloads') } } }, records: { 1: recordAt(SHOP, 'shop.com') } });
   assert.deepEqual(names(await quiet.status(1)), []);
   assert.equal(quiet.autoPauses()['other.net'].standDown.shownAt, undefined);
+});
+
+// task-16-round-1-findings I1 (the review's M4): the stamp is a side effect of the reply. A
+// write that fails is logged, and the reply still comes, offering Keep paused as for a pause
+// not stamped yet; the next reply stamps it.
+test('a stamp that cannot be written still gives the status, with Keep paused; the next reply stamps it', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const until = T0 - HOUR + WEEK;
+  const h = setup({ local: { autoPauses: { 'shop.com': { standDown: autoPause('auto-reloads') } } }, records: { 1: recordAt(SHOP, 'shop.com') } });
+  h.chrome._.failNextSet('local', new Error('IO error: the disk is full'));
+  const first = await h.status(1, T0 - SEC);
+  assert.deepEqual(first && first.reasons, [{ reason: 'auto-reloads', until, shown: false }]);
+  assert.deepEqual(first.actions.map((a) => a.action), ['keep-paused', 'turn-back-on']);
+  assert.equal(h.autoPauses()['shop.com'].standDown.shownAt, undefined, 'not stamped');
+  assert.equal(warn.mock.callCount(), 1, 'the failed write is logged');
+
+  await h.clock.advance(MIN);
+  const next = await h.status(1, T0 + SEC);
+  assert.deepEqual(next.actions.map((a) => a.action), ['keep-paused', 'turn-back-on'], 'the first stamped reply offers it');
+  assert.equal(h.autoPauses()['shop.com'].standDown.shownAt, T0 + MIN, 'stamped now');
 });
 
 test('split view: two tabs sharing a splitViewId give both sites', async () => {

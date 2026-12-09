@@ -651,7 +651,7 @@ test('popup-states: snoozed, [Resume now] ends the snooze in every tab and says 
   assert.equal(await popup.locator('#btnSnooze').textContent(), 'Snooze…');
 });
 
-test('popup-states: an automatic pause for reloads offers [Keep paused] once, which leaves it as it is, and [Turn back on], which ends it', { timeout: 90000 }, async (t) => {
+test('popup-states: an automatic pause for reloads offers [Keep paused] for as long as the popup that first shows it is open, which leaves it as it is and closes the notice, and [Turn back on], which ends it', { timeout: 90000 }, async (t) => {
   t.after(() => resume('reloads.test'));
   const { page } = await openPage(t, 'reloads.test', '/plain.html', { settled: false });
   await autoPause('reloads.test', 'auto-reloads');
@@ -665,6 +665,14 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] once, wh
   assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
   await until('the status that showed it stamped it shown', async () => typeof (await stored())?.shownAt === 'number');
 
+  // The same popup session asks again, with no act of the person's: the tab finishes a load
+  // (tabs.onUpdated complete), and a render runs. Keep paused stays, first and main
+  // (task-16-round-1-findings I1).
+  await page.reload();
+  await popup.evaluate(() => render());
+  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on'], 'Keep paused stays in this session');
+  assert.deepEqual(await mainActionsOf(popup), ['Keep paused']);
+
   // Keep paused closes the notice: nothing is written or said, and focus stays on the row.
   const before = await stored();
   await action(popup, 'Keep paused').click();
@@ -674,6 +682,9 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] once, wh
   assert.equal(await popup.locator('#toast').textContent(), '', 'nothing said');
   assert.equal(await focusedText(popup), 'Turn back on');
   assert.deepEqual(await mainActionsOf(popup), [], 'Turn back on is not the main button');
+  // The notice stays closed when this popup renders again.
+  await popup.evaluate(() => render());
+  assert.deepEqual(await actionsOf(popup), ['Turn back on']);
 
   // A popup opened later offers no Keep paused. Turn back on ends the pause.
   const later = await openPopup(t, page);
@@ -709,7 +720,11 @@ test("popup-states: an automatic pause for a redirect loop, and its real [Clear 
   await waitForToast(popup, `Done. Still applies: ${text}`);
   assert.ok((await autoPausesOf())['loop.test']?.standDown, 'the automatic pause stays');
   await waitForStatus(popup, [text]);
-  await waitForActions(popup, ['Turn back on', clear]);
+  // This popup session asks again after the reload: Keep paused stays, first and main
+  // (task-16-round-1-findings I1).
+  await popup.evaluate(() => render());
+  await waitForActions(popup, ['Keep paused', 'Turn back on', clear]);
+  assert.deepEqual(await mainActionsOf(popup), ['Keep paused']);
 });
 
 test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on here] ends it; the tracker the page sets afterwards goes', { timeout: 120000 }, async (t) => {

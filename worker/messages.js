@@ -100,20 +100,36 @@ const CJMessages = (() => {
     return notes;
   }
 
-  // PC14: whether the person was shown each automatic reason of the decision before, as
-  // a Map from reason to boolean. A pause of the site's not shown yet is stamped shown now
-  // (CJBreakage.markShown), before the reply goes: this reply is the one that offers Keep
-  // paused, and the replies after it do not (task-16-additions item 2). A reason's pause
-  // is the site's record of that reason, of either kind.
-  async function shownOf(reasons, site, incognito) {
+  // PC14: whether each automatic reason of the decision counts as shown to this popup
+  // session, as a Map from reason to boolean; Keep paused is offered only while it does not.
+  // session is the popup session's token: when the popup opened, by its clock. A pause not
+  // shown yet is stamped now (CJBreakage.markShown, which stamps shownAt once), before the
+  // reply goes. The session that first showed it, whose token is at or before the stamp, is
+  // offered Keep paused for as long as it lasts: its later replies too, and a reply that a
+  // later render of it superseded (task-16-round-1-findings I1). A later session, or a
+  // reply with no token, is not (task-16-additions item 2). A stamp that cannot be written
+  // is logged and leaves the pause unshown: this reply offers Keep paused, and the next one
+  // stamps it. A reason's pause is the site's record of that reason, of either kind.
+  async function shownOf(reasons, site, incognito, session) {
     const shown = new Map();
     const autos = reasons.filter((r) => CJBreakage.AUTO_REASONS.has(r.reason));
     if (!autos.length || !site) return shown;
     const kinds = (await CJBreakage.autoPauses(incognito))[site] || {};
+    const token = Number.isFinite(session) ? session : null;
     for (const { reason } of autos) {
       const [kind, pause] = Object.entries(kinds).find(([, p]) => p.reason === reason) || [];
-      shown.set(reason, Boolean(pause) && typeof pause.shownAt === 'number');
-      if (kind && !shown.get(reason)) await CJBreakage.markShown(site, incognito, kind);
+      const shownAt = pause && typeof pause.shownAt === 'number' ? pause.shownAt : null;
+      if (shownAt !== null) {
+        shown.set(reason, token === null || token > shownAt);
+        continue;
+      }
+      shown.set(reason, false);
+      if (!kind) continue;
+      try {
+        await CJBreakage.markShown(site, incognito, kind);
+      } catch (e) {
+        console.warn('Cookie Jar: could not record that an automatic pause was shown', e);
+      }
     }
     return shown;
   }
@@ -139,9 +155,9 @@ const CJMessages = (() => {
   // the last page the tab committed), so the status names the site its reasons are about
   // and the popup's actions act on it (task-16-additions item 9). mode and reasons are the
   // decision's, with shown on each automatic reason; actions the decision's, but Keep
-  // paused only while its pause has not been shown (shownOf). split: the panes of the
-  // tab's split view, or null.
-  async function siteStatus(tabId) {
+  // paused only while its pause does not count as shown to the popup session (shownOf;
+  // session: its token). split: the panes of the tab's split view, or null.
+  async function siteStatus(tabId, session) {
     let tab = null;
     try { tab = await chrome.tabs.get(tabId); } catch (_) { /* gone */ }
     const url = (tab && tab.url) || null;
@@ -150,7 +166,7 @@ const CJMessages = (() => {
     const { incognito } = page;
     const paused = reasons.some((r) => r.reason === 'paused-by-you');
     const [shown, notes, split] = await Promise.all([
-      shownOf(reasons, site, incognito), notesFor(tabId, site, incognito, paused), splitOf(tab),
+      shownOf(reasons, site, incognito, session), notesFor(tabId, site, incognito, paused), splitOf(tab),
     ]);
     return {
       site,
@@ -184,7 +200,7 @@ const CJMessages = (() => {
       return { ok: true };
     },
     GET_TAB_BLOCKED_COUNT: async (msg) => ({ count: CJTabs.blockedCount(msg.tabId) }),
-    GET_SITE_STATUS: (msg) => siteStatus(msg.tabId),
+    GET_SITE_STATUS: (msg) => siteStatus(msg.tabId, msg.session),
     // The popup's "Reload this tab" (tab-unknown, needs-reload) and "Reload page":
     // {ok: false} when the tab cannot be reloaded (gone), or none is named:
     // chrome.tabs.reload() with no id reloads the window's active tab, which the person

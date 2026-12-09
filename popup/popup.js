@@ -34,6 +34,14 @@ let renders = 0;   // render() calls so far: only the latest one draws
 let shownRows = ''; // what the status rows show now, so a render that changes nothing leaves them
 const inactiveRows = new Set(); // the rows that change nothing now (CookieJarRows.rowsActive)
 const rowStates = {}; // what each row's switch shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf)
+// This popup session's token: when it opened, by the popup's clock. Every GET_SITE_STATUS
+// carries it, so the worker keeps offering Keep paused to the session that first showed an
+// automatic pause, in its later replies too, and to no later session
+// (task-16-round-1-findings I1).
+const SESSION = Date.now();
+// The reasons whose Keep paused the person clicked in this session: their notice stays
+// closed while the popup is open, though the worker still offers it to this session.
+const keptPaused = new Set();
 
 // What the popup says when the worker sends no answer (undefined) to a change.
 const NO_REPLY = 'Cookie Jar did not respond. Try again.';
@@ -199,9 +207,13 @@ const ACTIONS = {
   // Ends the snooze in every tab; the snooze menu's Resume now runs it too.
   'resume-now': () => sent({ type: 'UNSNOOZE' }),
   resume: () => sent({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
-  // Leaves the automatic pause as it is, and closes its notice (PC14): the status that
-  // showed it marked it shown, so the next one offers no Keep paused.
-  'keep-paused': () => QUIET,
+  // Leaves the automatic pause as it is, and closes its notice (PC14) for the rest of this
+  // popup session (keptPaused). A popup opened later offers no Keep paused: the status that
+  // first showed the pause stamped it shown (the worker's shownOf).
+  'keep-paused': (reason) => {
+    keptPaused.add(reason);
+    return QUIET;
+  },
   'turn-back-on': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
   // The one action that signs the person out of the site: its cookies go, and the tab
   // reloads; the automatic pause stays (PC13).
@@ -267,6 +279,9 @@ function keepFocus(reason) {
 // Whether a status action gets a button: "Something broken?" is the one link on the
 // right, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
+// Whether the person closed a status action's notice in this popup session: Keep paused,
+// once clicked (keptPaused).
+const closed = ({ reason, action }) => action === 'keep-paused' && keptPaused.has(reason);
 
 // The actions that show as their row's main button, first on the row: "Keep paused", which
 // keeps the site working (spec 5.8; task-16-rulings-1, 1). The others keep the secondary look.
@@ -275,7 +290,8 @@ const mainFirst = (names) => [...names].sort((a, b) => Number(MAIN_ACTIONS.has(b
 
 // One row per reason, top first ('active' when there is none): the dot, the text, and a
 // labelled button for each of the reason's actions, in order, its main one first (Keep
-// paused, styled as the main button: MAIN_ACTIONS). A button that would do what
+// paused, styled as the main button: MAIN_ACTIONS), but none for Keep paused once the person
+// clicked it in this popup session (closed). A button that would do what
 // one on a row above does shows only there: on a sign-in page known by its shape, under a
 // sign-in hold, "Not signing in?" clears both (CookieJarStatus.remainingAfter). Each text
 // knows whether other reasons show beside it, and the reason's end, if it has one. The
@@ -288,7 +304,7 @@ function renderStatus() {
   const now = Date.now();
   const offered = [];
   const rows = shown.map((r) => {
-    const names = mainFirst(actions.filter((a) => a.reason === r.reason && hasButton(a.action)
+    const names = mainFirst(actions.filter((a) => a.reason === r.reason && hasButton(a.action) && !closed(a)
       && !offered.some((o) => o.action === a.action && CookieJarStatus.remainingAfter(o, [r]).length === 0))
       .map((a) => a.action));
     offered.push(...names.map((action) => ({ reason: r.reason, action })));
@@ -368,7 +384,7 @@ async function siteLabel({ site, url }) {
 // shows: it can pause the site all the same.
 async function render() {
   const seq = ++renders;
-  const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId }), renderRows(), renderSnooze()]);
+  const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId, session: SESSION }), renderRows(), renderSnooze()]);
   if (seq !== renders) return;
   if (!next) {
     byId('btnBroken').classList.remove('hidden');
