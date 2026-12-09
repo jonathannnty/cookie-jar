@@ -164,6 +164,26 @@ const CJLifecycle = (() => {
     await reinject(tabs);
   }
 
+  // The settings an older install kept in local storage, which live in sync now.
+  const LEGACY_LOCAL_KEYS = ['preferences', 'customRules'];
+
+  // At the start, each setting an older install kept in local storage is copied to sync,
+  // once, unless sync holds it already: the copy reads sync again inside the writer
+  // (CJState.update), so a value stored meanwhile stays (finding M5). The readers
+  // (CJPolicy.readSetting) only read. A copy that fails (sync is full) is logged, and the
+  // readers keep reading the local copy (R58). Never rejects.
+  async function copyLegacyLocal() {
+    for (const key of LEGACY_LOCAL_KEYS) {
+      try {
+        const local = await CJState.get('local', key, undefined);
+        if (local === undefined || local === null) continue;
+        await CJState.update('sync', key, (synced) => synced ?? local);
+      } catch (e) {
+        console.warn('Cookie Jar: could not copy the settings to sync', key, e);
+      }
+    }
+  }
+
   // 1.1.2's per-site cookie rules, keyed by hostname, keyed by site instead
   // (CookieJarRules.migrateCustomRules); written to sync only when that changes them.
   // Read through the one reader (CJCookies.getCustomRules). A failed write (sync is
@@ -179,15 +199,17 @@ const CJLifecycle = (() => {
     }
   }
 
-  // The startup work every listener waits for (CJState.ready): 1.1.2's paused hostnames
-  // merge into pausedSites, its per-site rules are keyed by site, and a key the popup
-  // no longer needs goes. The automatic pauses that have expired with no tab relying on
+  // The startup work every listener waits for (CJState.ready): the settings an older
+  // install kept in local storage are copied to sync (copyLegacyLocal), 1.1.2's paused
+  // hostnames merge into pausedSites, its per-site rules are keyed by site, and a key the
+  // popup no longer needs goes. The automatic pauses that have expired with no tab relying on
   // them end, and old breakage records go (CJBreakage.sweep). A start without session
   // `meta` comes after a reload of the extension or of the browser: it notes whether an
   // incognito window is open (its pauses were lost), and re-injects content.js into the
   // open tabs. Never rejects: a step that fails is logged, and the listeners run.
   async function start() {
     try {
+      await copyLegacyLocal();
       await CJPauses.migrate();
       await migrateCustomRules();
       await CJState.writer.run(() => chrome.storage.local.remove('_originTabUrl'));
@@ -327,5 +349,5 @@ const CJLifecycle = (() => {
     }
   }
 
-  return { start, reinjectTab, reinjectAll, onContentReady, onInstalled, onWindowRemoved };
+  return { start, copyLegacyLocal, reinjectTab, reinjectAll, onContentReady, onInstalled, onWindowRemoved };
 })();

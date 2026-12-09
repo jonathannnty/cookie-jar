@@ -761,7 +761,7 @@ test('the per-site rules are keyed by site at start, written only when that chan
   const none = setup();
   await none.ready();
   assert.deepEqual(none.calls('storage.sync.set'), [], 'no rules, nothing written');
-  // 1.1.2 kept them in local: read through the one reader, which copies them to sync.
+  // 1.1.2 kept them in local: the start copies them to sync (CJLifecycle.copyLegacyLocal), then keys them by site.
   const local = setup({ local: { customRules: legacy } });
   await local.ready();
   assert.deepEqual(local.chrome._.storage.sync.customRules, migrated);

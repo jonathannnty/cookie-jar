@@ -406,3 +406,75 @@ test('a page back from the cache loses engine styles in the frames of paused sit
   await h.bg.get('CJEngine').onRestore(1, 'DOC-SHOP');
   assert.deepEqual(h.scriptTargets(), [{ tabId: 1, documentIds: ['DOC-W'] }]);
 });
+
+test('a pause synced in from another device removes engine styles live and clears that site from incognitoResumes', async () => {
+  const h = setup({
+    tabs: [
+      { id: 1, url: 'https://www.remote.test/', frames: [frame(0, -1, 'A', 'https://www.remote.test/'), frame(1, 0, 'B', 'https://ads.example/ad')] },
+      { id: 2, url: 'https://news.example/', frames: [frame(0, -1, 'C', 'https://news.example/'), frame(1, 0, 'D', 'https://remote.test/w')] },
+      { id: 3, url: 'https://remote.test/', incognito: true, frames: [frame(0, -1, 'E', 'https://remote.test/')] },
+      { id: 4, url: 'https://unrelated.example/', frames: [frame(0, -1, 'F', 'https://unrelated.example/')] },
+    ],
+    sync: { pausedSites: ['old.example'] },
+    session: { incognitoResumes: ['remote.test', 'other.example'] },
+  });
+  await h.ready();
+  // Another device pauses remote.test: sync brings this device the new list (junk entries are no site).
+  await h.chrome.storage.sync.set({ pausedSites: ['old.example', 'remote.test', 42, null] });
+  await flush();
+  assert.deepEqual(h.scriptTargets(), [
+    { tabId: 1, documentIds: ['A', 'B'] }, // its top page is on the site: every frame
+    { tabId: 2, documentIds: ['D'] }, // a frame of the site elsewhere
+    { tabId: 3, documentIds: ['E'] }, // a regular pause covers incognito tabs too
+  ]);
+  for (const injection of h.scriptRuns()) assert.deepEqual(plain(injection.args), [ENGINE_STYLE_IDS]);
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, ['other.example'], 'the pause holds in incognito again');
+  assert.deepEqual(await h.effective(true), ['old.example', 'remote.test']);
+
+  // A synced change that pauses nothing new (a resume on the other device) runs nothing and writes nothing.
+  const runs = h.scriptRuns().length;
+  const sessionSets = () => h.chrome._.calls.filter((c) => c.api === 'storage.session.set').length;
+  const sets = sessionSets();
+  await h.chrome.storage.sync.set({ pausedSites: ['remote.test'] });
+  await flush();
+  assert.deepEqual([h.scriptRuns().length, sessionSets()], [runs, sets]);
+
+  // A pause made on this device takes its own styles out, once: the change its write causes adds no second run.
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 4 }), { site: 'unrelated.example', synced: true });
+  assert.deepEqual(h.scriptRuns().slice(runs).map((injection) => plain(injection.target)), [{ tabId: 4, documentIds: ['F'] }]);
+});
+
+test("a synced pause whose incognito write fails is logged, and its engine styles still go", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({
+    tabs: [{ id: 1, url: 'https://remote.test/', frames: [frame(0, -1, 'A', 'https://remote.test/')] }],
+    session: { incognitoResumes: ['remote.test'] },
+  });
+  await h.ready();
+  h.chrome._.failNextSet('session', new Error('session storage is gone'));
+  await h.chrome.storage.sync.set({ pausedSites: ['remote.test'] });
+  await flush();
+  assert.ok(warn.mock.calls.some((c) => /^Cookie Jar: could not apply a pause synced from another device/.test(c.arguments[0])));
+  assert.deepEqual(h.scriptTargets(), [{ tabId: 1, documentIds: ['A'] }]);
+});
+
+test('a synced pause of a site paused here already, by 1.1.2 hostnames or while sync was full, changes nothing: the start\'s merge of the hostnames among them', async () => {
+  const h = setup({
+    tabs: [
+      { id: 1, url: 'https://www.legacy.test/', frames: [frame(0, -1, 'A', 'https://www.legacy.test/')] },
+      { id: 2, url: 'https://kept.test/', frames: [frame(0, -1, 'B', 'https://kept.test/')] },
+    ],
+    // 1.1.2's paused hostname, which the start merges into pausedSites; a pause kept here while sync was full.
+    sync: { pausedDomains: ['www.legacy.test'] },
+    local: { unsyncedPauses: ['kept.test'] },
+    session: { incognitoResumes: ['legacy.test', 'kept.test'] }, // both resumed for this incognito session
+  });
+  await h.ready();
+  await flush();
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, ['legacy.test'], 'the start merged the hostname');
+  // Another device pauses kept.test too.
+  await h.chrome.storage.sync.set({ pausedSites: ['kept.test', 'legacy.test'] });
+  await flush();
+  assert.deepEqual(h.scriptRuns(), [], 'no engine styles to remove: both were paused here already');
+  assert.deepEqual(h.chrome._.storage.session.incognitoResumes, ['legacy.test', 'kept.test'], 'the incognito resumes stay');
+});

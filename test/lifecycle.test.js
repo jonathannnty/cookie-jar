@@ -82,9 +82,12 @@ function setup({
   return {
     clock,
     chrome,
+    CJState: bg.get('CJState'),
     CJTabs: bg.get('CJTabs'),
     CJPolicy: bg.get('CJPolicy'),
+    CJCookies: bg.get('CJCookies'),
     CJLifecycle: bg.get('CJLifecycle'),
+    CookiePrefs: bg.get('CookiePrefs'),
     // The startup work every listener waits for (CJLifecycle.start).
     ready: bg.get('CJState').ready,
     // The messages sent to tab documents so far with this type (the engine's replies).
@@ -814,4 +817,71 @@ test("a page whose content.js has reported still gets 1.1.2's sheet mark at an u
   await h.emit('runtime.onInstalled', UPDATE);
   assert.deepEqual(flagsOf(await h.record()), [false, true, '!'], 'a reload is asked for: the sheet holds the page');
   assert.deepEqual(h.badges(), ['!'], 'its tab counts as marked');
+});
+
+// An older install kept the preferences and the per-site rules in local storage. The start
+// copies them to sync once, through the writer (finding M5); the readers only read, and a
+// copy that fails leaves them reading the local values (R58).
+const LEGACY_PREFS = { mode: 'advanced', autoConsent: { enabled: false }, categories: { analytics: true } };
+const LEGACY_RULES = { domains: [{ domain: 'shop.test', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['_ga*'] };
+const DEFAULT_RULES = { domains: [], maxAgeDays: null, blockedPatterns: [] };
+// The calls so far that write storage (set, remove, clear), in any area.
+const storageWrites = (h) => h.chrome._.calls.filter((c) => /^storage\.\w+\.(set|remove|clear)$/.test(c.api));
+const syncSetsOf = (h, key) => h.chrome._.calls.filter((c) => c.api === 'storage.sync.set' && key in c.args[0]).length;
+
+test('finding M5: the legacy local-to-sync copy runs once, through the writer; getPrefs and getCustomRules never write', async () => {
+  const h = setup({ tabs: [], local: { preferences: LEGACY_PREFS, customRules: LEGACY_RULES }, session: RUNNING });
+  await h.start();
+  assert.deepEqual([h.chrome._.storage.sync.preferences, h.chrome._.storage.sync.customRules], [LEGACY_PREFS, LEGACY_RULES],
+    'copied to sync at the start');
+  assert.deepEqual([syncSetsOf(h, 'preferences'), syncSetsOf(h, 'customRules')], [1, 1], 'once each');
+  await h.CJLifecycle.start(); // the worker starts again: sync holds them now
+  assert.deepEqual([syncSetsOf(h, 'preferences'), syncSetsOf(h, 'customRules')], [1, 1], 'a later start copies nothing');
+
+  // The readers only read: with sync holding neither, they give the local values and write nothing.
+  delete h.chrome._.storage.sync.preferences;
+  delete h.chrome._.storage.sync.customRules;
+  const writes = storageWrites(h).length;
+  const [prefs, rules] = await Promise.all([h.CJPolicy.getPrefs(), h.CJCookies.getCustomRules()]);
+  await Promise.all([h.CJPolicy.getPrefs(), h.CJCookies.getCustomRules()]);
+  await flush();
+  assert.deepEqual([plain(prefs), plain(rules)], [plain(h.CookiePrefs.mergePrefs(LEGACY_PREFS)), LEGACY_RULES]);
+  assert.equal(storageWrites(h).length, writes, 'no reader wrote');
+
+  // The copy waits for the writer: nothing is written while a task holds it, and it reads
+  // sync again when its turn comes, so a value stored meanwhile stays.
+  let release;
+  const held = h.CJState.writer.run(() => new Promise((resolve) => { release = resolve; }));
+  const copied = h.CJLifecycle.copyLegacyLocal();
+  await flush();
+  assert.equal(storageWrites(h).length, writes, 'nothing written while the writer is busy');
+  const NEWER = { mode: 'simple', autoConsent: { enabled: true } };
+  h.chrome._.storage.sync.preferences = NEWER; // stored meanwhile, by another device say
+  release();
+  await held;
+  await copied;
+  assert.deepEqual([h.chrome._.storage.sync.preferences, h.chrome._.storage.sync.customRules], [NEWER, LEGACY_RULES],
+    "the value stored meanwhile stays; the rules sync lacked are copied");
+});
+
+test('R58: a failed copy into sync leaves getPrefs and getCustomRules returning the local values, not the defaults', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({
+    tabs: [], local: { preferences: LEGACY_PREFS, customRules: LEGACY_RULES, _originTabUrl: 'https://b.test/' }, session: RUNNING,
+    prepare: (chrome) => { chrome._.syncItemQuota = 20; }, // sync is full
+  });
+  await h.start();
+  assert.ok(warned(warn, /^Cookie Jar: could not copy the settings to sync/), 'the failed copy is logged');
+  assert.deepEqual([h.chrome._.storage.sync.preferences, h.chrome._.storage.sync.customRules], [undefined, undefined]);
+  assert.equal('_originTabUrl' in h.chrome._.storage.local, false, 'the start went on');
+  const local = plain(h.CookiePrefs.mergePrefs(LEGACY_PREFS));
+  assert.deepEqual([plain(await h.CJPolicy.getPrefs()), plain(await h.CJCookies.getCustomRules())], [local, LEGACY_RULES]);
+
+  // A sync read that fails falls back to the local values.
+  h.chrome._.storage.sync = null;
+  assert.deepEqual([plain(await h.CJPolicy.getPrefs()), plain(await h.CJCookies.getCustomRules())], [local, LEGACY_RULES]);
+  // Only when neither can be read: the defaults.
+  h.chrome._.storage.local = null;
+  assert.deepEqual([plain(await h.CJPolicy.getPrefs()), plain(await h.CJCookies.getCustomRules())],
+    [plain(h.CookiePrefs.mergePrefs(null)), DEFAULT_RULES]);
 });

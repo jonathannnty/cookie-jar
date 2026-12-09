@@ -119,10 +119,11 @@ function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
 const names = (decision) => decision.reasons.map((r) => r.reason);
 
 // No style removal, no automatic pause and no mark, once every chain under way has ended.
-async function assertNothingDone(h, message) {
+// since: the style removals made before, by something else (a pause), to leave out.
+async function assertNothingDone(h, message, since = 0) {
   await flush();
   await flush();
-  assert.deepEqual(h.styleRemovals(), [], message);
+  assert.deepEqual(h.styleRemovals().slice(since), [], message);
   assert.equal(h.chrome._.storage.local.autoPauses, undefined, message);
   assert.equal(h.chrome._.storage.session.incognitoAutoPauses, undefined, message);
   const record = await h.record();
@@ -414,9 +415,12 @@ test('a pause that lands before the check cancels it', async () => {
   await h.bannerDone();
   await h.clock.advance(1000);
   await h.chrome.storage.sync.set({ pausedSites: [SITE] });
+  await flush();
+  // The pause, synced in, takes the engine's styles out of every frame of the site's page at once.
+  assert.deepEqual(h.styleRemovals(), [{ target: { tabId: 1, documentIds: ['A', 'B'] }, args: [['autoconsent-css-rules', 'autoconsent-prehide']] }], 'the pause');
   await h.clock.advance(20000);
   assert.deepEqual(h.sent('GET_PAGE_STATE', 'sample'), [], 'no sample message');
-  await assertNothingDone(h);
+  await assertNothingDone(h, 'the check', 1);
 });
 
 test('the record ends only at a top-level commit after until; Turn back on and Resume end it at once', async () => {

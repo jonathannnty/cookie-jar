@@ -7,14 +7,19 @@
 // resumed in incognito is lifted for that incognito session only, in session
 // `incognitoResumes`: nothing learned in incognito is written to disk. 1.1.2's sync
 // `pausedDomains` still counts, and is kept for devices on 1.1.2. Each change is one
-// task on the writer. A pause, a snooze (CJSnooze), or auto-reject turned off, takes
-// the engine's own style elements (style#autoconsent-*) out of the pages it covers;
-// nothing else on a page is touched.
+// task on the writer. A pause (made here, or synced in from another device), a snooze
+// (CJSnooze), or auto-reject turned off, takes the engine's own style elements
+// (style#autoconsent-*) out of the pages it covers; nothing else on a page is touched.
 const CJPauses = (() => {
   const P = CookieJarPauses;
   const { listOf } = P;
   const ENGINE_STYLE_IDS = ['autoconsent-css-rules', 'autoconsent-prehide'];
   const siteOf = (url) => CookieJarSite.siteOf(url);
+  // The sites this worker is pausing now (pause, importSites), from before their write to
+  // sync until their engine styles are out. The storage change that write causes is this
+  // device's own: onStorageChanged leaves these sites to the pause that wrote them. Each
+  // goes as its pause ends, so this holds only the pauses in flight.
+  const pausing = new Set();
 
   // Chrome rejects a storage.sync write over a quota with a message that names it.
   // Chrome 149 says 'Resource::kQuotaBytesPerItem quota exceeded' (or kQuotaBytes, or
@@ -78,10 +83,12 @@ const CJPauses = (() => {
   // PAUSE_SITE: pauses the site of the tab's page, the one the tab's status names
   // (CJPolicy.pageUrlOf: on Chrome's error page, the last page the tab committed, not the
   // failed URL). Finding the site and every write are one writer task, queued as soon as
-  // this is called; the styles go after it. synced
+  // this is called; the styles go after it. A regular pause's site is marked as pausing
+  // from its write to sync until then. synced
   // is false only when sync was full and the pause stays on this device. A tab with no
   // site (not a web page, or gone) pauses nothing: {site: null, synced: true}.
   function pause(tabId) {
+    let marked = null;
     const done = CJState.writer.run(async () => {
       let tab = null;
       try { tab = await chrome.tabs.get(tabId); } catch (_) { /* tab gone */ }
@@ -97,6 +104,8 @@ const CJPauses = (() => {
       }
       const sync = await chrome.storage.sync.get('pausedSites');
       let synced = true;
+      marked = site;
+      pausing.add(site);
       try {
         await writeLists('sync', sync, { pausedSites: P.add(sync.pausedSites, site) });
       } catch (e) {
@@ -111,6 +120,8 @@ const CJPauses = (() => {
     return done.then(async ({ site, synced, incognito }) => {
       if (site) await removeEngineStylesForSite(site, incognito);
       return { site, synced };
+    }).finally(() => {
+      if (marked) pausing.delete(marked);
     });
   }
 
@@ -149,12 +160,23 @@ const CJPauses = (() => {
   // them pausedSites, and keeps only the legacy hostnames and unsynced pauses on them;
   // without a list of sites it is refused and writes nothing. Like a pause from a
   // regular window, an import holds in incognito too and applies at once: after the
-  // writer task, the styles leave the frames of the sites it newly pauses.
+  // writer task, the styles leave the frames of the sites it newly pauses. Its sites are
+  // marked as pausing until then.
   // Resolves {ok: true}, or {ok: false, error}.
   async function importSites(sites, mode) {
     if (mode === 'replace' && !Array.isArray(sites)) return { ok: false, error: 'replace needs a list of sites' };
+    const list = listOf(sites).map((s) => CookieJarSite.normaliseSiteInput(s)).filter(Boolean).reduce(P.add, []);
+    for (const site of list) pausing.add(site);
+    try {
+      return await importList(list, mode);
+    } finally {
+      for (const site of list) pausing.delete(site);
+    }
+  }
+
+  // importSites' writes, for its list of sites, and its styles.
+  async function importList(list, mode) {
     const newlyPaused = await CJState.writer.run(async () => {
-      const list = listOf(sites).map((s) => CookieJarSite.normaliseSiteInput(s)).filter(Boolean).reduce(P.add, []);
       const [data, session] = await Promise.all([stored(false), chrome.storage.session.get('incognitoResumes')]);
       if (mode === 'replace') {
         const keep = new Set(list);
@@ -270,13 +292,52 @@ const CJPauses = (() => {
 
   const autoRejectOn = (prefs) => Boolean(CookiePrefs.mergePrefs(prefs).autoConsent.enabled);
 
-  // storage.onChanged. Auto-reject turned off applies live (G3): engine styles leave
-  // every frame of every open web page. Nothing else here reacts to storage.
-  async function onStorageChanged(changes, area) {
-    const change = area === 'sync' ? changes.preferences : null;
+  // A change to sync preferences that turns auto-reject off applies live (G3): engine
+  // styles leave every frame of every open web page.
+  async function onPrefsChanged(change) {
     if (!change || !autoRejectOn(change.oldValue) || autoRejectOn(change.newValue)) return;
     const tabs = (await openTabs()).filter((tab) => /^https?:/i.test(tab.url || ''));
     await Promise.all(tabs.map((tab) => removeEngineStyles(tab.id, 'all')));
+  }
+
+  // The sites a change to a stored list of sites adds: in its new value and not in its
+  // old one, each as a site (an entry that is no site is dropped).
+  function addedSites(change) {
+    const before = new Set(P.mergeLegacy(change.oldValue, []));
+    return P.mergeLegacy(change.newValue, []).filter((site) => !before.has(site));
+  }
+
+  // A change to sync pausedSites that pauses sites newly, synced in from another device,
+  // applies live, as a pause made here does (pause): each site holds in incognito again (it
+  // leaves incognitoResumes), and its engine styles leave every frame it reaches
+  // (removeEngineStylesForSite, for all the sites in one pass, as importSites does). The
+  // storage API does not say which device made a change: the sites this worker is pausing
+  // itself are left to that pause, which does both (pausing). A site paused here already,
+  // by 1.1.2's hostnames or while sync was full, is not newly paused: the start's merge of
+  // 1.1.2's hostnames into pausedSites (migrate), here or on another device, changes
+  // nothing, and an incognito resume of the person's stays. A failed read or write is
+  // logged, and the styles still go. Never rejects.
+  async function onPausedSitesChanged(change) {
+    if (!change) return;
+    let sites = addedSites(change).filter((site) => !pausing.has(site));
+    if (!sites.length) return;
+    try {
+      const { pausedDomains, unsyncedPauses } = await stored(false);
+      const already = new Set(P.mergeLegacy(unsyncedPauses, pausedDomains));
+      sites = sites.filter((site) => !already.has(site));
+      if (!sites.length) return;
+      await CJState.writer.run(() => unlift(sites));
+    } catch (e) {
+      console.warn('Cookie Jar: could not apply a pause synced from another device in incognito', e);
+    }
+    await removeStylesReached(new Set(sites), false);
+  }
+
+  // storage.onChanged: auto-reject turned off (onPrefsChanged) and pauses synced in from
+  // another device (onPausedSitesChanged) apply live. Nothing else here reacts to storage.
+  async function onStorageChanged(changes, area) {
+    if (area !== 'sync') return;
+    await Promise.all([onPrefsChanged(changes.preferences), onPausedSitesChanged(changes.pausedSites)]);
   }
 
   // What Cookie Jar holds back from deletion in cookie store storeId ('0' is the

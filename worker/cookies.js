@@ -43,19 +43,11 @@ const CJCookies = (() => {
 
   const hostOfCookie = (cookie) => String(cookie.domain || '').replace(/^\./, '');
 
-  // The one reader of customRules: sync; else 1.1.2's local copy, copied to sync once.
+  // The one reader of customRules (CJPolicy.readSetting): sync's; else an older install's
+  // local copy, also when sync cannot be read (R58); no rules when neither holds them or can
+  // be read. It only reads: CJLifecycle.copyLegacyLocal copies the local ones to sync.
   async function getCustomRules() {
-    try {
-      const sync = await chrome.storage.sync.get('customRules');
-      if (sync.customRules) return sync.customRules;
-      const local = await chrome.storage.local.get('customRules');
-      if (local.customRules) {
-        await chrome.storage.sync.set({ customRules: local.customRules });
-      }
-      return local.customRules || { domains: [], maxAgeDays: null, blockedPatterns: [] };
-    } catch {
-      return { domains: [], maxAgeDays: null, blockedPatterns: [] };
-    }
+    return (await CJPolicy.readSetting('customRules')) ?? { domains: [], maxAgeDays: null, blockedPatterns: [] };
   }
 
   // The store of the tab's cookies: '0' (regular) without a tab, or when Chrome cannot say.

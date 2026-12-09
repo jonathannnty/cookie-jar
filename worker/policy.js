@@ -5,24 +5,32 @@
 // frame or a whole tab from storage, the tab record, the person's pauses (CJPauses),
 // the snooze (CJSnooze), the sign-in holds (CJHolds), and the live-session and
 // presenting holds (CJLive). forFrame and forTab read the record through the writer,
-// so never call them from inside a writer task. Also the one home of the prefs
-// reader, and of the 1.1.2 paused-hostname reader that the cookie code in
-// background.js uses until it is replaced.
+// so never call them from inside a writer task. Also the one home of the settings
+// reader (readSetting) and the prefs reader, and of the 1.1.2 paused-hostname reader
+// that the cookie code in background.js uses until it is replaced.
 const CJPolicy = (() => {
-  // Preferences live in sync storage; an older install kept them in local, so
-  // they are copied to sync on first read.
-  async function getPrefs() {
+  // A setting the person keeps in sync (preferences, customRules): sync's value; else an
+  // older install's local copy, which CJLifecycle.copyLegacyLocal copies to sync once, at
+  // the start. It only reads (finding M5). A sync read that fails falls back to the local
+  // copy (R58), which is read only when sync gives nothing; undefined when neither holds
+  // the setting or can be read.
+  async function readSetting(key) {
+    let synced;
     try {
-      const sync = await chrome.storage.sync.get('preferences');
-      if (sync.preferences) return CookiePrefs.mergePrefs(sync.preferences);
-      const local = await chrome.storage.local.get('preferences');
-      if (local.preferences) {
-        await chrome.storage.sync.set({ preferences: local.preferences });
-      }
-      return CookiePrefs.mergePrefs(local.preferences);
-    } catch {
-      return CookiePrefs.mergePrefs(null);
+      synced = await CJState.get('sync', key, undefined);
+    } catch (_) { /* sync cannot be read: the local copy */ }
+    if (synced !== undefined && synced !== null) return synced;
+    try {
+      return await CJState.get('local', key, undefined);
+    } catch (_) {
+      return undefined;
     }
+  }
+
+  // The preferences (readSetting), merged over the defaults: the defaults only when
+  // neither sync nor local storage holds them or can be read.
+  async function getPrefs() {
+    return CookiePrefs.mergePrefs(await readSetting('preferences'));
   }
 
   // The hostnames paused in 1.1.2 (sync `pausedDomains`), as a Set.
@@ -175,5 +183,5 @@ const CJPolicy = (() => {
     return setting.length > 0 && setting.every((r) => LIVE_HOLDS.has(r.reason));
   }
 
-  return { getPrefs, getPausedDomains, forFrame, forTab, pageUrlOf, onlyLiveHolds, INPUT_KEYS };
+  return { readSetting, getPrefs, getPausedDomains, forFrame, forTab, pageUrlOf, onlyLiveHolds, INPUT_KEYS };
 })();

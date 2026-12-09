@@ -1190,12 +1190,14 @@ test('a bfcache restore under a call, or while presenting, keeps the engine styl
   await restored();
   assert.deepEqual(h.styleRemovals(), [], 'while presenting');
 
-  // A site the person paused: its frames lose the style, as at any restore.
+  // A site the person paused (synced in, it takes the style out at once): its frames lose
+  // the style again at the restore, as at any restore.
   await h.live(1, MEDIA);
   await h.chrome.storage.sync.set({ pausedSites: ['widget.test'] });
   await flush();
+  assert.deepEqual(h.styleRemovals(), [{ tabId: 1, documentIds: ['SDK'], ids: ENGINE_STYLE_IDS }], 'the pause');
   await restored();
-  assert.deepEqual(h.styleRemovals(), [{ tabId: 1, documentIds: ['SDK'], ids: ENGINE_STYLE_IDS }]);
+  assert.deepEqual(h.styleRemovals().slice(1), [{ tabId: 1, documentIds: ['SDK'], ids: ENGINE_STYLE_IDS }], 'the restore');
 });
 
 test('a covered page during a call still trips R4, which removes the style', async () => {
