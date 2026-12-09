@@ -1,11 +1,13 @@
 // A broken-site report in the worker (CJReport; spec 5.10, stories F3, F7, PC18): what the
 // engine did in each tab, its automatic pauses and the deletions there, kept per tab in session
 // `diagnostics` (the last 50 events; deletions as counts by category and rule, and names, for 10
-// minutes; written at most once per 5 s) and gone with the tab. BUILD_REPORT's preview opens and
-// sends nothing; OPEN_REPORT opens the GitHub form or the full page's contact form, in the
-// background while the reported tab is live or its window fullscreen; the private route's draft
-// is handed over once, for 10 minutes. Only Cookie Jar's own pages may ask. Driven through
-// background.js's listeners against the chrome stub and the fake clock.
+// minutes; written at most once per 5 s), only for the site the tab is on, and gone with the
+// tab. BUILD_REPORT's preview opens and sends nothing, and with the site left out nothing in it
+// names the site; OPEN_REPORT opens the GitHub form or the full page's contact form (not for an
+// incognito tab, D-19), in the background while the reported tab is live or its window
+// fullscreen; the private route's draft is handed over once, for 10 minutes. Only Cookie Jar's
+// own pages may ask. Driven through background.js's listeners against the chrome stub and the
+// fake clock.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -168,7 +170,7 @@ test('the diagnostics keep the last 50 events per tab, and go with the tab', asy
   assert.ok((await h.build(2)).fields.diagnostics.includes('+0s engine onetrust opt-out'));
 
   // Sixty more in tab 1: the last 50 are kept, and tab 2's are its own.
-  for (let i = 0; i < 60; i++) h.CJReport.record(1, { kind: 'engine', platform: 'cwarn', action: `step-${i}` });
+  for (let i = 0; i < 60; i++) h.CJReport.record(1, { kind: 'engine', platform: 'cwarn', action: `step-${i}` }, 'a.test');
   await h.clock.advance(5 * SEC);
   const tab1 = h.stored()['1'];
   assert.equal(tab1.events.length, 50);
@@ -213,7 +215,7 @@ test('deletions are counted by category and rule over 10 minutes, apart from the
   ].join('\n')), counted);
 
   // A burst of 1000 deletions: counted, and the engine's events stay.
-  for (let i = 0; i < 1000; i++) h.CJReport.deleted(1, { category: 'tracking', rule: 'mode', name: `ajs_${i}` });
+  for (let i = 0; i < 1000; i++) h.CJReport.deleted(1, { category: 'tracking', rule: 'mode', name: `ajs_${i}`, site: 'a.test' });
   await h.clock.advance(5 * SEC);
   const events = [
     'Events (time since the first):',
@@ -241,7 +243,7 @@ test('names: at most 40 per tab, each kept 10 minutes; deletions are written at 
   h.chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes.diagnostics) writtenAt.push(h.clock.now());
   });
-  const deleted = (name) => R.deleted(1, { category: 'tracking', rule: 'mode', name });
+  const deleted = (name) => R.deleted(1, { category: 'tracking', rule: 'mode', name, site: 'a.test' });
 
   // 60 names at once: the newest 40 are kept, in one write 5 s later.
   for (let i = 0; i < 60; i++) deleted(`n ${String(i).padStart(2, '0')}`);
@@ -289,8 +291,8 @@ test('BUILD_REPORT returns the preview and opens nothing', async () => {
   await h.clock.advance(5 * SEC);
 
   const reply = await h.build(1, { includeSite: true, includeNames: true, whatHappened: 'Checkout fails.' });
-  assert.deepEqual(Object.keys(reply).sort(), ['fields', 'isPublic', 'site', 'text']);
-  assert.deepEqual([reply.site, reply.isPublic], ['shop.test', true]);
+  assert.deepEqual(Object.keys(reply).sort(), ['fields', 'incognito', 'isPublic', 'site', 'text']);
+  assert.deepEqual([reply.site, reply.isPublic, reply.incognito], ['shop.test', true, false]);
   assert.equal(reply.text, h.CookieJarReport.textOf(reply.fields));
   assert.deepEqual({ ...reply.fields, diagnostics: undefined }, {
     title: 'Broken site: shop.test', site: 'shop.test', version: VERSION, whatHappened: 'Checkout fails.', diagnostics: undefined,
@@ -405,8 +407,8 @@ test('diagnostics stay bounded: 200 tabs of 1000 events and 1000 deletions keep 
   for (let minute = 0; minute < 20; minute++) {
     for (const { id } of tabs) {
       for (let i = 0; i < 50; i++) {
-        R.record(id, { kind: 'engine', platform: 'cwarn', action: `a${minute}-${i}`, why: 'typing' });
-        R.deleted(id, { category: 'tracking', rule: 'mode', name: `ajs_${minute}_${i}` });
+        R.record(id, { kind: 'engine', platform: 'cwarn', action: `a${minute}-${i}`, why: 'typing' }, `site${id - 1}.test`);
+        R.deleted(id, { category: 'tracking', rule: 'mode', name: `ajs_${minute}_${i}`, site: `site${id - 1}.test` });
       }
     }
     await h.clock.advance(MIN);
@@ -465,4 +467,113 @@ test('from a content script, BUILD_REPORT, OPEN_REPORT and TAKE_REPORT_DRAFT are
   assert.deepEqual(h.draft(), draft, 'the draft is as it was');
   // The full page still gets it.
   assert.deepEqual(await h.message({ type: 'TAKE_REPORT_DRAFT' }, FULL), { text: draft.text });
+});
+
+// F3's Must and spec 5.10's "deleted cookies for the site": a report carries only what was
+// recorded while the tab was on the site it reports. A commit to another site starts the tab's
+// diagnostics over; one within the site keeps them, so a reload loop stays in view. A page's
+// message that comes late, after the tab moved on, stays out; one that comes before its own
+// page's commit is in.
+test('a report carries only what was recorded while the tab was on its site: a commit to another site starts it over, one within the site keeps it', async () => {
+  const h = setup();
+  const R = h.CJReport;
+  await h.commit(1, A_URL);
+  await h.optOut(1, 'shop-rule');
+  await h.setCookie(cookie('_fbp', '.a.test'));
+  await h.clock.advance(5 * SEC);
+  const a = await h.build(1, { includeNames: true });
+  assert.ok(a.text.includes('\n+0s engine shop-rule opt-out\n') && a.text.includes('\n_fbp\n'), a.text);
+
+  // A link within the site, then a reload: the same site, so everything stays.
+  await h.commit(1, 'https://a.test/next');
+  await h.reload(1);
+  const same = await h.build(1, { includeNames: true });
+  assert.ok(same.text.includes('\n+0s engine shop-rule opt-out\n') && same.text.includes('\n_fbp\n'), same.text);
+  assert.ok(same.text.includes('\nDeleted cookies in the last 10 minutes: 1\n'), same.text);
+
+  // The tab moves on to b.test: its report has nothing of a.test's, and neither has storage.
+  const last = h.sender(1); // a.test's page, as its messages carry it
+  await h.commit(1, 'https://b.test/');
+  const b = await h.build(1, { includeNames: true });
+  for (const leak of ['shop-rule', '_fbp', 'a.test']) assert.equal(b.text.includes(leak), false, `${leak} in ${b.text}`);
+  assert.ok(b.text.includes('\nDeleted cookies in the last 10 minutes: none\nCookie names: none'), b.text);
+  await h.clock.advance(5 * SEC);
+  assert.equal(/shop-rule|_fbp/.test(JSON.stringify(h.stored() || {})), false, 'nor does storage');
+
+  // A report a.test's page sent as the tab moved on (Chrome gives the tab's new URL with it),
+  // and a deletion counted for a.test, come late: they are not b.test's. b.test's own are.
+  await h.message({ type: 'optOutResult', cmp: 'late-rule', result: false }, { ...last, tab: { ...last.tab, url: 'https://b.test/' } });
+  R.deleted(1, { category: 'tracking', rule: 'mode', name: 'late_name', site: 'a.test' });
+  await h.optOut(1, 'onetrust');
+  const b2 = await h.build(1, { includeNames: true });
+  assert.ok(b2.text.includes('engine onetrust opt-out'), b2.text);
+  for (const leak of ['late-rule', 'late_name', 'shop-rule']) assert.equal(b2.text.includes(leak), false, `${leak} in ${b2.text}`);
+
+  // A page's first message can come before its commit: what it says is kept for its site.
+  R.record(1, { kind: 'engine', platform: 'early-rule', action: 'detected' }, 'c.test');
+  await h.commit(1, 'https://c.test/');
+  const c = await h.build(1);
+  assert.ok(c.text.includes('engine early-rule detected'), c.text);
+  assert.equal(c.text.includes('onetrust'), false, c.text);
+});
+
+// F3's Must, "The site appears only while its box stays ticked": left out, nothing names it,
+// the engine's rule for the site included. A rule the engine's data limits to certain sites (a
+// URL pattern) shows as "site-specific rule", as does one with the site in its name; so does a
+// cookie name with the site in it, as "site-specific name". onetrust, a rule for every site,
+// shows as it is.
+test('with the site left out, rules limited to certain sites, and rules and cookie names with the site in them, show as site-specific', async () => {
+  const h = setup();
+  const R = h.CJReport;
+  // A rule the engine's data limits to certain sites, named after none of this one.
+  const rules = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor/autoconsent/rules/compact-rules.json'), 'utf8'));
+  const [, limited] = rules.r.find((rule) => rule[3] && /^[A-Za-z0-9_.-]+$/.test(rule[1]) && !/amazon/i.test(rule[1]));
+  await h.commit(1, 'https://www.amazon.com/gp/cart');
+  await h.optOut(1, 'amazon.com');
+  for (const platform of ['Amazon', limited, 'onetrust']) R.record(1, { kind: 'engine', platform, action: 'detected' }, 'amazon.com');
+  for (const name of ['session-id-amazon', '_fbp']) R.deleted(1, { category: 'tracking', rule: 'mode', name, site: 'amazon.com' });
+
+  const left = await h.build(1, { includeSite: false, includeNames: true });
+  assert.equal(left.site, 'amazon.com', 'the reply names the site all the same, for the box');
+  const link = decodeURIComponent(h.CookieJarReport.buildUrl(left.fields));
+  for (const [label, output] of [['text', left.text], ['link', link]]) {
+    assert.equal(/amazon/i.test(output), false, `${label}: ${output}`);
+    assert.equal(output.includes(limited), false, `${label}: ${limited}`);
+    for (const shown of ['engine site-specific rule popup-found', 'engine site-specific rule opt-out', 'engine onetrust detected', '\n_fbp\nsite-specific name']) {
+      assert.ok(output.includes(shown), `${label}: ${shown} in ${output}`);
+    }
+  }
+  assert.equal((left.text.match(/engine site-specific rule detected/g) || []).length, 2, left.text);
+
+  // Ticked: the site is in the report, and the rules and names show as they are.
+  const ticked = await h.build(1, { includeSite: true, includeNames: true });
+  for (const shown of ['Site: amazon.com', 'engine amazon.com opt-out', 'engine Amazon detected', `engine ${limited} detected`, '\nsession-id-amazon\n']) {
+    assert.ok(ticked.text.includes(shown), `${shown} in ${ticked.text}`);
+  }
+});
+
+// D-19: an incognito tab's report is shown only in incognito contexts. Cookie Jar's full page
+// would open in a regular window (spanning mode), so the private route is not taken for one:
+// no draft is stored, no tab opens. The GitHub form opens as a web page in its own window.
+test('from an incognito tab, BUILD_REPORT says so, and OPEN_REPORT refuses the private route: no draft, no tab; GitHub opens in its window', async () => {
+  const h = setup({ windows: [{ id: 2, incognito: true }] });
+  h.chrome._.addTab({ id: 2, windowId: 2, active: false, incognito: true, url: START });
+  await h.commit(1, 'https://a.test/');
+  await h.commit(2, 'https://private.test/');
+  assert.equal((await h.build(1)).incognito, false);
+  const built = await h.build(2);
+  assert.equal(built.incognito, true);
+
+  assert.deepEqual(await h.message({ type: 'OPEN_REPORT', tabId: 2, route: 'private', fields: built.fields }), { ok: false });
+  assert.equal(h.draft(), undefined, 'no draft');
+  assert.deepEqual(h.created(), [], 'no tab');
+
+  assert.deepEqual(await h.message({ type: 'OPEN_REPORT', tabId: 2, route: 'github', fields: built.fields }), { ok: true });
+  assert.deepEqual(h.created().map(({ windowId, active }) => ({ windowId, active })), [{ windowId: 2, active: true }]);
+
+  // A tab that can no longer be read may have been incognito: refused too.
+  await h.close(2);
+  assert.deepEqual(await h.message({ type: 'OPEN_REPORT', tabId: 2, route: 'private', fields: built.fields }), { ok: false });
+  assert.equal(h.draft(), undefined);
+  assert.equal(h.created().length, 1);
 });

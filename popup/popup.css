@@ -765,8 +765,18 @@ body {
   outline: 2px solid var(--c-primary);
   outline-offset: 1px;
 }
+.report-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
+}
 .report-buttons { gap: 6px; padding: 8px 14px; }
 .report-buttons .btn { flex: 1 1 auto; padding: 8px 6px; font-size: 13px; }
+/* A route waits, disabled, for the text built for the boxes as they show (popup.js). It dims
+   only when that takes a moment, so typing in the box does not make the buttons flicker. */
+.report-buttons .btn:disabled { opacity: 0.55; cursor: default; transition: opacity 0s 0.3s; }
 
 /* The questions (popup/ask.js): the sheet's look, in the top layer. Long answers wrap. */
 .ask-sheet::backdrop { background: transparent; }

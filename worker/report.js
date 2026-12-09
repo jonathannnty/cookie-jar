@@ -2,7 +2,14 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The broken-site report's worker side (spec 5.10; stories F3, F7, PC18).
-// Diagnostics: session `diagnostics`, {[tabId]: {events, counts, names}}, one entry per tab:
+// Diagnostics: session `diagnostics`, {[tabId]: {site, events, counts, names}}, one entry per
+// tab, for one site: what was recorded while the tab was on it (F3). Each item comes with the
+// site of the tab's page it is about (CookieJarSite.siteOf; null for a page with none). A
+// top-level commit to another site (onTopCommit), or an item of another site (a page's first
+// messages can come before its commit), starts the entry over for that site; the worker
+// remembers the site the tab left, in memory only, and an item of it comes late, from the
+// page before, and is not kept. A commit within the site keeps the entry, so a reload loop
+// stays in view.
 // - events: the last 50 of what Cookie Jar did in the tab, each with its time, at: the state a
 //   top document's init found (mode: the mode, whether auto-reject is on, the policy's
 //   reasons; the same state again adds none), what the engine reported and decided (engine:
@@ -17,12 +24,16 @@
 // burst makes one write per 5 s at most; a worker that stops within those 5 s loses them. A
 // tab's entry goes when the tab closes or Chrome replaces it (onTabRemoved), and each write
 // drops the entries of tabs that are no longer open, so an incognito tab's go with it.
-// The report: BUILD_REPORT's preview (build) opens, stores and sends nothing. OPEN_REPORT
-// (open) opens the GitHub issue form with the fields the preview showed, or stores them as
-// the draft, session `reportDraft` {text, at, incognito}, and opens the full page's contact
-// form, which takes the draft once (takeDraft), within 10 minutes. Every tab it opens opens in
-// the background while the reported tab is live (CJLive) or its window is fullscreen. A draft
-// made from an incognito tab goes with the last incognito window (purgeIncognito).
+// The report: BUILD_REPORT's preview (build) opens, stores and sends nothing; it shows the
+// entry only when it is for the site the tab is on, and with the site left out nothing in it
+// names the site (CookieJarReport.fieldsOf, with the engine's rules limited to certain sites).
+// OPEN_REPORT (open) opens the GitHub issue form with the fields the preview showed, or stores
+// them as the draft, session `reportDraft` {text, at, incognito}, and opens the full page's
+// contact form, which takes the draft once (takeDraft), within 10 minutes. Not for an
+// incognito tab, or one that cannot be read (D-19: Chrome opens the full page in a regular
+// window). Every tab it opens opens in the background while the reported tab is live (CJLive)
+// or its window is fullscreen. A draft marked incognito all the same goes with the last
+// incognito window (purgeIncognito), as a safeguard.
 const CJReport = (() => {
   const KEY = 'diagnostics';
   const DRAFT_KEY = 'reportDraft';
@@ -54,8 +65,11 @@ const CJReport = (() => {
     return key && key !== '__proto__' ? key : 'unknown';
   };
 
-  // The mirror: String(tabId) -> {events, counts, names}; null until read.
+  // The mirror: String(tabId) -> {site, events, counts, names}; null until read.
   let mirror = null;
+  // String(tabId) -> the site the tab's page left when its entry last started over, in
+  // memory only: an item of that site comes late, from the page before.
+  const left = new Map();
   // What storage holds, as JSON, so a write that would change nothing is skipped.
   let written;
   // The changes made before the mirror was read: applied in order once it is.
@@ -98,11 +112,17 @@ const CJReport = (() => {
   const sameMode = (a, b) => Boolean(a) && Boolean(b) && a.mode === b.mode && a.autoReject === b.autoReject
     && list(a.reasons).join(' ') === list(b.reasons).join(' ');
 
-  // An entry as stored, or null for one that cannot be read; each list capped.
+  // A site as an item or an entry has it: a registrable domain, null for a page with none, or
+  // undefined when it is not known.
+  const siteValue = (value) => (typeof value === 'string' || value === null ? value : undefined);
+
+  // An entry as stored, or null for one that cannot be read; each list capped. One whose site
+  // cannot be read is shown in no report (build).
   function entryFrom(stored) {
     if (!isObject(stored)) return null;
     const timed = (item) => isObject(item) && Number.isFinite(item.at);
     return {
+      site: siteValue(stored.site),
       events: list(stored.events).filter((event) => timed(event) && eventOf(event, event.at)).slice(-MAX_EVENTS),
       counts: list(stored.counts).filter((bucket) => timed(bucket) && isObject(bucket.byCategory) && isObject(bucket.byRule))
         .slice(-MAX_BUCKETS),
@@ -136,27 +156,43 @@ const CJReport = (() => {
         }
         const changes = early;
         early = [];
-        for (const apply of changes) apply();
-        if (changes.length) schedule();
+        let changed = false;
+        for (const apply of changes) changed = apply() !== false || changed;
+        if (changed) schedule();
       });
     }
     return loading;
   }
 
-  // A change to the mirror: at once when it is read, else once it is; written later (schedule).
+  // A change to the mirror: at once when it is read, else once it is; written later (schedule),
+  // unless apply returns false: it changed nothing.
   function change(apply) {
     if (mirror) {
-      apply();
-      schedule();
+      if (apply() !== false) schedule();
       return;
     }
     early.push(apply);
     load();
   }
 
-  function entryOf(key) {
-    if (!mirror.has(key)) mirror.set(key, { events: [], counts: [], names: [] });
-    return mirror.get(key);
+  // The tab's entry starts over for site; the site of the one it replaces is the site left.
+  function startOver(key, entry, site) {
+    if (entry && entry.site !== undefined) left.set(key, entry.site);
+    else left.delete(key);
+    const fresh = { site, events: [], counts: [], names: [] };
+    mirror.set(key, fresh);
+    return fresh;
+  }
+
+  // The tab's entry for an item about a page of site, or null when the item is not kept. One
+  // of another site starts the entry over for it: the tab is there now, or about to be. One
+  // of the site the tab left last is late, from the page before. One whose site is not known
+  // (undefined) joins the entry there is.
+  function entryFor(key, site) {
+    const entry = mirror.get(key);
+    if (site === undefined || (entry && entry.site === site)) return entry || null;
+    if (entry && left.get(key) === site) return null;
+    return startOver(key, entry, site);
   }
 
   function schedule() {
@@ -203,17 +239,21 @@ const CJReport = (() => {
     written = json;
   }
 
-  // What Cookie Jar did in a tab, now (eventOf): kept, the last 50; a mode event that says what
-  // the tab's last one says adds nothing. Not inside a writer task's queue: it queues nothing.
-  function record(tabId, event) {
+  // What Cookie Jar did in a tab, now (eventOf), about its page on site (entryFor): kept, the
+  // last 50; a mode event that says what the tab's last one says adds nothing. Not inside a
+  // writer task's queue: it queues nothing.
+  function record(tabId, event, site) {
     const key = keyOf(tabId);
     const stored = key && eventOf(event, CJState.now());
     if (!stored) return;
+    const page = siteValue(site);
     change(() => {
-      const entry = entryOf(key);
-      if (stored.kind === 'mode' && sameMode(lastMode(entry.events), stored)) return;
+      const entry = entryFor(key, page);
+      if (!entry) return false;
+      if (stored.kind === 'mode' && sameMode(lastMode(entry.events), stored)) return true;
       entry.events.push(stored);
       if (entry.events.length > MAX_EVENTS) entry.events.splice(0, entry.events.length - MAX_EVENTS);
+      return true;
     });
   }
 
@@ -228,18 +268,20 @@ const CJReport = (() => {
     };
   }
 
-  // A top document's init (CJEngine): the state it found, as a mode event. Never rejects.
-  async function recordMode(tabId, decision) {
+  // A top document's init (CJEngine), on a page of site: the state it found, as a mode event.
+  // Never rejects.
+  async function recordMode(tabId, decision, site) {
     try {
-      record(tabId, await modeEvent(decision));
+      record(tabId, await modeEvent(decision), site);
     } catch (e) {
       warn(e);
     }
   }
 
-  // A confirmed deletion counted on the tab (CJCookies.count): in its minute's bucket, by
-  // category and by rule, and its name, sanitised, as seen now. Never an event.
-  function deleted(tabId, { category, rule, name } = {}) {
+  // A confirmed deletion counted on the tab (CJCookies.count) while its top site was site: in
+  // its minute's bucket, by category and by rule, and its name, sanitised, as seen now. Never
+  // an event.
+  function deleted(tabId, { category, rule, name, site } = {}) {
     const key = keyOf(tabId);
     if (!key) return;
     const at = CJState.now();
@@ -247,8 +289,10 @@ const CJReport = (() => {
     const byCategory = countKey(category);
     const byRule = countKey(rule);
     const shown = CookieJarReport.sanitiseName(name);
+    const page = siteValue(site);
     change(() => {
-      const entry = entryOf(key);
+      const entry = entryFor(key, page);
+      if (!entry) return false;
       let bucket = entry.counts[entry.counts.length - 1];
       if (!bucket || bucket.at !== minute) {
         bucket = { at: minute, byCategory: {}, byRule: {} };
@@ -262,13 +306,38 @@ const CJReport = (() => {
         entry.names.push({ name: shown, at });
       }
       tidy(entry, at);
+      return true;
+    });
+  }
+
+  // webNavigation.onCommitted, in a tab's top frame and not a prerendering page's: a page of
+  // another site starts the tab's entry over for it; one of the same site (a reload, a link
+  // within the site) keeps it. With no entry, the site left is not known. Queues nothing.
+  function onTopCommit(details) {
+    if (!isObject(details) || details.parentFrameId !== -1 || details.documentLifecycle === 'prerender') return;
+    const key = keyOf(details.tabId);
+    if (!key) return;
+    const site = CookieJarSite.siteOf(details.url);
+    change(() => {
+      const entry = mirror.get(key);
+      if (entry && entry.site === site) return false;
+      if (!entry) {
+        left.delete(key);
+        return false;
+      }
+      startOver(key, entry, site);
+      return true;
     });
   }
 
   // The tab closed, or Chrome replaced it: its entry goes.
   function onTabRemoved(tabId) {
     const key = keyOf(tabId);
-    if (key) change(() => mirror.delete(key));
+    if (!key) return;
+    change(() => {
+      left.delete(key);
+      return mirror.delete(key);
+    });
   }
 
   // The tab's page and its site; {tab: null} when it is gone.
@@ -285,16 +354,21 @@ const CJReport = (() => {
     return { tab, site, isPublic: Boolean(site) && CookieJarSite.isPublic(url) };
   }
 
-  // BUILD_REPORT: the preview of the tab's report, {text, fields, site, isPublic}. The site is
-  // in the fields only with includeSite, the cookie names only with includeNames; site and
-  // isPublic name the tab's site whichever is ticked, for the popup's box (unticked by default
-  // when it is not public, F7). The state now ends the events, when it differs from the last
-  // one recorded. Nothing is stored, opened or sent.
+  // BUILD_REPORT: the preview of the tab's report, {text, fields, site, isPublic, incognito}:
+  // what was recorded while the tab was on its site (an entry of another site is not its).
+  // The site is in the fields only with includeSite, and left out, nothing else names it
+  // either: the engine's rules limited to certain sites (CJEngine.siteRules) are hidden, as
+  // are rules and names with the site in them. The cookie names are in only with
+  // includeNames. site and isPublic name the tab's site whichever is ticked, for the popup's
+  // box (unticked by default when it is not public, F7); incognito says the private route is
+  // not for this tab (open), true too when it cannot be read. The state now ends the events,
+  // when it differs from the last one recorded. Nothing is stored, opened or sent.
   async function build(tabId, { includeSite, includeNames, whatHappened } = {}) {
     const { tab, site, isPublic } = await pageOf(tabId);
     await load();
     const now = CJState.now();
-    const entry = mirror.get(String(tabId)) || { events: [], counts: [], names: [] };
+    const kept = mirror.get(String(tabId));
+    const entry = kept && kept.site === site ? kept : { events: [], counts: [], names: [] };
     const events = [...entry.events];
     if (tab) {
       try {
@@ -310,12 +384,14 @@ const CJReport = (() => {
       names: entry.names.filter((name) => name.at > now - KEEP_MS),
     };
     const fields = CookieJarReport.fieldsOf(diagnostics, {
-      site: includeSite === true ? site : null,
+      site,
+      includeSite: includeSite === true,
+      ...(includeSite === true ? {} : { siteRules: await CJEngine.siteRules() }),
       version: chrome.runtime.getManifest().version,
       whatHappened,
       includeNames: includeNames === true,
     });
-    return { text: CookieJarReport.textOf(fields), fields, site, isPublic };
+    return { text: CookieJarReport.textOf(fields), fields, site, isPublic, incognito: !tab || tab.incognito === true };
   }
 
   // The fields OPEN_REPORT was given, as strings, each capped.
@@ -356,9 +432,10 @@ const CJReport = (() => {
 
   // OPEN_REPORT, after the person's confirming click: route 'github' opens the issue form
   // with the fields (CookieJarReport.buildUrl); 'private' stores the fields' text as the
-  // draft, marked incognito when the reported tab is (or cannot be read), and opens the full
-  // page's contact form, which takes it. Placed as placeFor says. {ok: true}, or {ok: false}
-  // for a route it does not know.
+  // draft and opens the full page's contact form, which takes it, but not for an incognito
+  // tab, or one that cannot be read (D-19: Chrome would open the full page, with the report,
+  // in a regular window); the draft says incognito: false. Placed as placeFor says. {ok:
+  // true}, or {ok: false} for a route it does not know or does not take.
   async function open(tabId, route, fields) {
     if (route !== 'github' && route !== 'private') return { ok: false };
     const f = fieldsFrom(fields);
@@ -366,12 +443,13 @@ const CJReport = (() => {
     try {
       tab = await chrome.tabs.get(tabId);
     } catch (_) { /* gone: in front, in the current window */ }
+    if (route === 'private' && (!tab || tab.incognito === true)) return { ok: false };
     const place = await placeFor(tab);
     if (route === 'github') {
       await chrome.tabs.create({ url: CookieJarReport.buildUrl(f), ...place });
       return { ok: true };
     }
-    const draft = { text: CookieJarReport.textOf(f), at: CJState.now(), incognito: tab ? tab.incognito === true : true };
+    const draft = { text: CookieJarReport.textOf(f), at: CJState.now(), incognito: false };
     await CJState.writer.run(() => chrome.storage.session.set({ [DRAFT_KEY]: draft }));
     expireDraft();
     await chrome.tabs.create({ url: chrome.runtime.getURL(`fullpage/fullpage.html?panel=contact&report=1&from=${tabId}`), ...place });
@@ -390,8 +468,9 @@ const CJReport = (() => {
   }
 
   // The last incognito window closed (CJLifecycle.onWindowRemoved, inside its writer task): a
-  // draft made from an incognito tab goes, and so, at once, do the entries of the tabs that
-  // closed with it. Queues nothing on the writer. Never rejects.
+  // draft not marked regular goes (open makes none from an incognito tab: a safeguard), and so,
+  // at once, do the entries of the tabs that closed with it. Queues nothing on the writer.
+  // Never rejects.
   async function purgeIncognito() {
     try {
       const draft = await CJState.get('session', DRAFT_KEY, undefined);
@@ -403,5 +482,5 @@ const CJReport = (() => {
     }
   }
 
-  return { record, recordMode, deleted, onTabRemoved, build, open, takeDraft, purgeIncognito };
+  return { record, recordMode, deleted, onTopCommit, onTabRemoved, build, open, takeDraft, purgeIncognito };
 })();

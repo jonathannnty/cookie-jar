@@ -780,6 +780,36 @@ const outsideTo = (prefix) => outside.filter((request) => request.url.startsWith
 // The next page that opens with a URL matching pattern.
 const nextPage = (pattern) => ctx.context.waitForEvent('page', { predicate: (p) => pattern.test(p.url()), timeout: 10000 });
 
+// Whether each of the report's routes is disabled now: Open on GitHub, Send privately, Copy.
+const routesDisabled = (popup) => popup.evaluate(() => ['btnReportGithub', 'btnReportPrivate', 'btnReportCopy']
+  .map((id) => document.getElementById(id).disabled));
+
+// From now on the worker holds back its answers to BUILD_REPORT: each is built as it comes,
+// and answered once releaseBuilds() is called, which holds back no more.
+const holdBuilds = () => ctx.sw.evaluate(() => {
+  self.__realHandle = self.__realHandle || CJMessages.handle;
+  const real = self.__realHandle;
+  const held = new Promise((resolve) => { self.__releaseBuilds = resolve; });
+  CJMessages.handle = (msg, sender) => (msg && msg.type === 'BUILD_REPORT'
+    ? Promise.resolve(real(msg, sender)).then((reply) => held.then(() => reply)) : real(msg, sender));
+});
+const releaseBuilds = () => ctx.sw.evaluate(() => {
+  self.__releaseBuilds();
+  if (self.__realHandle) CJMessages.handle = self.__realHandle;
+  delete self.__realHandle;
+});
+
+// From now on the worker's BUILD_REPORT says the tab is incognito, as it says for a tab there:
+// this browser cannot run Cookie Jar in incognito. failNothing() undoes it.
+const asIncognito = () => ctx.sw.evaluate(() => {
+  self.__realHandle = self.__realHandle || CJMessages.handle;
+  const real = self.__realHandle;
+  CJMessages.handle = async (msg, sender) => {
+    const reply = await real(msg, sender);
+    return msg && msg.type === 'BUILD_REPORT' && reply ? { ...reply, incognito: true } : reply;
+  };
+});
+
 test('popup-broken-flow (F3, F7): Report this site shows the exact text and sends nothing; GitHub opens only after [Continue to GitHub], the contact form sends only when submitted, and Copy copies the text', { timeout: 120000 }, async (t) => {
   t.after(() => resume('reported.test'));
   // The page's _gcl_au and _fbp go after their grace: the report counts them.
@@ -805,6 +835,8 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   await waitForPreview(popup, /^Version: /);
   let report = await reportOf(popup);
   assert.deepEqual([report.siteShown, report.siteLabel, report.site, report.names], [true, 'Include the site (reported.test)', true, false]);
+  assert.deepEqual([await popup.locator('#btnReportPrivate').isVisible(), await popup.locator('#reportPrivateNote').isVisible()],
+    [true, false], 'a regular tab is offered Send privately');
   assert.match(report.preview, /^Site: reported\.test\nVersion: \d+\.\d+\.\d+\n\nWhat happened:\n\(not given\)\n\nDiagnostics:\n```text\nEvents \(time since the first\):\n/);
   assert.match(report.preview, /^Version: 1\.1\.2$/m);
   assert.match(report.preview, /^\+0s mode simple, auto-reject on, policy active$/m);
@@ -836,6 +868,41 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   await popup.click('#btnReportCopy');
   await waitForToast(popup, 'Copied.');
   assert.equal(await popup.evaluate(() => window.copied), report.preview);
+
+  // A route takes only the text built for the boxes and text as they show now (F5). With the
+  // site left out and its build still on its way, all three wait, disabled, while the older
+  // text, with the site in it, still shows; once the build lands, Copy copies the text without.
+  await holdBuilds();
+  await popup.uncheck('#reportSite');
+  await sleep(300);
+  assert.deepEqual(await routesDisabled(popup), [true, true, true], 'the routes wait for the build');
+  assert.match((await reportOf(popup)).preview, /^Site: reported\.test$/m, 'the older text still shows');
+  await releaseBuilds();
+  await waitForPreview(popup, /^Site: \(not included\)$/);
+  assert.deepEqual(await routesDisabled(popup), [false, false, false]);
+  await popup.click('#btnReportCopy');
+  await until('the text is copied', async () => (await popup.evaluate(() => window.copied)) !== report.preview);
+  const copied = await popup.evaluate(() => window.copied);
+  assert.match(copied, /^Site: \(not included\)$/m);
+  assert.equal(copied.includes('reported.test'), false, copied);
+  // A build that gets no answer leaves the preview saying so, and nothing to send until a
+  // build lands again.
+  await failMessages(['BUILD_REPORT']);
+  await popup.check('#reportSite');
+  await waitForPreview(popup, /^The preview could not be updated\. Change a box or the text to try again\.$/);
+  assert.deepEqual(await routesDisabled(popup), [true, true, true], 'nothing to send after a failed build');
+  await failNothing();
+  await popup.uncheck('#reportNames');
+  await waitForPreview(popup, /^by (?:category|rule): [^\n]*\n```$/);
+  await popup.check('#reportNames');
+  await waitForPreview(popup, /^Cookie names \(2\):\n_fbp\n_gcl_au\n```$/);
+  // The same text again, but for the times: its last event is the state now, as of each build.
+  const untimed = (text) => text.replace(/^\+\S+ /gm, '');
+  const before = report.preview;
+  report = await reportOf(popup);
+  assert.equal(untimed(report.preview), untimed(before), 'the same text again');
+  assert.deepEqual(await routesDisabled(popup), [false, false, false]);
+
   await popup.evaluate(() => {
     navigator.clipboard.writeText = () => Promise.reject(new DOMException('Write permission denied.', 'NotAllowedError'));
   });
@@ -904,6 +971,27 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   assert.equal(sent[0].method, 'POST');
   assert.ok(sent[0].body.includes('Broken site report') && sent[0].body.includes('Site: reported.test'), 'the form sends the report');
   assert.deepEqual(asked, [], 'the popup itself asked nothing of the network');
+
+  // A long report with apostrophes (F2): the issue form's URL, as Chrome asks for it, is 6,000
+  // characters at most. Chrome writes ' in a query as %27, and the link carries it so already.
+  assert.equal(await popup.evaluate(() => new URL("https://github.com/?a='").href), 'https://github.com/?a=%27');
+  const long = `${'é'.repeat(9)}'`.repeat(100);
+  await popup.fill('#reportWhat', long);
+  await waitForPreview(popup, /^What happened:\né{9}'/);
+  outside.length = 0;
+  await popup.click('#btnReportGithub');
+  const longOpened = nextPage(/^https:\/\/github\.com\//);
+  await answer(popup, 'Continue to GitHub');
+  const longIssue = await longOpened;
+  t.after(() => longIssue.close());
+  await until('the long issue form is asked for', async () => outsideTo(ISSUE_FORM).length > 0);
+  const longUrl = outsideTo(ISSUE_FORM)[0].url;
+  t.diagnostic(`F2: the issue form's URL, as Chrome asked for it, is ${longUrl.length} characters`);
+  assert.ok(longUrl.length <= 6000, `the URL is ${longUrl.length} characters`);
+  assert.equal(longUrl.includes("'"), false);
+  const longParams = Object.fromEntries(new URL(longUrl).searchParams);
+  assert.equal(longParams['what-happened'], long, 'what happened is whole');
+  assert.ok(longParams.diagnostics.endsWith('[truncated]'), longParams.diagnostics.slice(-40));
 });
 
 test('popup-broken-flow (F3): while the reported tab is fullscreen, GitHub and the contact form each open in the background, and the tab stays fullscreen', { timeout: 90000 }, async (t) => {
@@ -936,6 +1024,34 @@ test('popup-broken-flow (F3): while the reported tab is fullscreen, GitHub and t
   assert.equal(await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId), true, 'the reported tab stays in front');
   assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), true, 'the tab stays fullscreen');
   assert.ok((await reasonsFor(tabId)).includes('live-session'), 'the hold stays');
+});
+
+// D-19: an incognito tab's report is shown only in incognito contexts, and Cookie Jar's own
+// form would open in a regular window. This browser cannot run Cookie Jar in incognito, so the
+// worker's BUILD_REPORT says the tab is incognito, as it does for a tab there (the worker's own
+// refusal: report-wiring and incognito-state).
+test('popup-broken-flow (D-19): for an incognito tab the report offers Open on GitHub and Copy, and says why it does not offer Send privately', { timeout: 90000 }, async (t) => {
+  const site = 'quiet.test';
+  t.after(() => resume(site));
+  t.after(() => failNothing());
+  const { page } = await openPage(t, site, '/plain.html', { settled: false });
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await asIncognito();
+  await openReport(popup);
+  assert.deepEqual([await popup.locator('#btnReportPrivate').isVisible(), await popup.locator('#reportPrivateNote').isVisible()],
+    [false, true]);
+  assert.equal(await popup.locator('#reportPrivateNote').textContent(),
+    "Send privately isn't available in incognito, because Cookie Jar's form opens in a regular window.");
+  const controls = await controlsOf(popup);
+  for (const control of ['button: Open on GitHub', 'button: Copy']) assert.ok(controls.includes(control), `${control} in ${JSON.stringify(controls)}`);
+  assert.equal(controls.includes('button: Send privately'), false, JSON.stringify(controls));
+  // At 400×300 the line wraps: nothing in the sheet reaches past the popup's width.
+  await popup.setViewportSize({ width: 400, height: 300 });
+  const past = await popup.evaluate(() => [...document.querySelectorAll('#reportSheet *')]
+    .filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > document.scrollingElement.clientWidth + 0.5)
+    .map((el) => el.id || el.className || el.tagName));
+  assert.deepEqual(past, []);
 });
 
 test('popup-typing-note: a banner left alone because the person was typing says so', { timeout: 90000 }, async (t) => {
@@ -1491,7 +1607,7 @@ async function tabStops(popup) {
   });
 }
 
-test('popup-states (G5): every switch and button has a name, focus follows the order on screen, each ⓘ opens on focus and on click, and at 400×300 nothing scrolls sideways', { timeout: 90000 }, async (t) => {
+test('popup-states (G5): every switch and button has a name, focus follows the order on screen, each ⓘ opens on focus and on click, at 400×300 nothing scrolls sideways, and the report sheet keeps focus in it', { timeout: 90000 }, async (t) => {
   const site = 'a-rather-long-site-name.test';
   t.after(() => resume(site));
   const { page } = await openPage(t, site, '/plain.html', { settled: false });
@@ -1585,6 +1701,38 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
     'button: Open on GitHub', 'button: Send privately', 'button: Copy']) {
     assert.ok(sheetControls.includes(control), `${control} in ${JSON.stringify(sheetControls)}`);
   }
+
+  // Focus stays in the sheet: what it covers is inert, out of reach of Tab and of a screen
+  // reader. Tab past Copy, and Shift+Tab past Back, go round the sheet's own controls, by way
+  // of the browser's own (the page's body), never to a control behind it.
+  for (const hidden of ['button: Open full page', 'button: Something broken?', 'button: Done']) {
+    assert.equal(sheetControls.includes(hidden), false, `${hidden} is behind the sheet: ${JSON.stringify(sheetControls)}`);
+  }
+  const focusIn = () => popup.evaluate(() => {
+    const el = document.activeElement;
+    if (!el || el === document.body) return 'body';
+    return `${document.getElementById('reportSheet').contains(el) ? 'sheet' : 'behind'}:${el.id || el.className || el.tagName}`;
+  });
+  for (const [from, key] of [['btnReportCopy', 'Tab'], ['btnReportBack', 'Shift+Tab']]) {
+    await popup.focus(`#${from}`);
+    const stops = [];
+    for (let i = 0; i < 12; i++) {
+      await popup.keyboard.press(key);
+      stops.push(await focusIn());
+    }
+    assert.deepEqual(stops.filter((stop) => stop.startsWith('behind:')), [], `${key} from ${from}: ${stops.join(', ')}`);
+    assert.ok(stops.includes(`sheet:${from}`), `${key} goes round to ${from} again: ${stops.join(', ')}`);
+  }
+  // Back: focus goes back to Report this site, nothing stays inert, and the sheet behind works
+  // again: Tab reaches its Done, which closes it.
+  await popup.click('#btnReportBack');
+  assert.equal(await focusedId(popup), 'btnSheetReport');
+  assert.equal(await popup.evaluate(() => document.querySelectorAll('[inert]').length), 0);
+  await popup.keyboard.press('Tab');
+  assert.equal(await focusedId(popup), 'btnSheetDone');
+  await popup.keyboard.press('Enter');
+  await popup.locator('#brokenSheet').waitFor({ state: 'hidden' });
+  assert.equal(await focusedId(popup), 'btnBroken');
 });
 
 // ── G4 ───────────────────────────────────────────────────────────────────

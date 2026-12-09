@@ -704,37 +704,62 @@ byId('btnSheetDone').addEventListener('click', closeSheet);
 // A non-modal sheet over "Something broken?": the report's exact text, as the worker
 // builds it (BUILD_REPORT), built again at each change of its boxes or text. Nothing leaves
 // the browser until the person picks a route: Open on GitHub (after a second step), Send
-// privately (the full page's contact form, filled in) or Copy, each with the text the
-// preview shows. Back or Escape returns.
+// privately (the full page's contact form, filled in; not from an incognito tab, D-19) or
+// Copy. A route waits, disabled, for the text built for the boxes as they show, and sends
+// that build's text and nothing else: after a build fails, there is none to send (F5).
+// While the sheet shows, what it covers is inert, out of reach of Tab and of a screen
+// reader, all but the question it may ask (CookieJarAsk). Back or Escape returns.
 const reportSheet = byId('reportSheet');
-let lastBuild = Promise.resolve(null); // the latest BUILD_REPORT's: only its reply shows
+const ROUTES = ['btnReportGithub', 'btnReportPrivate', 'btnReportCopy'];
+let builds = 0; // BUILD_REPORTs asked for: only the latest one's reply shows
+let built = null; // {reply, asked} of the latest build, once it shows
 
-// The report as the boxes and the text say now: shown, and resolved with; null when a
-// later build takes its place, or the worker does not answer.
+// The choices the report is built with, as the sheet shows them now.
+const choices = () => ({
+  includeSite: byId('reportSite').checked,
+  includeNames: byId('reportNames').checked,
+  whatHappened: byId('reportWhat').value,
+});
+
+// The report as the boxes and the text say now: shown, the routes on again, and resolved
+// with; null when a later build takes its place, or the worker does not answer: the sheet
+// says the preview could not be updated (or, before it shows, a toast that nothing
+// answered), and the routes stay off.
 function buildReport() {
-  const build = bg({
-    type: 'BUILD_REPORT', tabId, includeSite: byId('reportSite').checked,
-    includeNames: byId('reportNames').checked, whatHappened: byId('reportWhat').value,
-  }).then((reply) => {
-    if (build !== lastBuild) return null;
-    if (!reply) toast(NO_REPLY);
-    else byId('reportPreview').textContent = reply.text;
-    return reply || null;
+  const n = ++builds;
+  const asked = choices();
+  built = null;
+  for (const id of ROUTES) byId(id).disabled = true;
+  return bg({ type: 'BUILD_REPORT', tabId, ...asked }).then((reply) => {
+    if (n !== builds) return null;
+    if (!reply) {
+      if (reportSheet.open) byId('reportPreview').textContent = 'The preview could not be updated. Change a box or the text to try again.';
+      else toast(NO_REPLY);
+      return null;
+    }
+    byId('reportPreview').textContent = reply.text;
+    built = { reply, asked };
+    for (const id of ROUTES) byId(id).disabled = false;
+    return reply;
   });
-  lastBuild = build;
-  return build;
 }
 
-// The fields of the text the preview shows, once the latest build shows (a build started
-// meanwhile is waited for too); null when the worker gave none.
-async function previewed() {
-  let build;
-  do { build = lastBuild; await build; } while (build !== lastBuild);
-  return (await build)?.fields ?? null;
+// The build the preview shows, when it is for the choices the sheet shows; else null.
+function current() {
+  const now = choices();
+  return built && Object.keys(now).every((key) => now[key] === built.asked[key]) ? built.reply : null;
+}
+
+// What the sheet covers: inert while it shows (on), all but the question's sheet.
+function cover(on) {
+  for (const el of reportSheet.parentElement.children) {
+    if (el !== reportSheet && el.id !== 'askSheet') el.inert = on;
+  }
 }
 
 // The site's box starts ticked for a public site only: a local or private host is left
-// out unless the person ticks it (F7). With no site, there is no box.
+// out unless the person ticks it (F7). With no site, there is no box. From an incognito
+// tab, Send privately is not offered, and a line says why (D-19).
 byId('btnSheetReport').addEventListener('click', async () => {
   byId('reportSite').checked = false;
   byId('reportNames').checked = false;
@@ -744,7 +769,10 @@ byId('btnSheetReport').addEventListener('click', async () => {
   byId('reportSiteRow').classList.toggle('hidden', !first.site);
   byId('reportSiteLabel').textContent = first.site ? `Include the site (${first.site})` : '';
   byId('reportSite').checked = Boolean(first.site) && first.isPublic;
+  byId('btnReportPrivate').classList.toggle('hidden', first.incognito === true);
+  byId('reportPrivateNote').classList.toggle('hidden', first.incognito !== true);
   if (byId('reportSite').checked && !await buildReport()) return;
+  cover(true);
   reportSheet.show();
   byId('reportPreview').focus();
 });
@@ -754,6 +782,7 @@ byId('reportWhat').addEventListener('input', buildReport);
 
 function closeReport() {
   reportSheet.close();
+  cover(false);
   byId('btnSheetReport').focus();
 }
 byId('btnReportBack').addEventListener('click', closeReport);
@@ -766,25 +795,27 @@ async function openReport(route, fields) {
 
 // GitHub only after the second step says the report becomes a public issue (D-16).
 byId('btnReportGithub').addEventListener('click', async () => {
-  const fields = await previewed();
-  if (!fields) return;
+  const reply = current();
+  if (!reply) return;
   const answer = await CookieJarAsk.ask('This becomes a public issue under your GitHub account.', [
     { label: 'Continue to GitHub', value: 'github', main: true },
     { label: 'Back', value: null },
   ]);
-  if (answer === 'github') await openReport('github', fields);
+  if (answer === 'github') await openReport('github', reply.fields);
 });
 
 byId('btnReportPrivate').addEventListener('click', async () => {
-  const fields = await previewed();
-  if (fields) await openReport('private', fields);
+  const reply = current();
+  if (reply) await openReport('private', reply.fields);
 });
 
 // Copy, from the click. Where the clipboard refuses, the preview's text is selected instead.
 byId('btnReportCopy').addEventListener('click', async () => {
+  const reply = current();
+  if (!reply) return;
   const preview = byId('reportPreview');
   try {
-    await navigator.clipboard.writeText(preview.textContent);
+    await navigator.clipboard.writeText(reply.text);
     toast('Copied.');
   } catch {
     preview.focus();

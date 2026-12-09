@@ -110,9 +110,10 @@
     </div>
   </dialog>
 
-  <!-- ══ "Report this site" sheet (non-modal, over the one above): the report's exact text,
-         as the worker builds it (BUILD_REPORT). Nothing leaves the browser until the person
-         picks a route: Open on GitHub (after a second step), Send privately or Copy. ══ -->
+  <!-- ══ "Report this site" sheet (non-modal, over the one above, which it makes inert while
+         it shows): the report's exact text, as the worker builds it (BUILD_REPORT). Nothing
+         leaves the browser until the person picks a route: Open on GitHub (after a second
+         step), Send privately (not for an incognito tab: the line says why) or Copy. ══ -->
   <dialog class="settings-overlay report-sheet" id="reportSheet" aria-labelledby="reportTitle">
     <div class="settings-inner report-inner">
       <div class="report-head">
@@ -124,6 +125,7 @@
       <label class="report-check"><input type="checkbox" id="reportNames"><span>Include cookie names</span></label>
       <label class="report-what" for="reportWhat">What happened (optional)</label>
       <textarea class="report-what-box" id="reportWhat" rows="2" maxlength="1000"></textarea>
+      <p class="report-note hidden" id="reportPrivateNote">Send privately isn't available in incognito, because Cookie Jar's form opens in a regular window.</p>
     </div>
     <div class="settings-footer report-buttons">
       <button type="button" class="btn btn-save" id="btnReportGithub">Open on GitHub</button>

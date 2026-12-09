@@ -7,7 +7,9 @@
 // version, whatHappened, diagnostics}.
 // - The site is a registrable domain or an IP address, as CookieJarSite.siteOf gives it, and
 //   only when the person leaves it ticked; anything else in its place (a URL, a path) is left
-//   out. No path, query or cookie value is ever read.
+//   out. No path, query or cookie value is ever read. Left out, nothing else names it either
+//   (F3): an engine rule limited to certain sites shows as "site-specific rule", and so does
+//   one, or a cookie name ("site-specific name"), with the site in its name (namesSite).
 // - The diagnostics are plain text: the events, each with its time since the first; then the
 //   deletions of the last 10 minutes, by category and by rule; then, only when the person
 //   ticks the box, at most 40 cookie names, last. Each name is reduced to [A-Za-z0-9_.-] and
@@ -15,8 +17,8 @@
 //   characters become '-'), so nothing in the diagnostics can close their code block or
 //   start a line of markdown.
 // textOf gives the text the preview shows, and Copy and the private route carry; buildUrl
-// the link to the GitHub issue form, 6,000 characters at most as opened, the diagnostics cut
-// first, then what happened, each ending in "[truncated]".
+// the link to the GitHub issue form, 6,000 characters at most as the browser opens it, the
+// diagnostics cut first, then what happened, each ending in "[truncated]".
 const CookieJarReport = (() => {
   const ISSUE_URL = 'https://github.com/jonathannnty/cookie-jar/issues/new?template=broken-site.yml';
   // The link's length at most, as opened (encoded).
@@ -28,6 +30,9 @@ const CookieJarReport = (() => {
   const TRUNCATED = '[truncated]';
   const NOT_INCLUDED = '(not included)';
   const NOT_GIVEN = '(not given)';
+  // What a rule or a cookie name that would name a site left out shows as.
+  const SITE_RULE = 'site-specific rule';
+  const SITE_NAME = 'site-specific name';
   // A site as CookieJarSite.siteOf gives one: a host name, or an IPv4 or IPv6 address.
   const SITE_SHAPE = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|[0-9a-f:.]+)$/i;
   const MAX_SITE = 253;
@@ -77,15 +82,35 @@ const CookieJarReport = (() => {
     return `+${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
   }
 
+  // Letters and digits only, in lower case: how a name is compared with a site, whatever the
+  // case and separators of either.
+  const squash = (value) => (typeof value === 'string' ? value.toLowerCase().replace(/[^a-z0-9]+/g, '') : '');
+
+  // Whether a name has the site in it: the site's registrable domain, or that domain's first
+  // label, whatever the case and separators (amazon.com, Amazon and amazon-de for amazon.com).
+  function namesSite(name, site) {
+    const n = squash(name);
+    const parts = [squash(site), squash(typeof site === 'string' ? site.split('.')[0] : '')].filter(Boolean);
+    return n !== '' && parts.some((part) => n.includes(part));
+  }
+
+  // hide: what a report that leaves its site out must not name ({site, rules}, see fieldsOf),
+  // or null. Whether an engine rule names the site: a rule limited to certain sites (all of
+  // them when the engine's rules are not known), or one with the site in its name.
+  const hidesRule = (platform, hide) => Boolean(hide)
+    && (hide.rules === null || hide.rules.has(platform) || (hide.site !== null && namesSite(platform, hide.site)));
+
   // An event's line, without its time; null for an event of a kind the report does not know.
-  function eventText(event) {
+  function eventText(event, hide) {
     switch (event.kind) {
       case 'mode': {
         const reasons = list(event.reasons).slice(0, 10).map(word);
         return `mode ${word(event.mode)}, auto-reject ${event.autoReject ? 'on' : 'off'}, policy ${reasons.length ? reasons.join(' ') : 'active'}`;
       }
-      case 'engine':
-        return `engine ${word(event.platform)} ${word(event.action)}${event.why ? ` (${word(event.why)})` : ''}`;
+      case 'engine': {
+        const platform = hidesRule(event.platform, hide) ? SITE_RULE : word(event.platform);
+        return `engine ${platform} ${word(event.action)}${event.why ? ` (${word(event.why)})` : ''}`;
+      }
       case 'auto-pause':
         return `auto-pause ${word(event.reason)}`;
       default:
@@ -108,25 +133,27 @@ const CookieJarReport = (() => {
   }
 
   // The names to list: the 40 seen last, each once, sanitised (one that reduces to nothing
-  // is left out), in order of their characters.
-  function namesOf(names) {
+  // is left out), in order of their characters. With hide, one with the site in it shows as
+  // "site-specific name", once.
+  function namesOf(names, hide) {
     const newest = list(names).filter(isObject).map((entry, i) => ({ name: sanitiseName(entry.name), at: timeOf(entry.at), i }))
       .filter((entry) => entry.name)
       .sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || b.i - a.i);
     const shown = [];
     for (const { name } of newest) {
       if (shown.length >= MAX_NAMES) break;
-      if (!shown.includes(name)) shown.push(name);
+      const listed = hide && hide.site !== null && namesSite(name, hide.site) ? SITE_NAME : name;
+      if (!shown.includes(listed)) shown.push(listed);
     }
     return shown.sort();
   }
 
-  // The diagnostics as plain text.
-  function diagnosticsText(diagnostics, includeNames) {
+  // The diagnostics as plain text; hide as for eventText.
+  function diagnosticsText(diagnostics, includeNames, hide) {
     const d = isObject(diagnostics) ? diagnostics : {};
     const lines = [];
     const events = list(d.events).filter(isObject)
-      .map((event) => ({ text: eventText(event), at: timeOf(event.at) })).filter((event) => event.text);
+      .map((event) => ({ text: eventText(event, hide), at: timeOf(event.at) })).filter((event) => event.text);
     if (events.length) {
       const first = events.find((event) => event.at !== null);
       lines.push('Events (time since the first):');
@@ -147,7 +174,7 @@ const CookieJarReport = (() => {
       lines.push('Deleted cookies in the last 10 minutes: none');
     }
     if (includeNames) {
-      const names = namesOf(d.names);
+      const names = namesOf(d.names, hide);
       if (names.length) lines.push(`Cookie names (${names.length}):`, ...names);
       else lines.push('Cookie names: none');
     }
@@ -160,14 +187,21 @@ const CookieJarReport = (() => {
     return Array.from(text.replace(/\r\n?/g, '\n')).slice(0, MAX_WHAT).join('').trim();
   }
 
-  // The report's fields. options: {site (a registrable domain, or null to leave it out),
-  // version, whatHappened, includeNames}.
+  // The report's fields. options: {site (the tab's registrable domain, or null for none),
+  // includeSite (false leaves the site out; it is in unless said), siteRules (the names of the
+  // engine's rules limited to certain sites; null when they are not known), version,
+  // whatHappened, includeNames}. With the site left out, nothing names it (hidesRule, namesOf).
   function fieldsOf(diagnostics, options = {}) {
     const whatHappened = whatOf(options.whatHappened);
+    const leftOut = options.includeSite === false;
+    const hide = leftOut ? {
+      site: typeof options.site === 'string' ? options.site : null,
+      rules: options.siteRules == null ? null : new Set(options.siteRules),
+    } : null;
     return {
-      ...headOf(options),
+      ...headOf(leftOut ? { ...options, site: null } : options),
       whatHappened: whatHappened || NOT_GIVEN,
-      diagnostics: diagnosticsText(diagnostics, options.includeNames === true),
+      diagnostics: diagnosticsText(diagnostics, options.includeNames === true, hide),
     };
   }
 
@@ -200,8 +234,10 @@ const CookieJarReport = (() => {
     return textOf(fieldsOf(diagnostics, options));
   }
 
-  // A value as the link carries it. Lone surrogates become U+FFFD first, so encoding never throws.
-  const encode = (value) => encodeURIComponent(text(value).toWellFormed());
+  // A value as the link carries it, and as the browser opens it: Chrome writes ' in a query as
+  // %27 (the WHATWG special-query percent-encode set), so the link does too, and its length is
+  // the length opened. Lone surrogates become U+FFFD first, so encoding never throws.
+  const encode = (value) => encodeURIComponent(text(value).toWellFormed()).replace(/'/g, '%27');
 
   function linkOf(f, whatHappened, diagnostics) {
     const params = [['title', f.title], ['site', f.site], ['version', f.version], ['what-happened', whatHappened], ['diagnostics', diagnostics]];

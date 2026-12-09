@@ -305,10 +305,10 @@ const CJCookies = (() => {
   // the source of the removal that took it; on the badge of each tab of the cookie's store
   // (regular tabs for '0', incognito ones otherwise) whose top site, or one of whose frame
   // sites, is the cookie's site, one refresh per tab (showDeleted joins them), and in that
-  // tab's report diagnostics, by category and rule, with its name (CJReport); as Cookie
-  // Jar's action on each such tab whose top site it is, outside analytics and advertising
-  // (F2), once per tab; and in the stats of its store, with the site of its own domain
-  // (CJStats, which writes them later).
+  // tab's report diagnostics, by category and rule, with its name, for the tab's top site
+  // (CJReport); as Cookie Jar's action on each such tab whose top site it is, outside
+  // analytics and advertising (F2), once per tab; and in the stats of its store, with the
+  // site of its own domain (CJStats, which writes them later).
   async function count(deleted) {
     if (!deleted.length) return;
     for (const { cookie, source } of deleted) {
@@ -328,7 +328,7 @@ const CJCookies = (() => {
         if (Boolean(tab.incognito) !== incognito || !site) continue;
         if (sites.get(tab.id).has(site)) {
           showDeleted(tab.id, 1);
-          CJReport.deleted(tab.id, { category, rule, name: cookie.name });
+          CJReport.deleted(tab.id, { category, rule, name: cookie.name, site: topSiteOf(tab, records) });
         }
         if (!NOT_ACTED.has(category) && topSiteOf(tab, records) === site) acted.set(tab.id, site);
       }

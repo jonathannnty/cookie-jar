@@ -1,7 +1,8 @@
 // The broken-site report (CookieJarReport, utils/report.js; spec 5.10, stories F3, F7, M7): its
 // text in a fixed order (site, version, what happened, diagnostics), the diagnostics in a
-// fenced text block, only the registrable domain, cookie names only when ticked and never a
-// value, and the GitHub link that pre-fills the issue form's fields, 6,000 characters at most.
+// fenced text block, only the registrable domain, nothing that names the site when it is left
+// out, cookie names only when ticked and never a value, and the GitHub link that pre-fills the
+// issue form's fields, 6,000 characters at most as the browser opens it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadScripts } from './helpers/load.js';
@@ -220,6 +221,105 @@ test('F7: intranet, wiki.acme.internal, 10.20.30.40, [fd00::1] and nas.local nev
     assert.equal(ticked.site, site, host);
     assert.equal(ticked.title, `Broken site: ${site}`);
     assert.ok(R.textOf(ticked).includes(`Site: ${site}`));
+  }
+});
+
+// F3's Must, "The site appears only while its box stays ticked": with the site left out,
+// nothing in the report names it. An engine rule the engine's own data limits to certain sites
+// (its run context has a URL pattern) shows as "site-specific rule", and so does one whose name
+// has the site in it: its registrable domain or that domain's first label, whatever the case
+// and separators. A cookie name with the site in it shows as "site-specific name". A rule for
+// every site, such as onetrust, shows as it is.
+test('F1: with the site left out, amazon.com, Amazon and amazon-de never appear for amazon.com, nor a rule limited to certain sites; onetrust does', () => {
+  const diagnostics = {
+    events: [
+      { kind: 'engine', platform: 'amazon.com', action: 'popup-found', at: T0 },
+      { kind: 'engine', platform: 'Amazon', action: 'detected', at: T0 + SEC },
+      { kind: 'engine', platform: 'amazon-de', action: 'opt-out', at: T0 + 2 * SEC },
+      { kind: 'engine', platform: 'tumblr-com', action: 'detected', at: T0 + 3 * SEC },
+      { kind: 'engine', platform: 'onetrust', action: 'popup-found', at: T0 + 4 * SEC },
+    ],
+    counts: [{ at: T0, byCategory: { tracking: 3 }, byRule: { mode: 3 } }],
+    names: [{ name: 'session-id-AMAZON', at: T0 }, { name: 'ad_amazon_de', at: T0 }, { name: '_fbp', at: T0 }],
+  };
+  // tumblr-com stands for a rule the engine's data limits to certain sites.
+  const left = { site: 'amazon.com', includeSite: false, siteRules: ['tumblr-com'], version: '1.1.2', whatHappened: '', includeNames: true };
+  const fields = plain(R.fieldsOf(diagnostics, left));
+  assert.deepEqual([fields.title, fields.site], ['Broken site', '(not included)']);
+  assert.equal(fields.diagnostics, [
+    'Events (time since the first):',
+    '+0s engine site-specific rule popup-found',
+    '+1s engine site-specific rule detected',
+    '+2s engine site-specific rule opt-out',
+    '+3s engine site-specific rule detected',
+    '+4s engine onetrust popup-found',
+    'Deleted cookies in the last 10 minutes: 3',
+    'by category: tracking 3',
+    'by rule: mode 3',
+    'Cookie names (2):',
+    '_fbp',
+    'site-specific name',
+  ].join('\n'));
+  for (const [label, output] of [['text', R.textOf(fields)], ['link', decodeURIComponent(R.buildUrl(fields))]]) {
+    assert.equal(/amazon|tumblr/i.test(output), false, `${label}: ${output}`);
+    assert.ok(output.includes('engine onetrust popup-found'), `${label}: onetrust stays`);
+  }
+
+  // Ticked, the site is in the report, and the rules and names show as they are.
+  const ticked = R.textOf(R.fieldsOf(diagnostics, { ...left, includeSite: true }));
+  for (const shown of ['Site: amazon.com', 'engine amazon.com popup-found', 'engine Amazon detected', 'engine tumblr-com detected', '\nsession-id-AMAZON\n']) {
+    assert.ok(ticked.includes(shown), `${shown} in ${ticked}`);
+  }
+
+  // The first label is enough, whatever the case and separators: amazon.co.uk's amazon, and
+  // my-shop.de's my-shop in MyShop, my_shop.de and myshop-cmp.
+  const uk = R.fieldsOf(diagnostics, { ...left, site: 'amazon.co.uk' }).diagnostics;
+  assert.equal(/amazon/i.test(uk), false, uk);
+  const shop = {
+    events: ['MyShop', 'my_shop.de', 'myshop-cmp', 'onetrust'].map((platform, i) => ({ kind: 'engine', platform, action: 'detected', at: T0 + i })),
+    counts: [],
+    names: [],
+  };
+  const shopText = R.fieldsOf(shop, { ...left, site: 'my-shop.de', siteRules: [] }).diagnostics;
+  assert.equal((shopText.match(/engine site-specific rule detected/g) || []).length, 3, shopText);
+  assert.ok(shopText.includes('engine onetrust detected'), shopText);
+
+  // When the engine's rules cannot be read, no rule can be told apart: none is named.
+  const unknown = R.fieldsOf(diagnostics, { ...left, siteRules: null }).diagnostics;
+  assert.equal(/amazon|tumblr|onetrust/i.test(unknown), false, unknown);
+  assert.equal((unknown.match(/engine site-specific rule/g) || []).length, 5, unknown);
+});
+
+// The cap is for the URL as the browser opens it. Chrome writes ' in a query as %27 (the
+// WHATWG special-query percent-encode set), so the link carries it that way already: the URL
+// opened is the link itself.
+test("F2: the link is at most 6,000 characters as the browser opens it, with apostrophes in what happened and in the diagnostics", () => {
+  const made = plain(R.fieldsOf(DIAGNOSTICS, OPTIONS));
+  const cases = [
+    // Both long: the diagnostics are cut at a line; what happened stays whole.
+    { whatHappened: "It's broken, I can't pay. ".repeat(38), diagnostics: "it's\n".repeat(2000), cut: 'diagnostics' },
+    // What happened too long even alone: the diagnostics go, and it is cut too.
+    { whatHappened: "'".repeat(2500), diagnostics: "it's\n".repeat(10), cut: 'both' },
+    // Short enough as opened: whole.
+    { whatHappened: "'".repeat(1000), diagnostics: made.diagnostics, cut: 'none' },
+  ];
+  for (const { whatHappened, diagnostics, cut } of cases) {
+    const link = R.buildUrl({ ...made, whatHappened, diagnostics });
+    const opened = new URL(link).href;
+    assert.ok(opened.length <= 6000, `${cut}: ${opened.length} characters as opened`);
+    assert.equal(opened, link, `${cut}: the browser opens the link as it is`);
+    assert.equal(link.includes("'"), false, cut);
+    const params = paramsOf(link);
+    if (cut === 'none') assert.deepEqual([params['what-happened'], params.diagnostics], [whatHappened, diagnostics]);
+    if (cut === 'diagnostics') {
+      assert.equal(params['what-happened'], whatHappened);
+      assert.ok(params.diagnostics.endsWith('\n[truncated]'), params.diagnostics.slice(-30));
+      assert.ok(opened.length > 5900, `${opened.length} characters: no more is cut than needed`);
+    }
+    if (cut === 'both') {
+      assert.equal(params.diagnostics, '[truncated]');
+      assert.ok(params['what-happened'].endsWith('\n[truncated]'), params['what-happened'].slice(-30));
+    }
   }
 });
 

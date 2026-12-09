@@ -124,7 +124,8 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 // follows it (CJTabs.onTopCommit), a sign-in URL holds its site (CJHolds), the tab's
 // breakage window hears of it (CJBreakage), and the old page's live-session reports end
 // with it (CJLive). The tab's visit follows its page: a site it leaves as its last tab
-// has its analytics IDs judged again (CJVisits). A page back from the back/forward cache
+// has its analytics IDs judged again (CJVisits). A page of another site starts the tab's
+// report diagnostics over (CJReport). A page back from the back/forward cache
 // is restored (CJEngine.onRestore). A sub-frame's site joins the record's frame sites
 // (CJTabs.onFrameCommit). All are called before anything is awaited, so their writes
 // queue on the writer in the order the commits came: a page's top commit and its frames'
@@ -133,6 +134,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   await CJState.ready;
   CJCookies.onNavigationCommitted(details);
+  CJReport.onTopCommit(details);
   const frameSite = CJTabs.onFrameCommit(details);
   const holding = CJHolds.onCommitted(details);
   const breaking = CJBreakage.onCommitted(details);

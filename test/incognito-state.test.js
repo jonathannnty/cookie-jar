@@ -482,9 +482,10 @@ test('incognito visits go with the last incognito window', async () => {
 });
 
 // The broken-site report (CJReport): the diagnostics are per tab and go with the tab, which
-// covers incognito tabs; the private route's draft made from an incognito tab's report carries
-// incognito: true and goes with the last incognito window. A regular tab's draft stays.
-test('an incognito report draft goes with the last incognito window; a regular one stays', async () => {
+// covers incognito tabs. The private route is not taken for an incognito tab (D-19): no draft
+// is made. A draft marked incognito all the same (the safeguard of task-21-additions item 1)
+// goes with the last incognito window; a regular tab's draft stays.
+test('an incognito tab makes no report draft, a draft marked incognito goes with the last incognito window, and a regular one stays', async () => {
   const clock = createClock();
   const chrome = createChrome({ clock });
   chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
@@ -517,14 +518,19 @@ test('an incognito report draft goes with the last incognito window; a regular o
   };
 
   // What happened in each tab, kept per tab.
-  for (const tabId of [1, 2, 3]) bg.get('CJReport').record(tabId, { kind: 'auto-pause', reason: 'auto-reloads' });
+  for (const tabId of [1, 2, 3]) bg.get('CJReport').record(tabId, { kind: 'auto-pause', reason: 'auto-reloads' }, `site${tabId}.test`);
   await clock.advance(5000);
   assert.deepEqual(Object.keys(diagnostics()).sort(), ['1', '2', '3']);
 
-  // From incognito tab 2: the draft says so.
-  const incognitoText = await sendPrivately(2);
+  // From incognito tab 2 the private route is refused, and no draft is stored.
+  const built = await message({ type: 'BUILD_REPORT', tabId: 2, includeSite: true, includeNames: false, whatHappened: '' });
+  assert.equal(built.incognito, true);
+  assert.deepEqual(await message({ type: 'OPEN_REPORT', tabId: 2, route: 'private', fields: built.fields }), { ok: false });
+  assert.equal(draft(), undefined);
+  // A draft marked incognito all the same, as none is made now: the safeguard.
+  const incognitoText = built.text;
   assert.ok(incognitoText.includes('Site: site2.test'));
-  assert.deepEqual(draft(), { text: incognitoText, at: clock.now(), incognito: true });
+  chrome._.storage.session.reportDraft = { text: incognitoText, at: clock.now(), incognito: true };
 
   // One incognito window closes, another is still open: tab 2's diagnostics go with it, the draft stays.
   await closeWindow(2, 2);

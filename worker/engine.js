@@ -61,11 +61,30 @@ const CJEngine = (() => {
     return { url, top, decision: await CJPolicy.forFrame(sender.tab.id, url, hint) };
   }
 
+  // The site of the tab's page a document's message is about, for the tab's report: a top
+  // frame's own (a message it sent as the tab moved on names the page it came from); a
+  // sub-frame's, the tab's as Chrome sent it with the message.
+  const pageSiteOf = (sender) => CookieJarSite.siteOf(sender.frameId === 0 ? urlOf(sender) : sender.tab.url);
+
   // What the engine reported or Cookie Jar decided in a document, for the tab's report
   // (CJReport): not while its page is prerendering.
   function note(sender, platform, action, why) {
     if (sender.documentLifecycle === 'prerender') return;
-    CJReport.record(sender.tab.id, { kind: 'engine', platform, action, ...(why ? { why } : {}) });
+    CJReport.record(sender.tab.id, { kind: 'engine', platform, action, ...(why ? { why } : {}) }, pageSiteOf(sender));
+  }
+
+  // The names of the engine's rules limited to certain sites, for a report that leaves its
+  // site out (CJReport.build): a compact rule whose run context has a URL pattern (rule[3]),
+  // as the engine itself tells a site-specific rule from a generic one (findCmp). The rules in
+  // its own code have none. null when the rules cannot be read.
+  let siteRuleNames = null;
+  async function siteRules() {
+    try {
+      if (!siteRuleNames) siteRuleNames = new Set((await loadRules()).r.filter((rule) => rule[3]).map((rule) => rule[1]));
+      return siteRuleNames;
+    } catch (_) {
+      return null;
+    }
   }
 
   // The engine runs in the top frame, and in a sub-frame only where one of its
@@ -75,7 +94,7 @@ const CJEngine = (() => {
   // for the tab's report (CJReport), ahead of what the engine reports there.
   async function onInit(sender) {
     const { url, top, decision } = await policyFor(sender);
-    if (top && sender.documentLifecycle !== 'prerender') await CJReport.recordMode(sender.tab.id, decision);
+    if (top && sender.documentLifecycle !== 'prerender') await CJReport.recordMode(sender.tab.id, decision, CookieJarSite.siteOf(url));
     const compact = self.autoconsentFilterCompactRules(await loadRules(), { url, mainFrame: top });
     const enabled = decision.mode === 'active'
       && (top || compact.r.length > 0 || CookieJarEngineConfig.isSourcepointFrameUrl(url));
@@ -164,10 +183,11 @@ const CJEngine = (() => {
     if (!why && await typingSeen(tabId)) why = 'typing';
     // A pause, or auto-reject turned off, may have landed during the input check.
     if (!why) why = await standDownWhy(tabId, doc.url);
-    // For the tab's report (CJReport): the banner's platform, what was decided, and why.
+    // For the tab's report (CJReport): the banner's platform, what was decided, and why, on
+    // the page the record shows (its site not known when the record has none).
     const decided = (action, reason) => CJReport.record(tabId, {
       kind: 'engine', platform: doc.engine && doc.engine.cmp, action, ...(reason ? { why: reason } : {}),
-    });
+    }, record.topSite ?? undefined);
     if (why) {
       await CJTabs.recordDecision(tabId, documentId, 'left-alone', why);
       decided('left-alone', why);
@@ -310,5 +330,5 @@ const CJEngine = (() => {
     }
   }
 
-  return { TYPES, handle, onPopupFound, decide, beforeAction, onPageEvent, onRestore };
+  return { TYPES, handle, onPopupFound, decide, beforeAction, onPageEvent, onRestore, siteRules };
 })();
