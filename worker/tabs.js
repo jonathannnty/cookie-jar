@@ -694,6 +694,28 @@ const CJTabs = (() => {
     await refreshTitle(tabId, { force: true });
   }
 
+  // "Forget Cookie Jar's history" (FORGET_HISTORY, CJMessages), once its writer task is done:
+  // the trips are forgotten, so every tab that shows a trip's mark (markTrip) shows its count
+  // again. A page that needs a reload (needsReload: 1.1.2's traces) keeps its mark, which is
+  // about the page it shows, not a record. One writer task writes the records once; then
+  // each badge follows. Queues on the writer, so never call it from inside a writer task.
+  // Never rejects.
+  async function unmarkTrips() {
+    let unmarked = [];
+    try {
+      unmarked = await CJState.writer.run(async () => {
+        const tabs = await CJState.get('session', KEY, {});
+        const ids = Object.keys(tabs).filter((id) => tabs[id] && tabs[id].mark && tabs[id].needsReload !== true);
+        for (const id of ids) tabs[id].mark = null;
+        if (ids.length) await chrome.storage.session.set({ [KEY]: tabs });
+        return ids.map(Number);
+      });
+    } catch (e) {
+      console.warn('Cookie Jar: could not take the trip marks off the tabs', e);
+    }
+    await Promise.all(unmarked.map((tabId) => refreshBadge(tabId)));
+  }
+
   // The tab's toolbar title (G6): "Cookie Jar: " and the words of the decision's top
   // reason, as the popup words them (CookieJarStatus.text, with the site and incognito of
   // the page the decision was made for, as the popup's status has them), or "Cookie Jar"
@@ -784,6 +806,6 @@ const CJTabs = (() => {
     getTab, getTabs, updateTab, isTopFrame, isOrTakesTop, flagPages, dropUnknown,
     recordInit, recordEngine, recordPopup, recordDecision, recordContentReady,
     onTopCommit, onFrameCommit, onActivated, showingSites, refreshFrameSites, onTabReplaced, onTabRemoved,
-    refreshBadge, addBlocked, clearBlocked, blockedCount, markTrip, refreshTitle, onTopError, onStorageChanged,
+    refreshBadge, addBlocked, clearBlocked, blockedCount, markTrip, unmarkTrips, refreshTitle, onTopError, onStorageChanged,
   };
 })();

@@ -83,6 +83,8 @@ const CJReport = (() => {
   let more = false;
   // The draft's expiry, or null.
   let draftTimer = null;
+  // Bumped by clear(): a read or a write under way then keeps and writes nothing of before it.
+  let epoch = 0;
 
   // An event as stored, at the time given; null for one of a kind not kept.
   function eventOf(event, at) {
@@ -139,16 +141,19 @@ const CJReport = (() => {
   const isEmpty = (entry) => !entry.events.length && !entry.counts.length && !entry.names.length;
 
   // The mirror, read once from storage: an entry that cannot be read is left out. A read that
-  // fails starts it empty (a report then shows less). The changes made meanwhile apply then.
+  // fails starts it empty (a report then shows less). The changes made meanwhile apply then. A
+  // read that a Forget overtook (clear) leaves the mirror as the Forget left it.
   function load() {
     if (!loading) {
+      const mine = epoch;
       loading = CJState.get('session', KEY, {}).then((stored) => {
-        written = JSON.stringify(stored);
+        if (epoch === mine) written = JSON.stringify(stored);
         return stored;
       }, (e) => {
         warn(e);
         return {};
       }).then((stored) => {
+        if (epoch !== mine) return;
         mirror = new Map();
         for (const [key, value] of Object.entries(isObject(stored) ? stored : {})) {
           const entry = /^\d+$/.test(key) ? entryFrom(value) : null;
@@ -215,13 +220,17 @@ const CJReport = (() => {
 
   // Inside a writer task: the entries of tabs no longer open go, so do counts and names older
   // than 10 minutes and the entries left empty, and the mirror is written when that changes
-  // what storage holds. Rejects when the write fails: the next change writes again.
+  // what storage holds. A Forget while it asks Chrome for the tabs (clear, called outside a
+  // writer task) leaves it nothing to write. Rejects when the write fails: the next change
+  // writes again.
   async function flush() {
     if (!mirror) return;
+    const mine = epoch;
     let open = null;
     try {
       open = new Set((await chrome.tabs.query({})).map((tab) => String(tab.id)));
     } catch (_) { /* none is taken for closed */ }
+    if (epoch !== mine) return;
     const now = CJState.now();
     for (const [key, entry] of mirror) {
       if (open && !open.has(key)) {
@@ -482,5 +491,29 @@ const CJReport = (() => {
     }
   }
 
-  return { record, recordMode, deleted, onTopCommit, onTabRemoved, build, open, takeDraft, purgeIncognito };
+  // "Forget Cookie Jar's history" (FORGET_HISTORY, CJMessages), inside its writer task: every
+  // tab's diagnostics go, in memory and in storage, and so does the draft (task-22-additions
+  // items 3 and 5). The write waiting for its 5 s goes, with the changes waiting for the
+  // mirror's read and the sites the tabs left; a read under way keeps nothing it finds (load),
+  // and a write under way writes nothing back (flush: the writer runs one before this task,
+  // one queued after it finds the mirror empty, and one outside the writer finds the epoch
+  // moved on); the draft's expiry is off. What is recorded after it starts from nothing. It
+  // queues nothing on the writer, so it may be called inside a writer task. Rejects when the
+  // removal fails.
+  async function clear() {
+    epoch += 1;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    more = false;
+    if (draftTimer !== null) clearTimeout(draftTimer);
+    draftTimer = null;
+    early = [];
+    mirror = new Map();
+    loading = Promise.resolve();
+    written = JSON.stringify({});
+    left.clear();
+    await chrome.storage.session.remove([KEY, DRAFT_KEY]);
+  }
+
+  return { record, recordMode, deleted, onTopCommit, onTabRemoved, build, open, takeDraft, purgeIncognito, clear };
 })();

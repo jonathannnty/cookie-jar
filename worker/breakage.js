@@ -5,8 +5,8 @@
 // navigation events and Cookie Jar's own actions reach the breakage rules (CookieJarBreakage)
 // as one window for each tab; a trip pauses the site automatically, in the trip's kind (PC12),
 // and takes the engine's styles off the site's pages. Here too is everything that reads or
-// ends an automatic pause: the policy's read, Turn back on, Resume, the expiry at a commit,
-// the start-up sweep, the stamp of a pause first shown, and Reset.
+// ends an automatic pause: the policy's read, the full page's list, Turn back on, Resume, the
+// expiry at a commit, the start-up sweep, the stamp of a pause first shown, Reset, and Forget.
 //
 // Storage:
 //   local autoPauses, session incognitoAutoPauses  {[site]: {standDown?, banners?}}, each
@@ -128,6 +128,31 @@ const CJBreakage = (() => {
     const stored = await CJState.get(area, pausesKey, {});
     return Object.fromEntries(Object.entries(isObject(stored) ? stored : {})
       .map(([site, pauses]) => [site, kindsOf(pauses)]).filter(([, kinds]) => Object.keys(kinds).length > 0));
+  }
+
+  // The full page's list (GET_PAUSES {detail}, CJMessages): the automatic pauses that hold now
+  // for a regular page or an incognito one (autoPauses), by site, {[site]: {auto: [{kind,
+  // reason, until, repeat}], names?}}. A pause holds as the policy holds it: with no expiry,
+  // before its expiry, or while an open tab of the store still relies on it (inForce). names:
+  // the cookie names the site's record keeps for a report, only while the site is marked
+  // "breaks repeatedly" (a repeat pause; [] when that trip touched a sign-in).
+  async function list(incognito) {
+    const inc = Boolean(incognito);
+    const { area, recordsKey } = storeOf(inc);
+    const [pauses, stored, tabs] = await Promise.all([autoPauses(inc), CJState.get(area, recordsKey, {}), CJTabs.getTabs()]);
+    const records = isObject(stored) ? stored : {};
+    const now = CJState.now();
+    const sites = {};
+    for (const [site, kinds] of Object.entries(pauses)) {
+      const auto = Object.entries(kinds).filter(([kind, pause]) => KIND_OF[pause.reason] === kind && inForce(pause, tabs, inc, site, now))
+        .map(([kind, pause]) => ({ kind, reason: pause.reason, until: typeof pause.until === 'number' ? pause.until : null, repeat: pause.repeat === true }));
+      if (!auto.length) continue;
+      sites[site] = { auto };
+      if (!auto.some((pause) => pause.repeat)) continue;
+      const kept = isObject(records[site]) && Array.isArray(records[site].names) ? records[site].names : [];
+      sites[site].names = kept.filter((name) => typeof name === 'string').slice(0, B.NAMES);
+    }
+    return sites;
   }
 
   // The sites whose cookies a stand-down automatic pause holds, in store storeId ('0' is the
@@ -462,6 +487,8 @@ const CJBreakage = (() => {
   let pending = [];
   // A drain is queued on the writer and has not taken the events yet.
   let scheduled = false;
+  // Bumped by clear(): the trips of a drain that ran before it carry nothing out after it.
+  let epoch = 0;
   // 'half|site' -> how many of its cookie deletions are queued and not yet taken in, so a set
   // that follows one is queued too (mayRoute).
   const pendingDeleted = new Map();
@@ -476,7 +503,7 @@ const CJBreakage = (() => {
 
   // Queues an event, stamped now, and a drain unless one is queued already. Resolves once the
   // drain that took it, and the style removals of its trips, are done: to the trip it made
-  // (pageVerdict), or null. Never rejects.
+  // (pageVerdict), or null (also when a Forget dropped it, or its trip: clear). Never rejects.
   function enqueue(item) {
     return new Promise((resolve) => {
       pending.push({ ...item, at: CJState.now(), resolve, result: null });
@@ -489,15 +516,24 @@ const CJBreakage = (() => {
     if (scheduled) return;
     scheduled = true;
     let taken = [];
+    let ran = epoch;
     const effects = [];
     CJState.writer.run(async () => {
       scheduled = false;
       taken = pending;
       pending = [];
+      ran = epoch;
       await drain(taken, effects);
     }).catch((e) => console.warn('Cookie Jar: could not take in breakage events', e))
-      .then(() => Promise.all(effects.map((effect) => Promise.resolve().then(effect)
-        .catch((e) => console.warn("Cookie Jar: could not take the engine's styles off a paused site", e)))))
+      .then(() => {
+        // A Forget came after the drain (clear): its trips went with it.
+        if (epoch !== ran) {
+          taken.forEach((item) => { item.result = null; });
+          return undefined;
+        }
+        return Promise.all(effects.map((effect) => Promise.resolve().then(effect)
+          .catch((e) => console.warn("Cookie Jar: could not take the engine's styles off a paused site", e))));
+      })
       .then(() => taken.forEach((item) => item.resolve(item.result)));
   }
 
@@ -901,9 +937,42 @@ const CJBreakage = (() => {
     await flushMirror();
   }
 
+  // "Forget Cookie Jar's history" (FORGET_HISTORY, CJMessages), inside its writer task:
+  // everything breakage has recorded goes, in both stores (task-22-additions items 1 and 2).
+  // In memory: the events queued and not taken yet (each resolves to null), the tabs' windows
+  // and the stores' last 2 minutes (the mirror, read again from storage by the next drain),
+  // the 20-window order (lastEvent), the tabs committed under this worker and R2(a)'s first
+  // URLs; and a drain that ran before it carries out none of its trips after it (epoch: no
+  // style removal, mark or report event). In storage: the automatic pauses and the records
+  // (local autoPauses and breakage, session incognitoAutoPauses and incognitoBreakage), and
+  // session breakageTabs and breakageRecent. So a new loop builds its evidence from nothing.
+  // It queues nothing on the writer, so it may be called inside a writer task, where no drain
+  // is under way. Rejects when a removal fails.
+  async function clear() {
+    epoch += 1;
+    const dropped = pending;
+    pending = [];
+    dropped.forEach((item) => item.resolve(null));
+    pendingDeleted.clear();
+    mirror = null;
+    written[WINDOWS_KEY] = undefined;
+    written[RECENT_KEY] = undefined;
+    dirty = false;
+    lastEvent.clear();
+    counter = 0;
+    committed.clear();
+    firstUrls.clear();
+    const regular = storeOf(false);
+    const incognito = storeOf(true);
+    await Promise.all([
+      chrome.storage[regular.area].remove([regular.pausesKey, regular.recordsKey]),
+      chrome.storage[incognito.area].remove([incognito.pausesKey, incognito.recordsKey, WINDOWS_KEY, RECENT_KEY]),
+    ]);
+  }
+
   return {
     AUTO_REASONS, onBeforeNavigate, onCommitted, onCompleted, onErrorOccurred, acted, cookieEvent, engineDone, pageVerdict,
-    onTabRemoved, onTabUpdated, autoPauses, heldSites, clearSite, turnBackOn, markShown, expireOnCommit, reset, sweep,
-    purgeIncognito,
+    onTabRemoved, onTabUpdated, autoPauses, list, heldSites, clearSite, turnBackOn, markShown, expireOnCommit, reset, sweep,
+    purgeIncognito, clear,
   };
 })();

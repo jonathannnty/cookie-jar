@@ -207,6 +207,99 @@ const CJMessages = (() => {
     return site ? CJBannersOff.turnBackOn(site, Boolean(tab.incognito)) : { ok: false };
   }
 
+  // The live sessions of the context's open tabs (CJLive.forTab), by the site each tab's
+  // status names (CJPolicy.pageUrlOf), as the policy holds them: Map site -> until, null
+  // while the call is on. A site live in several tabs holds until the last of them ends.
+  async function liveHolds(incognito) {
+    let tabs = [];
+    try { tabs = (await chrome.tabs.query({})).filter((tab) => Boolean(tab.incognito) === incognito); } catch (_) { /* none to read */ }
+    const live = await Promise.all(tabs.map(async (tab) => (await CJLive.forTab(tab.id)).live));
+    const holds = new Map();
+    for (const [i, tab] of tabs.entries()) {
+      if (!live[i]) continue;
+      const site = CookieJarSite.siteOf(CJPolicy.pageUrlOf(await recordOf(tab.id), tab));
+      if (!site) continue;
+      const until = typeof live[i].until === 'number' ? live[i].until : null;
+      if (!holds.has(site)) holds.set(site, until);
+      else if (holds.get(site) !== null) holds.set(site, until === null ? null : Math.max(holds.get(site), until));
+    }
+    return holds;
+  }
+
+  // GET_PAUSES {detail} (the full page's "Paused sites": F4, G1): one entry per site Cookie
+  // Jar treats differently in the caller's context, sorted by site, {site, you, synced,
+  // bannersOff, bannersSynced, auto: [{kind, reason, until, repeat}], holds: [{kind: 'signin'
+  // | 'live', until}], names?}. you: the person's pause (synced: false while it is kept on this
+  // device only, sync being full); auto: the automatic pauses that hold (CJBreakage.list);
+  // holds: the sign-in holds and live sessions that hold now, as the policy holds them (not
+  // while "Not signing in?" or "Not in a call?" suppresses them; a live session's until is
+  // null while the call is on); bannersOff: the person's banners-off (bannersSynced as
+  // synced); names: the cookie names kept for a report, only for a site marked "breaks
+  // repeatedly". An incognito context's records reach only an incognito caller; a regular
+  // choice that holds in incognito is listed there as it holds (D-19). The pauses are read
+  // behind every change queued on the writer (CJPauses.list), the rest then.
+  async function pauseDetail(incognito) {
+    const pauses = await CJPauses.list(incognito);
+    const [auto, holding, bannersOff, bannersUnsynced, live] = await Promise.all([
+      CJBreakage.list(incognito), CJHolds.current(incognito), CJBannersOff.sites(incognito), CJBannersOff.unsynced(), liveHolds(incognito),
+    ]);
+    const now = CJState.now();
+    const entries = new Map();
+    const entry = (site) => {
+      if (!entries.has(site)) entries.set(site, { site, you: false, synced: true, bannersOff: false, bannersSynced: true, auto: [], holds: [] });
+      return entries.get(site);
+    };
+    const unsynced = new Set(pauses.unsynced.map((site) => CookieJarSite.siteOf(site)));
+    for (const site of pauses.sites) Object.assign(entry(site), { you: true, synced: !unsynced.has(site) });
+    for (const [site, { auto: kinds, names }] of Object.entries(auto)) Object.assign(entry(site), { auto: kinds }, names ? { names } : {});
+    const suppressed = (site, kind) => {
+      const by = (holding.suppress || {})[site];
+      return typeof (by && by[kind]) === 'number' && by[kind] > now;
+    };
+    for (const [site, hold] of Object.entries(holding.holds || {})) {
+      if (hold && typeof hold.until === 'number' && hold.until > now && !suppressed(site, 'signin')) entry(site).holds.push({ kind: 'signin', until: hold.until });
+    }
+    for (const [site, until] of live) if (!suppressed(site, 'live')) entry(site).holds.push({ kind: 'live', until });
+    const offUnsynced = new Set(bannersUnsynced);
+    for (const site of bannersOff) Object.assign(entry(site), { bannersOff: true, bannersSynced: !offUnsynced.has(site) });
+    return { sites: [...entries.values()].sort((a, b) => (a.site < b.site ? -1 : Number(a.site > b.site))) };
+  }
+
+  // What "Forget Cookie Jar's history" removes, by area (D-22): the statistics, the tabs'
+  // diagnostics and the report draft, the automatic pauses and breakage records with the
+  // tabs' windows and the stores' last 2 minutes, and the answered-banner records, of both
+  // stores. Its reply names what it keeps: the person's pauses, rules and banners-off sites,
+  // with the preferences and the lists kept while sync was full. The visits, holds, live
+  // sessions, snooze and tab records, which are about the tabs open now, stay too.
+  const FORGOTTEN = {
+    local: ['stats', 'autoPauses', 'breakage', 'answered'],
+    session: ['incognitoStats', 'diagnostics', 'reportDraft', 'incognitoAutoPauses', 'incognitoBreakage', 'breakageTabs', 'breakageRecent',
+      'incognitoAnswered'],
+  };
+  const KEPT = ['pauses', 'rules', 'banners-off'];
+
+  // FORGET_HISTORY (spec 5.9, D-22, story H10), one writer task, so no change is under way
+  // meanwhile (task-22-additions item 4). In it, each module that holds some of it in memory
+  // forgets it first and drops the writes it had waiting, so none comes back after (CJStats,
+  // CJBreakage, CJReport; CJBannersOff holds none): each queues nothing on the writer. Then
+  // every key goes from storage, with direct calls, never CJState.update, which would wait
+  // for this task. Once the task is done, the open tabs' trip marks come off
+  // (CJTabs.unmarkTrips, which queues on the writer). {ok: true, kept}, or {ok: false, kept}
+  // when a removal failed.
+  async function forgetHistory() {
+    try {
+      await CJState.writer.run(async () => {
+        await Promise.all([CJStats.clear(), CJBreakage.clear(), CJReport.clear(), CJBannersOff.clear()]);
+        await Promise.all([chrome.storage.local.remove(FORGOTTEN.local), chrome.storage.session.remove(FORGOTTEN.session)]);
+      });
+    } catch (e) {
+      console.warn("Cookie Jar: could not forget Cookie Jar's history", e);
+      return { ok: false, kept: [...KEPT] };
+    }
+    await CJTabs.unmarkTrips();
+    return { ok: true, kept: [...KEPT] };
+  }
+
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
     GET_COOKIES: async (msg) => ({ cookies: await pageCookies(msg.url, msg.tabId) }),
@@ -299,7 +392,16 @@ const CJMessages = (() => {
       ? CJReport.open(msg.tabId, msg.route, msg.fields) : { ok: false }),
     // TAKE_REPORT_DRAFT: the full page's contact form takes the draft, {text}, once.
     TAKE_REPORT_DRAFT: (msg, sender) => (fromExtensionPage(sender) ? CJReport.takeDraft() : null),
-    GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
+    // GET_PAUSES {incognito}: the sites paused in that context, {sites, unsynced}. With
+    // detail: true, the full page's list of every pause, hold and banners-off site there
+    // (pauseDetail); only Cookie Jar's own pages may ask for it, else null.
+    GET_PAUSES: (msg, sender) => {
+      if (msg.detail !== true) return CJPauses.list(Boolean(msg.incognito));
+      return fromExtensionPage(sender) ? pauseDetail(Boolean(msg.incognito)) : null;
+    },
+    // FORGET_HISTORY: "Forget Cookie Jar's history" (forgetHistory). Only Cookie Jar's own
+    // pages may ask: else {ok: false}, and nothing is cleared.
+    FORGET_HISTORY: (msg, sender) => (fromExtensionPage(sender) ? forgetHistory() : { ok: false }),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.
     IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),
     // The snooze, one record for every tab of the profile, from any window, incognito

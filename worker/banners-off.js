@@ -72,6 +72,13 @@ const CJBannersOff = (() => {
     return [...new Set([...regular, ...sitesOf(session.incognitoBannersOff)])].sort();
   }
 
+  // The sites whose banners-off is kept on this device only, while sync was full (local
+  // unsyncedBannersOff): the full page marks them "not synced" (GET_PAUSES {detail}).
+  async function unsynced() {
+    const local = await chrome.storage.local.get('unsyncedBannersOff');
+    return [...new Set(sitesOf(local.unsyncedBannersOff))].sort();
+  }
+
   // A regular window's choice of the sites in list holds in incognito again: they leave the
   // lift list (incognitoBannersOn), as a pause made in a regular window, here or synced in,
   // leaves incognitoResumes (CJPauses). For a Choose again in a regular window, one synced in
@@ -243,5 +250,15 @@ const CJBannersOff = (() => {
     });
   }
 
-  return { recordAnswered, answered, sites, sitesOf, chooseAgain, isWriting, turnBackOn, unlift };
+  // "Forget Cookie Jar's history" (FORGET_HISTORY, CJMessages), inside its writer task: the
+  // answered records go, local `answered` and session `incognitoAnswered`
+  // (task-22-additions item 1). They are kept in storage only, and every change to them is a
+  // writer task of its own, so nothing waits in memory to write them back. The person's
+  // banners-off sites stay. It queues nothing on the writer, so it may be called inside a
+  // writer task. Rejects when a removal fails.
+  async function clear() {
+    await Promise.all([chrome.storage.local.remove('answered'), chrome.storage.session.remove('incognitoAnswered')]);
+  }
+
+  return { recordAnswered, answered, sites, sitesOf, unsynced, chooseAgain, isWriting, turnBackOn, unlift, clear };
 })();
