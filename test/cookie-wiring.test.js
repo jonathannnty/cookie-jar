@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { loadBackground, ROOT } from './helpers/load.js';
+import { loadBackground, loadScripts, ROOT } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
@@ -50,6 +50,8 @@ function setup({
   Object.assign(chrome._.storage.sync, plain(sync));
   Object.assign(chrome._.storage.local, plain(local));
   Object.assign(chrome._.storage.session, plain(RUNNING), plain(session));
+  chrome._.addWindow({ id: 1, incognito: false });
+  if (tabs.some((t) => t.incognito)) chrome._.addWindow({ id: 2, incognito: true });
   for (const t of tabs) {
     chrome._.addTab({ id: t.id, windowId: t.incognito ? 2 : 1, active: false, incognito: Boolean(t.incognito), url: t.url });
     if (t.frames) chrome._.setFrames(t.id, t.frames);
@@ -90,6 +92,12 @@ function setup({
     left: () => chrome._.cookies.map((c) => `${c.name}@${c.domain}:${c.storeId}`).sort(),
     badges: (tabId) => chrome._.calls.filter((c) => c.api === 'action.setBadgeText' && c.args[0].tabId === tabId)
       .map((c) => c.args[0].text),
+    // The local stats as stored (CJStats writes them 5 s after a count): today's day,
+    // {total, byCategory}, with today's sites (bySite); null when none are stored.
+    counted() {
+      const stats = plain(chrome._.storage.local.stats);
+      return stats ? { ...stats.days[bg.get('CookieJarStats').dateKey(clock.now())], bySite: stats.today.bySite } : null;
+    },
   };
 }
 
@@ -127,22 +135,24 @@ test('removal targets the cookie exactly', async () => {
 });
 
 test('counts only a confirmed deletion', async () => {
-  // stub remove resolves details but cookie stays -> nothing appended to blockedLog
+  // stub remove resolves details but cookie stays -> nothing counted, in the stats or on the badge
   const h = setup();
   h.chrome._.onCookieRemove((details) => details); // Chrome's answer, but the cookie stays
   await h.set(cookie('_fbp', '.shop.com'));
   await h.clock.advance(5000);
   assert.equal(h.removals().length, 1, 'the removal was asked for');
-  assert.equal(h.chrome._.storage.local.blockedLog, undefined, 'nothing logged');
   assert.deepEqual(h.badges(1), [], 'nothing counted');
   assert.equal(h.bg.get('CJTabs').blockedCount(1), 0);
+  await h.clock.advance(5000);
+  assert.equal(h.chrome._.storage.local.stats, undefined, 'nothing in the stats');
 
-  // Chrome removes it this time: counted, with today's log entry.
+  // Chrome removes it this time: counted, in today's stats.
   h.chrome._.onCookieRemove(null);
   await h.set(cookie('_fbp', '.shop.com', { value: '2' }));
   await h.clock.advance(5000);
-  assert.deepEqual(h.chrome._.storage.local.blockedLog, [{ ts: h.clock.now(), domain: 'shop.com', category: 'tracking' }]);
   assert.deepEqual(h.badges(1), ['1']);
+  await h.clock.advance(5000); // the stats write
+  assert.deepEqual(h.counted(), { total: 1, byCategory: { tracking: 1 }, bySite: { 'shop.com': 1 } });
 });
 
 test('a held cookie is not deleted at its re-check (paused site, unknown tab, sign-in list)', async () => {
@@ -204,7 +214,8 @@ for (const [label, allowIt] of Object.entries(ALLOW)) {
     assert.equal(h.calls('cookies.get').length, 1, 'it was read again');
     assert.deepEqual(h.left(), ['_fbp@.shop.com:0']);
     assert.deepEqual(h.badges(1), [], 'nothing counted');
-    assert.equal(h.chrome._.storage.local.blockedLog, undefined, 'nothing logged');
+    await h.clock.advance(5000);
+    assert.equal(h.chrome._.storage.local.stats, undefined, 'nothing in the stats');
   });
 }
 
@@ -216,9 +227,10 @@ test('a cookie gone before its time is neither removed nor counted', async () =>
   await h.clock.advance(3000);
   assert.equal(h.calls('cookies.get').length, 1, 'it was read again');
   assert.deepEqual(h.removals(), []);
-  assert.equal(h.chrome._.storage.local.blockedLog, undefined, 'nothing logged');
   assert.deepEqual(h.badges(1), [], 'nothing counted');
   assert.equal(h.bg.get('CJTabs').blockedCount(1), 0);
+  await h.clock.advance(5000);
+  assert.equal(h.chrome._.storage.local.stats, undefined, 'nothing in the stats');
 });
 
 // cookies.remove takes every cookie of that name the URL carries (Chromium 149), so a
@@ -246,7 +258,7 @@ test('a removal that would take a held sibling is skipped, whichever of the two 
     assert.deepEqual(h.removals(), [], label);
     assert.deepEqual(h.left(), ['_ga@.google.com:0', '_ga@www.google.com:0'], label);
     assert.deepEqual(h.badges(1), [], `${label}: nothing counted`);
-    assert.equal(h.chrome._.storage.local.blockedLog, undefined, `${label}: nothing logged`);
+    assert.equal(h.chrome._.storage.local.stats, undefined, `${label}: nothing in the stats`);
   }
 });
 
@@ -258,17 +270,14 @@ test('one removal that takes deletable siblings counts each of them once', async
   await h.clock.advance(5000);
   assert.deepEqual(h.removals(), [{ url: 'http://www.shop.com/', name: '_fbp', storeId: '0' }]);
   assert.deepEqual(h.left(), []);
-  const t = h.clock.now();
-  assert.deepEqual(h.chrome._.storage.local.blockedLog, [
-    { ts: t, domain: 'www.shop.com', category: 'tracking' },
-    { ts: t, domain: 'shop.com', category: 'tracking' },
-  ]);
   const CJTabs = h.bg.get('CJTabs');
   assert.deepEqual([CJTabs.blockedCount(1), CJTabs.blockedCount(2)], [2, 2], "both are shop.com's: each of its tabs shows both");
+  await h.clock.advance(5000); // the stats write
+  assert.deepEqual(h.counted(), { total: 2, byCategory: { tracking: 2 }, bySite: { 'shop.com': 2 } }, 'each in the stats, under its own site');
   // .shop.com's own item came due in the same batch and found nothing: no second count.
   await h.clock.advance(60000);
   assert.equal(h.removals().length, 1);
-  assert.equal(h.chrome._.storage.local.blockedLog.length, 2);
+  assert.equal(h.counted().total, 2);
 });
 
 // One way to delete a site's cookies (task-18-rulings-1, ruling 1): Reset calls
@@ -307,13 +316,14 @@ test("clearSiteCookies with only deletes just the site's cookies only names, par
 
   assert.equal(await h.CJCookies.clearSiteCookies('shop.com', '0', { only: (c) => named.has(c.name) }), 3);
   assert.deepEqual(h.left(), [...elsewhere, '_fbp@.shop.com:0', '_ga@.shop.com:0', '_ga@www.shop.com:0', 'sid@shop.com:0'].sort());
-  // Each deletion reaches the breakage rules as a Reset's does; nothing is counted on a badge or in the log.
+  // Each deletion reaches the breakage rules as a Reset's does; nothing is counted on a badge or in the stats.
   assert.deepEqual(events, [
     ['0', 'shop.com', 'OptanonConsent', 'deleted', 'reset'], ['0', 'shop.com', 'cc_cookie', 'deleted', 'reset'],
     ['0', 'cmp.net', 'euconsent-v2', 'deleted', 'reset'],
   ]);
   assert.deepEqual(h.badges(1), []);
-  assert.equal(h.chrome._.storage.local.blockedLog, undefined);
+  await h.clock.advance(5000);
+  assert.equal(h.chrome._.storage.local.stats, undefined);
 
   // A removal that would take a cookie only leaves out is skipped: www.shop.com's _ga is
   // named, and its removal would take .shop.com's too.
@@ -352,15 +362,18 @@ test('incognito deletions are not written to local storage', async () => {
   await h.set(cookie('_fbp', '.shop.com', { storeId: '1' }));
   await h.clock.advance(5000);
   assert.deepEqual(h.removals(), [{ url: 'http://shop.com/', name: '_fbp', storeId: '1' }]);
-  assert.equal(h.chrome._.storage.local.blockedLog, undefined);
-  assert.equal(diskWrites(), before, 'nothing written to disk');
   assert.deepEqual([h.badges(2), h.badges(1)], [['1'], []], 'counted on the incognito tab');
+  await h.clock.advance(5000); // the stats write
+  assert.equal(h.chrome._.storage.local.stats, undefined);
+  assert.equal(diskWrites(), before, 'nothing written to disk');
+  assert.deepEqual(plain(h.chrome._.storage.session.incognitoStats.today.bySite), { 'shop.com': 1 }, 'counted in session storage only');
 
-  // A regular deletion counts the same way, on the regular tab, and is logged.
+  // A regular deletion counts the same way, on the regular tab, and in the local stats.
   await h.set(cookie('_fbp', '.shop.com'));
   await h.clock.advance(5000);
   assert.deepEqual([h.badges(1), h.badges(2)], [['1'], ['1']]);
-  assert.deepEqual(h.chrome._.storage.local.blockedLog.map((e) => e.domain), ['shop.com']);
+  await h.clock.advance(5000);
+  assert.deepEqual(h.counted(), { total: 1, byCategory: { tracking: 1 }, bySite: { 'shop.com': 1 } });
 });
 
 test('GET_COOKIES carries no values', async () => {
@@ -519,6 +532,7 @@ test('a tab that closes, or that another replaces, holds nothing back', async ()
   assert.deepEqual(h.removals().map((d) => d.url), ['http://a.com/', 'http://b.com/']);
 });
 
+// The stats write (CJStats) has a timer of its own, 5 s after the first deletion it counts.
 test('one timer: set for the next item due, none while nothing waits', async () => {
   const h = setup();
   await h.ready();
@@ -530,9 +544,12 @@ test('one timer: set for the next item due, none while nothing waits', async () 
   assert.equal(h.timers(), 1);
   await h.clock.advance(4000);
   assert.deepEqual(h.removals().map((d) => d.name), ['_fbp']);
-  assert.equal(h.timers(), 1, 'for _gcl_au');
+  assert.equal(h.timers(), 2, "for _gcl_au, and the stats write _fbp's deletion waits for");
   await h.clock.advance(1000);
   assert.deepEqual(h.removals().map((d) => d.name), ['_fbp', '_gcl_au']);
+  assert.equal(h.timers(), 1, 'the stats write alone');
+  await h.clock.advance(4000);
+  assert.equal(h.counted().total, 2);
   assert.equal(h.timers(), 0);
 });
 
@@ -646,13 +663,12 @@ test('siblings that come due 1 ms apart while the writer is busy are counted onc
   release();
   await h.clock.advance(0);
   // www.shop.com's removal takes both; .shop.com's own item then finds nothing.
-  assert.deepEqual(h.chrome._.storage.local.blockedLog.map((e) => e.domain), ['www.shop.com', 'shop.com']);
   assert.equal(h.bg.get('CJTabs').blockedCount(1), 2, "both are shop.com's");
   assert.deepEqual(h.removals().map((d) => d.url), ['http://www.shop.com/']);
   assert.equal(h.calls('cookies.get').length, 2, 'the .shop.com item was read again too');
   assert.deepEqual(h.left(), []);
   await h.clock.advance(60000);
-  assert.equal(h.chrome._.storage.local.blockedLog.length, 2, 'no third entry');
+  assert.deepEqual(h.counted(), { total: 2, byCategory: { tracking: 2 }, bySite: { 'shop.com': 2 } }, 'no third count');
   assert.equal(h.bg.get('CJTabs').blockedCount(1), 2);
 });
 
@@ -682,8 +698,9 @@ test('a queued cookie gone between its re-check and its removal is not removed, 
     assert.equal(h.calls('cookies.get').length, 1, `${label}: read again`);
     assert.deepEqual(h.removals(), [], label);
     assert.deepEqual(h.left(), ['_fbp@.shop.com:0'], label);
-    assert.equal(h.chrome._.storage.local.blockedLog, undefined, `${label}: nothing logged`);
     assert.deepEqual(h.badges(1), [], `${label}: nothing counted`);
+    await h.clock.advance(5000);
+    assert.equal(h.chrome._.storage.local.stats, undefined, `${label}: nothing in the stats`);
   }
 });
 
@@ -694,7 +711,8 @@ test('a queued cookie still there is removed when the older sibling read first i
   await h.clock.advance(5000);
   assert.deepEqual(h.removals(), [{ url: 'http://www.shop.com/', name: '_fbp', storeId: '0' }]);
   assert.deepEqual(h.left(), []);
-  assert.deepEqual(h.chrome._.storage.local.blockedLog.map((e) => e.domain), ['www.shop.com'], 'only the queued one counts');
+  await h.clock.advance(5000);
+  assert.deepEqual(h.counted(), { total: 1, byCategory: { tracking: 1 }, bySite: { 'shop.com': 1 } }, 'only the queued one counts');
 });
 
 test('a cookie queued before the next one fails to queue still comes due', async (t) => {
@@ -773,27 +791,32 @@ test('a batch reads heldState once per store and compiles the patterns once', as
   assert.ok(compiled.every((list) => list === compiled[0]) && compiled[0].length === 2, 'one compiled list for the batch');
 });
 
-test('blockedLog keeps its shape and its 50000 cap, and batches due together lose no entry', async () => {
-  const old = Array.from({ length: 50000 }, (_, i) => ({ ts: i, domain: 'old.com', category: 'tracking' }));
-  const h = setup({ local: { blockedLog: old } });
+test('stats count batches due together without losing one', async () => {
+  // Counted earlier today, by a write before this worker's.
+  const S = loadScripts(['utils/stats.js'], {}, ['CookieJarStats']).CookieJarStats;
+  const start = createClock().now();
+  const earlier = plain(S.addAll(S.empty(start), [{ category: 'tracking', site: 'old.com' }, { category: 'analytics', site: 'shop.com' }], start));
+  const h = setup({ local: { stats: earlier } });
   await h.ready();
   await h.set(cookie('_fbp', '.shop.com'));
   await h.clock.advance(1);
   await h.set(cookie('_gcl_au', 'www.shop.com'));
-  const t = h.clock.now();
   let release;
-  h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; })); // the writer is busy
+  const writer = h.bg.get('CJState').writer;
+  writer.run(() => new Promise((resolve) => { release = resolve; })); // the writer is busy
   await h.clock.advance(5100); // both come due, at t + 4999 and t + 5000, a timer each
   release();
+  await h.clock.advance(0); // one batch at a time: the second starts once the first is done
+  assert.deepEqual(h.removals().map((d) => d.name), ['_fbp', '_gcl_au']);
+  // Their stats write waits behind a busy writer too.
+  writer.run(() => new Promise((resolve) => { release = resolve; }));
+  await h.clock.advance(5000);
+  assert.deepEqual(h.counted(), { ...earlier.days[S.dateKey(start)], bySite: earlier.today.bySite }, 'not yet written');
+  release();
   await h.clock.advance(0);
-  const log = h.chrome._.storage.local.blockedLog;
-  assert.equal(log.length, 50000);
-  assert.deepEqual(log[0], { ts: 2, domain: 'old.com', category: 'tracking' });
-  // One batch at a time: the second starts once the first is done, and takes the time it starts at.
-  assert.deepEqual(log.slice(-2), [
-    { ts: t + 4999, domain: 'shop.com', category: 'tracking' },
-    { ts: t + 5100, domain: 'www.shop.com', category: 'advertising' },
-  ]);
+  assert.deepEqual(h.counted(), {
+    total: 4, byCategory: { tracking: 2, analytics: 1, advertising: 1 }, bySite: { 'old.com': 1, 'shop.com': 3 },
+  }, 'each batch counted once, with what was stored');
 });
 
 test('the per-site rules are keyed by site at start, written only when that changes them', async () => {

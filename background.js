@@ -20,10 +20,12 @@ importScripts('./utils/policy.js');
 importScripts('./utils/engine-config.js');
 importScripts('./utils/status-copy.js');
 importScripts('./utils/page-check.js');
+importScripts('./utils/stats.js');
 importScripts('./worker/tabs.js');
 importScripts('./worker/policy.js');
 importScripts('./worker/pauses.js');
 importScripts('./worker/snooze.js');
+importScripts('./worker/stats.js');
 importScripts('./worker/cookies.js');
 importScripts('./worker/holds.js');
 importScripts('./worker/live.js');
@@ -46,8 +48,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   await CJLifecycle.onInstalled(details);
 });
 
-// The last incognito window closed: that session's pauses, sign-in holds and live-session
-// records go (CJLifecycle). A window in fullscreen that closes ends its presenting (CJLive).
+// The last incognito window closed: that session's pauses, sign-in holds, live-session
+// records and stats go (CJLifecycle). A window in fullscreen that closes ends its presenting (CJLive).
 chrome.windows.onRemoved.addListener(async () => {
   await CJState.ready;
   await Promise.all([CJLifecycle.onWindowRemoved(), CJLive.onWindowsChanged()]);

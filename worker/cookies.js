@@ -9,18 +9,18 @@
 // both checks run again, behind every change already queued on the writer. Its removal,
 // by its exact URL, store and partition, takes every cookie of that name the URL
 // carries, so it goes ahead only if each of those passes both checks too. Each cookie
-// counts only once Chrome no longer has it: in the local log for the regular store
-// only, and on the badge of every tab of its store whose top site, or one of whose
-// frame sites (spec 5.5, "Badge"), is the site of the cookie's own domain. Its
-// partition plays no part. Batches run one at a time. The queue is in memory: a worker
-// that stops drops it, and the next time the site sets the cookie it is queued again.
+// counts only once Chrome no longer has it: in its store's stats (CJStats; the incognito
+// store's never reach the disk), and on the badge of every tab of its store whose top
+// site, or one of whose frame sites (spec 5.5, "Badge"), is the site of the cookie's own
+// domain. Its partition plays no part. Batches run one at a time. The queue is in
+// memory: a worker that stops drops it, and the next time the site sets the cookie it is
+// queued again.
 // The breakage rules (CJBreakage) hear of every confirmed deletion, and whether Cookie
 // Jar made it as the site set the cookie ('real-time') or judged cookies already there
 // ('sweep'); of every cookie set after a deletion on its site; and of each tab whose own
 // site lost a cookie outside analytics and advertising (F2). A stand-down automatic
 // pause holds its site's cookies, as a sign-in hold does (spec 5.8, "Scope").
 const CJCookies = (() => {
-  const LOG_CAP = 50000;
   // F2: a deletion of these is no action on the site (B10's Check: _ga's deletions pause nothing).
   const NOT_ACTED = new Set(['analytics', 'advertising']);
 
@@ -220,7 +220,7 @@ const CJCookies = (() => {
   // (siteCookies), whatever holds it, so a site still looping while paused starts clean. A
   // cookie whose removal would take one of another site's too stays. Each confirmed deletion
   // reaches the breakage rules as Reset's ('reset': no loop's evidence, no name kept); none
-  // is counted on a badge or in the log. With only, a test of each cookie, just the cookies
+  // is counted on a badge or in the stats. With only, a test of each cookie, just the cookies
   // it passes go, and a removal that would take one it does not pass too is skipped: Choose
   // again deletes the site's consent state that way (CJBannersOff). Resolves to the number
   // deleted; never rejects.
@@ -258,18 +258,6 @@ const CJCookies = (() => {
     return deleted;
   }
 
-  // Appends to local.blockedLog through the writer, keeping the last LOG_CAP entries.
-  function appendBlockedLog(entries) {
-    if (!entries.length) return Promise.resolve();
-    return CJState.writer.run(async () => {
-      const stored = await CJState.get('local', 'blockedLog', []);
-      const log = Array.isArray(stored) ? stored : [];
-      log.push(...entries);
-      if (log.length > LOG_CAP) log.splice(0, log.length - LOG_CAP);
-      await chrome.storage.local.set({ blockedLog: log });
-    });
-  }
-
   // Adds count deletions to the tab's badge (CJTabs.addBlocked). A refresh asked for
   // while one is pending joins it, so a burst of deletions queues one refresh per tab.
   function showDeleted(tabId, count) {
@@ -302,8 +290,9 @@ const CJCookies = (() => {
   // (regular tabs for '0', incognito ones otherwise) whose top site, or one of whose frame
   // sites, is the cookie's site, one refresh per tab (showDeleted joins them); as Cookie
   // Jar's action on each such tab whose top site it is, outside analytics and advertising
-  // (F2), once per tab; and, for the regular store only, in the log (time now).
-  async function count(deleted, now) {
+  // (F2), once per tab; and in the stats of its store, with the site of its own domain
+  // (CJStats, which writes them later).
+  async function count(deleted) {
     if (!deleted.length) return;
     for (const { cookie, source } of deleted) {
       CJBreakage.cookieEvent(cookie.storeId || '0', CookieJarSite.siteOf(hostOfCookie(cookie)), cookie.name, 'deleted', source);
@@ -325,8 +314,10 @@ const CJCookies = (() => {
       }
     }
     for (const [tabId, site] of acted) CJBreakage.acted(tabId, site, 'deletion');
-    await appendBlockedLog(deleted.filter(({ cookie }) => (cookie.storeId || '0') === '0')
-      .map(({ cookie, category }) => ({ ts: now, domain: hostOfCookie(cookie), category })));
+    for (const storeId of new Set(deleted.map(({ cookie }) => cookie.storeId || '0'))) {
+      CJStats.add(storeId, deleted.filter(({ cookie }) => (cookie.storeId || '0') === storeId)
+        .map(({ cookie, category }) => ({ category, site: CookieJarSite.siteOf(hostOfCookie(cookie)) })));
+    }
   }
 
   // One batch (the timer's, one at a time): deletes the items due at now, each one still
@@ -385,7 +376,7 @@ const CJCookies = (() => {
           console.warn('Cookie Jar: could not delete a cookie', e);
         }
       }
-      await count(deleted, now);
+      await count(deleted);
     } catch (e) {
       console.warn('Cookie Jar: cookie deletion failed', e);
     }

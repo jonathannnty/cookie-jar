@@ -203,7 +203,8 @@ const CJLifecycle = (() => {
   // install kept in local storage are copied to sync (copyLegacyLocal), 1.1.2's paused
   // hostnames merge into pausedSites, its per-site rules are keyed by site, and a key the
   // popup no longer needs goes. The automatic pauses that have expired with no tab relying on
-  // them end, and old breakage records go (CJBreakage.sweep). A start without session
+  // them end, and old breakage records go (CJBreakage.sweep). 1.1.2's blockedLog becomes stats
+  // once, and the stats roll over to the day (CJStats.migrate). A start without session
   // `meta` comes after a reload of the extension or of the browser: it notes whether an
   // incognito window is open (its pauses were lost), and re-injects content.js into the
   // open tabs. Never rejects: a step that fails is logged, and the listeners run.
@@ -214,6 +215,7 @@ const CJLifecycle = (() => {
       await migrateCustomRules();
       await CJState.writer.run(() => chrome.storage.local.remove('_originTabUrl'));
       await CJBreakage.sweep();
+      await CJStats.migrate();
       const fresh = await CJState.writer.run(async () => {
         if (await CJState.get('session', 'meta', null)) return false;
         const incognitoReset = await incognitoOpen().catch(() => false);
@@ -332,7 +334,8 @@ const CJLifecycle = (() => {
   // records, banners-off choices and lifts (CJBannersOff), sign-in holds and suppressions go
   // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
   // so do the deletions, names and windows of its tabs that breakage keeps
-  // (CJBreakage.purgeIncognito), and the note that a reload reset them. Never rejects.
+  // (CJBreakage.purgeIncognito), its stats with the counts not yet written
+  // (CJStats.purgeIncognito), and the note that a reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
@@ -341,8 +344,9 @@ const CJLifecycle = (() => {
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
         await chrome.storage.session.remove([
           'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'incognitoBreakage', 'incognitoAnswered', 'incognitoBannersOff',
-          'incognitoBannersOn',
+          'incognitoBannersOn', 'incognitoStats',
         ]);
+        CJStats.purgeIncognito();
         await CJHolds.purgeIncognito();
         await CJLive.purgeIncognito();
         await CJBreakage.purgeIncognito();

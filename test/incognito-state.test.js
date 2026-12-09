@@ -315,3 +315,82 @@ test('incognito answered records, banners-off choices and lifts go with the last
   assert.equal(await CJBannersOff.answered('i4.test', true), null);
   assert.deepEqual(plain(await CJBannersOff.answered('r1.test', false)), regular.local.answered['r1.test']);
 });
+
+// Stats (CJStats): the incognito store's deletions are counted in session `incognitoStats`
+// only, its sites with them; nothing of them reaches local storage, where the regular
+// store's go (`stats`). They go with the last incognito window, counts not yet written
+// included, and are not written again after it; the regular ones stay.
+test('incognito stats stay in session and go with the last incognito window', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  const tabs = [
+    { id: 1, windowId: 1, incognito: false, site: 'r.test' },
+    { id: 2, windowId: 2, incognito: true, site: 'i2.test' },
+    { id: 3, windowId: 3, incognito: true, site: 'i3.test' },
+  ];
+  for (const { site, ...tab } of tabs) chrome._.addTab({ ...tab, active: false, url: `https://${site}/` });
+  const load = () => {
+    const bg = loadBackground({ chrome, clock });
+    bg.get('CJState').now = clock.now;
+    return bg;
+  };
+  let bg = load();
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  // A tracker on the site, set in the store, which Cookie Jar deletes 5 s later.
+  const track = (site, storeId) => {
+    const tracker = {
+      name: '_fbp', value: '1', domain: `.${site}`, path: '/', secure: false, httpOnly: false, hostOnly: false,
+      session: false, expirationDate: 1_800_000_000, sameSite: 'lax', storeId,
+    };
+    chrome._.cookies.push(plain(tracker));
+    return emit('cookies.onChanged', { removed: false, cookie: plain(tracker), cause: 'explicit' });
+  };
+  for (const { incognito, site } of tabs) await track(site, incognito ? '1' : '0');
+  await clock.advance(5000);
+  assert.deepEqual(chrome._.cookies, [], 'each tracker was deleted');
+  await clock.advance(5000); // the stats written
+  const local = () => plain(chrome._.storage.local);
+  const session = () => plain(chrome._.storage.session);
+  const today = bg.get('CookieJarStats').dateKey(clock.now());
+  assert.deepEqual(local().stats.days[today], { total: 1, byCategory: { tracking: 1 } });
+  assert.deepEqual(local().stats.today.bySite, { 'r.test': 1 });
+  assert.deepEqual(session().incognitoStats.days[today], { total: 2, byCategory: { tracking: 2 } });
+  assert.deepEqual(session().incognitoStats.today.bySite, { 'i2.test': 1, 'i3.test': 1 });
+  assert.equal(/i[23]\.test/.test(JSON.stringify(local())), false, 'no incognito site in local storage');
+  const regularLocal = local();
+
+  // One incognito window closes, and another is still open: nothing goes.
+  chrome._.tabs.delete(2);
+  chrome._.removeWindow(2);
+  await emit('tabs.onRemoved', 2, { windowId: 2, isWindowClosing: true });
+  await emit('windows.onRemoved', 2);
+  assert.deepEqual(session().incognitoStats.today.bySite, { 'i2.test': 1, 'i3.test': 1 });
+
+  // A deletion in the last one, counted and not yet written when that window closes: the
+  // incognito stats go, and the count is not written after them, even into a new incognito
+  // session that opens within its 5 s.
+  await track('i3.test', '1');
+  await clock.advance(5000);
+  assert.deepEqual(chrome._.cookies, []);
+  chrome._.tabs.delete(3);
+  chrome._.removeWindow(3);
+  await emit('tabs.onRemoved', 3, { windowId: 3, isWindowClosing: true });
+  await emit('windows.onRemoved', 3);
+  assert.equal(chrome._.storage.session.incognitoStats, undefined);
+  chrome._.addWindow({ id: 4, incognito: true });
+  await clock.advance(10000);
+  assert.equal(chrome._.storage.session.incognitoStats, undefined, 'not written back');
+  assert.equal(/i[23]\.test/.test(JSON.stringify(session())), false, 'no incognito site in session storage');
+  assert.deepEqual(local(), regularLocal, 'the regular stats stay');
+
+  // Incognito stats a purge whose removal failed left behind go at the next worker's start,
+  // with no incognito window open.
+  chrome._.removeWindow(4);
+  chrome._.storage.session.incognitoStats = plain(regularLocal.stats);
+  bg = load();
+  await bg.get('CJState').ready;
+  assert.equal(chrome._.storage.session.incognitoStats, undefined);
+  assert.deepEqual(local(), regularLocal);
+});

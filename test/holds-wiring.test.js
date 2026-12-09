@@ -390,8 +390,8 @@ test("a hold that ends, expired or turned back on, judges its site's cookies aga
   assert.deepEqual(h.siteReads(), ['0|app.test', '0|http://app.test', '0|http://idp.test', '0|https://app.test', '0|https://idp.test', '0|idp.test']);
   await h.clock.advance(5 * SEC);
   assert.deepEqual(h.cookies(), ['0|app.test|sessionid', '1|.app.test|_fbp'], 'the trackers go; the floor keeps the session cookie');
-  const log = plain(h.chrome._.storage.local.blockedLog).map((entry) => entry.domain).sort();
-  assert.deepEqual(log, ['app.test', 'idp.test', 'login.app.test', 'widget.test'], 'logged as any deletion is');
+  await h.clock.advance(5 * SEC); // the stats write (CJStats)
+  assert.deepEqual(plain(h.chrome._.storage.local.stats.today.bySite), { 'app.test': 2, 'idp.test': 1, 'widget.test': 1 }, 'counted as any deletion is');
 
   // Turned back on: the same.
   await h.navigate(1, APP_RETURN);
