@@ -257,9 +257,21 @@ test("CHOOSE_AGAIN deletes only the site's consent-state cookies in the tab's st
   await h.open(1, A_URL, { frames: [frame(1, 'F1', 'https://ads.other.test/')] });
   await h.open(2, B_URL, { frames: [frame(1, 'F2', 'https://embed.a.test/player'), frame(2, 'G2', 'https://ads.other.test/')] });
   assert.deepEqual((await h.status(1)).notes, [{ kind: 'answered', at: T0 - DAY, platform: 'truyo', action: 'choose-again' }]);
+  // The deletions go through Reset's own function, CJCookies.clearSiteCookies, limited to
+  // the consent-state names (task-18-rulings-1, ruling 1): Cookie Jar has one way to delete a
+  // site's cookies, and CJBannersOff calls no chrome.cookies API of its own.
+  const CJCookies = h.bg.get('CJCookies');
+  const clearSiteCookies = CJCookies.clearSiteCookies;
+  const clears = [];
+  CJCookies.clearSiteCookies = (...args) => { clears.push(args); return clearSiteCookies(...args); };
+  assert.doesNotMatch(fs.readFileSync(path.join(ROOT, 'worker/banners-off.js'), 'utf8'), /chrome\.cookies\./);
 
   const scriptsBefore = h.scripts().length;
   assert.deepEqual(await h.message({ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }), { ok: true, deleted: 4, synced: true });
+  assert.deepEqual(clears.map(([site, storeId]) => [site, storeId]), [[A, '0']]);
+  const { only } = clears[0][2];
+  assert.deepEqual(['cc_cookie', 'OptanonConsent', 'euconsent-v2', 'gdpr.sid', 'sid', '_fbp', 'cf_clearance'].map((name) => only(cookie(name, A))),
+    [true, true, true, false, false, false, false]);
   assert.deepEqual(h.cookieNames(), [
     'AWSALB@www.a.test:0', 'CONSENT@video.example:0', 'CONSENT@video.example:0 in https://a.test', 'OptanonConsent@.a.test:1',
     'OptanonConsent@.b.test:0', 'QueueITAccepted-x@.a.test:0', '__Host-sid@www.a.test:0', '__Secure-x@.a.test:0',

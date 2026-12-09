@@ -220,16 +220,20 @@ const CJCookies = (() => {
   // (siteCookies), whatever holds it, so a site still looping while paused starts clean. A
   // cookie whose removal would take one of another site's too stays. Each confirmed deletion
   // reaches the breakage rules as Reset's ('reset': no loop's evidence, no name kept); none
-  // is counted on a badge or in the log. Never rejects.
-  async function clearSiteCookies(site, storeId) {
+  // is counted on a badge or in the log. With only, a test of each cookie, just the cookies
+  // it passes go, and a removal that would take one it does not pass too is skipped: Choose
+  // again deletes the site's consent state that way (CJBannersOff). Resolves to the number
+  // deleted; never rejects.
+  async function clearSiteCookies(site, storeId, { only = () => true } = {}) {
     // A cookie of the site: its own, or one partitioned under it.
     const ofSite = (c) => CookieJarSite.siteOf(c.partitionKey ? c.partitionKey.topLevelSite : hostOfCookie(c)) === site;
     let cookies = [];
     try {
-      cookies = await siteCookies(site, storeId);
+      cookies = (await siteCookies(site, storeId)).filter(only);
     } catch (e) {
       console.warn("Cookie Jar: could not read a site's cookies", e);
     }
+    let deleted = 0;
     for (const cookie of cookies) {
       try {
         const details = detailsOf({
@@ -237,17 +241,21 @@ const CJCookies = (() => {
           storeId: cookie.storeId || storeId, partitionKey: cookie.partitionKey,
         });
         const reach = await reachOf(details);
-        // Gone already (the removal of one of its siblings took it), or not the site's alone.
-        if (!reach.some((c) => keyOf(c) === keyOf(cookie)) || !reach.every(ofSite)) continue;
+        // Gone already (the removal of one of its siblings took it), or not the site's alone,
+        // or not all passed by only.
+        if (!reach.some((c) => keyOf(c) === keyOf(cookie)) || !reach.every((c) => ofSite(c) && only(c))) continue;
         await chrome.cookies.remove(details);
         const left = new Set((await reachOf(details)).map(keyOf));
         for (const c of reach) {
-          if (!left.has(keyOf(c))) CJBreakage.cookieEvent(c.storeId || storeId, CookieJarSite.siteOf(hostOfCookie(c)), c.name, 'deleted', 'reset');
+          if (left.has(keyOf(c))) continue;
+          deleted += 1;
+          CJBreakage.cookieEvent(c.storeId || storeId, CookieJarSite.siteOf(hostOfCookie(c)), c.name, 'deleted', 'reset');
         }
       } catch (e) {
         console.warn('Cookie Jar: could not delete a cookie', e);
       }
     }
+    return deleted;
   }
 
   // Appends to local.blockedLog through the writer, keeping the last LOG_CAP entries.

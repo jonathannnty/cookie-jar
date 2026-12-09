@@ -271,6 +271,63 @@ test('one removal that takes deletable siblings counts each of them once', async
   assert.equal(h.chrome._.storage.local.blockedLog.length, 2);
 });
 
+// One way to delete a site's cookies (task-18-rulings-1, ruling 1): Reset calls
+// clearSiteCookies(site, storeId); Choose again adds {only}, which limits what it deletes.
+test("clearSiteCookies with only deletes just the site's cookies only names, partitions included, as Reset's deletions; without it, every cookie of the site", async () => {
+  const P_SHOP = { hasCrossSiteAncestor: true, topLevelSite: 'https://shop.com' };
+  const P_OTHER = { hasCrossSiteAncestor: true, topLevelSite: 'https://other.com' };
+  const cross = { secure: true, sameSite: 'no_restriction' };
+  const h = setup({
+    tabs: [{ id: 1, url: 'https://www.shop.com/' }],
+    cookies: [
+      cookie('OptanonConsent', '.shop.com'),
+      cookie('cc_cookie', 'www.shop.com', { path: '/app' }),
+      cookie('euconsent-v2', 'cmp.net', { ...cross, partitionKey: P_SHOP }),
+      cookie('sid', 'shop.com'),
+      cookie('_fbp', '.shop.com'),
+      // A request to http://www.shop.com/ carries both.
+      cookie('_ga', 'www.shop.com'),
+      cookie('_ga', '.shop.com'),
+      // Named, but its removal would take the widget's own of that name too.
+      cookie('CONSENT', 'video.net', { ...cross, partitionKey: P_SHOP }),
+      cookie('CONSENT', 'video.net', cross),
+      // Named, but in the other store, another site's, and partitioned under another site.
+      cookie('OptanonConsent', '.shop.com', { storeId: '1' }),
+      cookie('OptanonConsent', '.other.com'),
+      cookie('euconsent-v2', 'cmp.net', { ...cross, partitionKey: P_OTHER }),
+    ],
+  });
+  await h.ready();
+  const breakage = h.bg.get('CJBreakage');
+  const cookieEvent = breakage.cookieEvent;
+  const events = [];
+  breakage.cookieEvent = (...args) => { events.push(plain(args)); return cookieEvent(...args); };
+  const named = new Set(['OptanonConsent', 'cc_cookie', 'euconsent-v2', 'CONSENT']);
+  const elsewhere = ['CONSENT@video.net:0', 'CONSENT@video.net:0', 'OptanonConsent@.other.com:0', 'OptanonConsent@.shop.com:1', 'euconsent-v2@cmp.net:0'];
+
+  assert.equal(await h.CJCookies.clearSiteCookies('shop.com', '0', { only: (c) => named.has(c.name) }), 3);
+  assert.deepEqual(h.left(), [...elsewhere, '_fbp@.shop.com:0', '_ga@.shop.com:0', '_ga@www.shop.com:0', 'sid@shop.com:0'].sort());
+  // Each deletion reaches the breakage rules as a Reset's does; nothing is counted on a badge or in the log.
+  assert.deepEqual(events, [
+    ['0', 'shop.com', 'OptanonConsent', 'deleted', 'reset'], ['0', 'shop.com', 'cc_cookie', 'deleted', 'reset'],
+    ['0', 'cmp.net', 'euconsent-v2', 'deleted', 'reset'],
+  ]);
+  assert.deepEqual(h.badges(1), []);
+  assert.equal(h.chrome._.storage.local.blockedLog, undefined);
+
+  // A removal that would take a cookie only leaves out is skipped: www.shop.com's _ga is
+  // named, and its removal would take .shop.com's too.
+  assert.equal(await h.CJCookies.clearSiteCookies('shop.com', '0', { only: (c) => c.domain === 'www.shop.com' }), 0);
+  assert.equal(h.left().length, 9);
+
+  // Without only, every cookie of the site goes, as for Reset, but for the one whose removal
+  // would take another site's.
+  events.length = 0;
+  assert.equal(await h.CJCookies.clearSiteCookies('shop.com', '0'), 4);
+  assert.deepEqual(h.left(), elsewhere);
+  assert.deepEqual(events.map(([, site, name]) => `${name}@${site}`), ['sid@shop.com', '_fbp@shop.com', '_ga@shop.com', '_ga@shop.com']);
+});
+
 test('a pause queued before a batch starts holds the site\'s cookies, even behind a slow write', async () => {
   const h = setup();
   await h.set(cookie('_fbp', '.shop.com'));

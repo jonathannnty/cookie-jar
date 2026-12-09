@@ -115,6 +115,9 @@ const CJBannersOff = (() => {
     }
   }
 
+  // The cookies Choose again deletes: where a consent platform keeps the person's answer.
+  const consentState = (cookie) => CookieClassifier.isConsentCookie(cookie.name);
+
   // The site's answered record goes, in a writer task: its answer went with its cookies.
   async function forgetAnswered(site, incognito) {
     const [area, key] = answeredKey(incognito);
@@ -124,78 +127,16 @@ const CJBannersOff = (() => {
     await chrome.storage[area].set({ [key]: rest });
   }
 
-  // A site's cookies in one store: its own, on any of its hosts and paths, and those
-  // partitioned under it, for https and http, as CJCookies reads them for Reset. A partition
-  // key Chrome refuses (an http one, in some versions) reads nothing.
-  async function siteCookies(site, storeId) {
-    const partitioned = async (topLevelSite) => {
-      try {
-        return await chrome.cookies.getAll({ partitionKey: { topLevelSite }, storeId });
-      } catch (_) {
-        return [];
-      }
-    };
-    const lists = await Promise.all([
-      chrome.cookies.getAll({ domain: site, storeId }), partitioned(`https://${site}`), partitioned(`http://${site}`),
-    ]);
-    return lists.flat();
-  }
-
-  // The site's consent-state cookies in one store go (siteCookies, by name): a removal by
-  // the cookie's exact URL, store and partition. Chrome takes every cookie of that name the
-  // URL carries, and for a partitioned removal the unpartitioned ones too, so one whose
-  // removal would take another site's cookie stays. Each confirmed deletion reaches the
-  // breakage rules as a Reset's does ('reset': the site's deletion for R2(a), no name kept);
-  // none is counted on a badge or in the log. Resolves to the number deleted; never rejects.
-  async function deleteConsentCookies(site, storeId) {
-    const hostOf = (cookie) => String(cookie.domain || '').replace(/^\./, '');
-    const keyOf = (cookie) => [cookie.storeId || storeId, cookie.domain, cookie.path, cookie.name,
-      (cookie.partitionKey && cookie.partitionKey.topLevelSite) || ''].join('|');
-    // A cookie of the site: its own, or one partitioned under it.
-    const ofSite = (cookie) => CookieJarSite.siteOf(cookie.partitionKey ? cookie.partitionKey.topLevelSite : hostOf(cookie)) === site;
-    let cookies = [];
-    try {
-      cookies = (await siteCookies(site, storeId)).filter((cookie) => CookieClassifier.isConsentCookie(cookie.name));
-    } catch (e) {
-      console.warn("Cookie Jar: could not read a site's cookies", e);
-    }
-    let deleted = 0;
-    for (const cookie of cookies) {
-      try {
-        const details = {
-          url: (cookie.secure ? 'https://' : 'http://') + hostOf(cookie) + (cookie.path || '/'),
-          name: cookie.name, storeId: cookie.storeId || storeId,
-        };
-        if (cookie.partitionKey) details.partitionKey = cookie.partitionKey;
-        const partition = details.partitionKey ? details.partitionKey.topLevelSite : null;
-        // Every cookie the removal takes (Chromium 149).
-        const reach = async () => (await chrome.cookies.getAll({
-          url: details.url, name: details.name, storeId: details.storeId, partitionKey: {},
-        })).filter((c) => !c.partitionKey || (partition !== null && c.partitionKey.topLevelSite === partition));
-        const taken = await reach();
-        // Gone already (the removal of one of its siblings took it), or not the site's alone.
-        if (!taken.some((c) => keyOf(c) === keyOf(cookie)) || !taken.every(ofSite)) continue;
-        await chrome.cookies.remove(details);
-        const left = new Set((await reach()).map(keyOf));
-        for (const c of taken) {
-          if (left.has(keyOf(c))) continue;
-          deleted += 1;
-          CJBreakage.cookieEvent(c.storeId || storeId, CookieJarSite.siteOf(hostOf(c)), c.name, 'deleted', 'reset');
-        }
-      } catch (e) {
-        console.warn('Cookie Jar: could not delete a cookie', e);
-      }
-    }
-    return deleted;
-  }
-
   // CHOOSE_AGAIN, only ever for the person's click (CJMessages): site is the one the popup
   // named, and it must be the site the tab shows, the one its status names
   // (CJPolicy.pageUrlOf). Finding the tab's site, that check and every write are one writer
   // task, queued at once: the site is banners-off (synced false only when sync was full and
   // the choice stays on this device), and its answered record goes. Then, with banners off
   // already, so no page load in between can answer the banner again, the site's consent
-  // cookies go in the tab's store and the engine's styles leave the site's pages; a choice
+  // cookies go in the tab's store, through Reset's own deletion (CJCookies.clearSiteCookies,
+  // limited to CookieClassifier.isConsentCookie's names: partitions under the site included,
+  // a removal that would take another site's cookie skipped, each deletion reaching the
+  // breakage rules as Reset's do), and the engine's styles leave the site's pages; a choice
   // made in incognito reaches incognito tabs only. Resolves to {ok: true, deleted, synced},
   // or {ok: false} when the tab is gone, shows no site, or shows another, and then nothing
   // is deleted or written. Rejects when a write fails other than on the sync quota: then
@@ -231,7 +172,7 @@ const CJBannersOff = (() => {
     });
     return done.then(async (chosen) => {
       if (!chosen) return { ok: false };
-      const deleted = await deleteConsentCookies(site, chosen.storeId);
+      const deleted = await CJCookies.clearSiteCookies(site, chosen.storeId, { only: consentState });
       await CJPauses.removeEngineStylesForSite(site, chosen.incognito);
       return { ok: true, deleted, synced: chosen.synced };
     }).finally(() => {
