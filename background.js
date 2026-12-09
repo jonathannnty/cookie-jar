@@ -167,15 +167,16 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 // A tab replaced by another (Chrome swaps in a tab it loaded out of sight): the
 // replaced tab's navigation holds nothing back any more (CJCookies), the record moves
 // to the new tab id, and the replaced tab's sign-in record goes, as a closed tab's does;
-// so do its live-session record (CJLive) and its breakage window (CJBreakage), and it
-// leaves its site's visit (CJVisits).
+// so do its live-session record (CJLive) and its breakage window (CJBreakage). The new
+// tab joins its page's site's visit before the replaced tab leaves its own (CJVisits),
+// so a replacement on the same site ends no visit.
 chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) => {
   await CJState.ready;
   CJCookies.onTabGone(replacedTabId);
   const holding = CJHolds.onTabRemoved(replacedTabId);
   const live = CJLive.onTabRemoved(replacedTabId);
   const breaking = CJBreakage.onTabRemoved(replacedTabId);
-  const visiting = CJVisits.onTabGone(replacedTabId);
+  const visiting = CJVisits.onTabReplaced(replacedTabId, tabId);
   await CJTabs.onTabReplaced(replacedTabId, tabId);
   await Promise.all([holding, live, breaking, visiting]);
 });

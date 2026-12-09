@@ -16,9 +16,10 @@
 // memory: a worker that stops drops it, and the next time the site sets the cookie it is
 // queued again.
 // A site's own analytics IDs that the mode alone deletes wait while a tab of their store is
-// on the site, for 24 hours at most, and are judged again as a sweep when the visit ends
-// (CJVisits, story D8); the person's own rules (a chip, a pattern, the age rule) delete them
-// at once (PC16).
+// on the site, and are judged again as a sweep when the visit ends, or when its 24-hour window
+// is released (CJVisits, story D8): a release's are exempt from the wait, when queued and when
+// due, so the new window it begins spares none of them. The person's own rules (a chip, a
+// pattern, the age rule) delete them at once (PC16).
 // The breakage rules (CJBreakage) hear of every confirmed deletion, and whether Cookie
 // Jar made it as the site set the cookie ('real-time') or judged cookies already there
 // ('sweep'); of every cookie set after a deletion on its site; and of each tab whose own
@@ -30,8 +31,8 @@ const CJCookies = (() => {
 
   const queue = CookieJarQueue.create();
   // A queued key -> the cookie it stands for: {name, domain, path, secure, storeId,
-  // partitionKey, source}. source: 'real-time' when the site set it while queued, else
-  // 'sweep' (task-14-additions item 11).
+  // partitionKey, source, exempt}. source: 'real-time' when the site set it while queued, else
+  // 'sweep' (task-14-additions item 11). exempt: a visit's 24-hour release queued it (consider).
   const refs = new Map();
   // The one timer, set for the next item due; null while nothing waits.
   let timer = null;
@@ -89,15 +90,16 @@ const CJCookies = (() => {
 
   // The cookie's classification, and whether the rule deletes it now: a deletion the mode
   // alone decided (CookieJarRules.deleteReason) of a site's own analytics ID waits while a tab
-  // of its store is on the site, for 24 hours at most (CJVisits.defers, PC16).
-  function judge(cookie, prefs, rules, compiledPatterns, now) {
+  // of its store is on the site (CJVisits.defers, PC16), unless exempt (a visit's 24-hour
+  // release judges it).
+  function judge(cookie, prefs, rules, compiledPatterns, now, exempt = false) {
     const host = hostOfCookie(cookie);
     const classification = CookieClassifier.classifyCookie(cookie, host);
     const reason = CookieJarRules.deleteReason(classification, prefs, rules, {
       name: cookie.name, domain: cookie.domain, site: CookieJarSite.siteOf(host),
       expirationDate: cookie.expirationDate, now, compiledPatterns,
     });
-    const del = reason !== null && !CJVisits.defers(cookie, reason, classification.category, (cookie.storeId || '0') !== '0', now);
+    const del = reason !== null && (exempt || !CJVisits.defers(cookie, reason, classification.category, (cookie.storeId || '0') !== '0'));
     return { classification, del };
   }
 
@@ -123,9 +125,12 @@ const CJCookies = (() => {
 
   // Queues the cookies the rule deletes and nothing holds, as seen now; source says why
   // they are judged ('real-time': the site has just set it; 'sweep': already there, as a
-  // visit's end judges its site's analytics IDs, CJVisits). A cookie queued as the site set
-  // it stays so. The timer is set even when a later cookie fails, for those queued before it.
-  async function consider(cookies, source) {
+  // visit's end judges its site's analytics IDs, CJVisits). exempt: a visit's 24-hour release
+  // judges them (CJVisits), which the visit's wait does not hold back, now or when they are
+  // due (process): the window it begins spares none of them. A cookie queued as the site set
+  // it stays so, and one queued exempt stays so. The timer is set even when a later cookie
+  // fails, for those queued before it.
+  async function consider(cookies, source, { exempt = false } = {}) {
     const now = CJState.now();
     if (!cookies.length) return;
     try {
@@ -133,7 +138,7 @@ const CJCookies = (() => {
       const compiledPatterns = CookieJarRules.compilePatterns(rules);
       const holds = new Map();
       for (const cookie of cookies) {
-        if (!judge(cookie, prefs, rules, compiledPatterns, now).del) continue;
+        if (!judge(cookie, prefs, rules, compiledPatterns, now, exempt).del) continue;
         const storeId = cookie.storeId || '0';
         if (!holds.has(storeId)) holds.set(storeId, holdsForQueueing(storeId));
         if (CookieJarPolicy.cookieHeld(cookie, await holds.get(storeId))) continue;
@@ -143,6 +148,7 @@ const CJCookies = (() => {
           name: cookie.name, domain: cookie.domain, path: cookie.path || '/', secure: Boolean(cookie.secure),
           storeId, partitionKey: cookie.partitionKey,
           source: queued && queued.source === 'real-time' ? 'real-time' : source,
+          exempt: exempt || Boolean(queued && queued.exempt),
         });
         queue.add(key, CookieJarSite.siteOf(hostOfCookie(cookie)), now);
       }
@@ -172,8 +178,8 @@ const CJCookies = (() => {
   // A cookie set (a removal changes nothing): queued if the rule deletes it and nothing
   // holds it, as the site's set ('real-time'). The breakage rules hear of the set first: a
   // cookie set again after Cookie Jar deleted one of its site's is a loop's evidence
-  // (R2(b)). A visit of its site past its 24 hours has the site's analytics IDs judged
-  // again (CJVisits.onCookieSet). Never rejects.
+  // (R2(b)). A visit of its site whose window has passed its 24 hours has the window
+  // released, and goes on with a new one (CJVisits.onCookieSet). Never rejects.
   async function onChanged({ removed, cookie } = {}) {
     if (removed || !cookie) return;
     CJBreakage.cookieEvent(cookie.storeId || '0', CookieJarSite.siteOf(hostOfCookie(cookie)), cookie.name, 'set');
@@ -332,9 +338,11 @@ const CJCookies = (() => {
 
   // One batch (the timer's, one at a time): deletes the items due at now, each one still
   // there, that nothing holds and the rule still deletes, when every other cookie its
-  // removal takes passes the same checks. The holds are read once per store, behind
-  // every change already queued on the writer (a pause asked for before the batch
-  // counts); the patterns compiled once. Never rejects.
+  // removal takes passes the same checks. An item a visit's 24-hour release queued is
+  // judged, with the cookies its removal takes (of its name, and so its site's), exempt from
+  // the visit's wait (consider). The holds are read once per store, behind every change
+  // already queued on the writer (a pause asked for before the batch counts); the patterns
+  // compiled once. Never rejects.
   async function process(now) {
     const batch = queue.takeDue(now).map(({ key }) => {
       const ref = refs.get(key);
@@ -359,7 +367,7 @@ const CJCookies = (() => {
           if (!holds.has(ref.storeId)) holds.set(ref.storeId, heldFor(ref.storeId));
           const held = await holds.get(ref.storeId);
           if (CookieJarPolicy.cookieHeld(fresh, held)) continue;
-          const { classification, del } = judge(fresh, prefs, rules, compiledPatterns, now);
+          const { classification, del } = judge(fresh, prefs, rules, compiledPatterns, now, ref.exempt);
           if (!del) continue;
           // The removal takes every cookie in reach: key -> category of each, once it may go.
           const categories = new Map([[keyOf(fresh), classification.category]]);
@@ -372,7 +380,7 @@ const CJCookies = (() => {
           for (const other of reach) {
             if (categories.has(keyOf(other))) continue;
             if (CookieJarPolicy.cookieHeld(other, held)) { kept = true; break; }
-            const verdict = judge(other, prefs, rules, compiledPatterns, now);
+            const verdict = judge(other, prefs, rules, compiledPatterns, now, ref.exempt);
             if (!verdict.del) { kept = true; break; }
             categories.set(keyOf(other), verdict.classification.category);
           }

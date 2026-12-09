@@ -2,30 +2,37 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Visit-scoped analytics IDs (story D8, spec 5.5 "First-party analytics IDs"). A site's own
-// analytics IDs, such as _ga, stay while a tab of their store is on the site, for 24 hours at
-// most, so a page that picks an A/B variant from them keeps it from page to page. A visit
-// begins when a tab's top page commits on a site no tab of that store is on, and ends when
-// the last of them leaves the site: for another site, for a page that is no web page, or by
-// closing or being replaced. While it lasts, and for 24 hours from its start, the deletion of
-// an unpartitioned analytics cookie of the site that the mode alone decided waits (defers);
-// what the person's own rules delete (a chip, a pattern, the age rule) still goes at once, as
-// does every other cookie the rule deletes (PC16). When a visit ends, and at the site's first
-// cookie set or commit 24 hours or more after it began (no timer: the 24 hours are checked as
-// events come), the site's first-party analytics cookies in the visit's store are judged
-// again as a sweep (CJCookies.consider, 'sweep'): those deletions are no loop's evidence for
-// R2(b), though R2(a) hears of them (task-20-additions item 2). Past its 24 hours a visit
-// keeps nothing: the site's analytics IDs go as they are set, until the visit ends.
-// State: session `visits`, {regular, incognito: {[site]: {since, tabs: [tabId]}}}, where a
-// site has an entry only while a tab of the store is on it. The worker keeps it in memory (the
-// mirror), read at its start (sweepAtStart); each event is one writer task, queued as the
-// event comes, which writes the key when it changed it. A session without `visits` is a fresh
-// one (a new browser session, or the extension's reload or update, which empty the session):
-// the open tabs' visits begin then, and the analytics IDs of the sites no tab of their store
-// is on are swept. The incognito half goes with the last incognito window (purgeIncognito).
+// analytics IDs, such as _ga, stay while a tab of their store is on the site, each set of
+// them for 24 hours at most, so a page that picks an A/B variant from them keeps it from page
+// to page. A visit begins when a tab's top page commits on a site no tab of that store is on,
+// and ends when the last of them leaves the site: for another site, for a page that is no web
+// page, by closing, or by being replaced by a tab that is not on the site (a tab that replaces
+// one joins its own page's site's visit first). While it lasts, the deletion of an
+// unpartitioned analytics cookie of the site that the mode alone decided waits (defers); what
+// the person's own rules delete (a chip, a pattern, the age rule) still goes at once, as does
+// every other cookie the rule deletes (PC16). When a visit ends, the site's first-party
+// analytics cookies in the visit's store are judged again as a sweep (CJCookies.consider,
+// 'sweep'): those deletions are no loop's evidence for R2(b), though R2(a) hears of them
+// (task-20-additions item 2). The 24 hours are a window's, from the visit's start: at the
+// site's first cookie set or commit 24 hours or more after its window began (no timer: the 24
+// hours are checked as events come), the window is released, once. The visit goes on with a
+// new window from then, which is written first, and the site's first-party analytics cookies
+// are judged again as a sweep that the visit's wait does not hold back, when queued or when
+// due (exempt), so the IDs the window kept go once. The IDs set after are kept again, until
+// the last tab leaves or the new window passes its 24 hours (task-20 fix round 1, F1). A
+// worker that stops before the release's deletions keeps the IDs until then.
+// State: session `visits`, {regular, incognito: {[site]: {since, tabs: [tabId]}}}, since
+// being when the visit's window began, where a site has an entry only while a tab of the
+// store is on it. The worker keeps it in memory (the mirror), read at its start
+// (sweepAtStart); each event is one writer task, queued as the event comes, which writes the
+// key when it changed it. A session without `visits` is a fresh one (a new browser session,
+// or the extension's reload or update, which empty the session): the open tabs' visits begin
+// then, and the analytics IDs of the sites no tab of their store is on are swept. The
+// incognito half goes with the last incognito window (purgeIncognito).
 const CJVisits = (() => {
   const KEY = 'visits';
   const HALVES = ['regular', 'incognito'];
-  // How long a visit keeps its site's analytics IDs at most (spec 5.5).
+  // How long a visit's window keeps its site's analytics IDs at most (spec 5.5).
   const LIMIT_MS = 24 * 60 * 60 * 1000;
 
   const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -46,7 +53,8 @@ const CJVisits = (() => {
   let written;
   // The mirror's first load, shared by every caller; a load that fails is tried again.
   let loading = null;
-  // The visits past their 24 hours whose site this worker has judged again, as half|site|since.
+  // The windows past their 24 hours this worker has released, as half|site|since: a window
+  // is released at most once.
   const limited = new Set();
   const limitKey = (half, site, visit) => `${half}|${site}|${visit.since}`;
 
@@ -114,27 +122,40 @@ const CJVisits = (() => {
     }
   }
 
-  // A visit's end, or its 24 hours: the site's first-party analytics cookies in the half's
-  // store, on any of its hosts, are judged again as a sweep. Never rejects.
-  async function release(half, site) {
+  // A visit's end, or a window's release (exempt): the site's first-party analytics cookies in
+  // the half's store, on any of its hosts, are judged again as a sweep; a window's release is
+  // exempt from the visit's wait, so the new window it began spares none of them. Never rejects.
+  async function release(half, site, exempt = false) {
     try {
       const stores = await storesOf(half);
       const lists = await Promise.all(stores.map((storeId) => chrome.cookies.getAll({ domain: site, storeId })));
-      await CJCookies.consider(lists.flat().filter((cookie) => siteOfCookie(cookie) === site && isFirstPartyAnalytics(cookie)), 'sweep');
+      const ids = lists.flat().filter((cookie) => siteOfCookie(cookie) === site && isFirstPartyAnalytics(cookie));
+      await CJCookies.consider(ids, 'sweep', { exempt });
     } catch (e) {
       console.warn("Cookie Jar: could not judge a site's analytics IDs again", e);
     }
   }
 
-  // Whether the half's visit of the site has passed its 24 hours at now and this worker has
-  // not judged the site again for them: then it is marked as judged.
+  // When the half's visit of the site has a window past its 24 hours at now that this worker
+  // has not released yet: that window's since, the window being marked as released. Else null.
   function pastLimit(half, site, now) {
     const visit = mirror && mirror[half].get(site);
-    if (!visit || now - visit.since < LIMIT_MS) return false;
+    if (!visit || now - visit.since < LIMIT_MS) return null;
     const key = limitKey(half, site, visit);
-    if (limited.has(key)) return false;
+    if (limited.has(key)) return null;
     limited.add(key);
-    return true;
+    return visit.since;
+  }
+
+  // A window's release (pastLimit): the visit, if it still has the window that began at since,
+  // goes on with a new one from now. Returns the site to judge again, exempt, or nothing when
+  // the visit has ended meanwhile (its end judges the site) or has a new window already.
+  function renew(half, site, since, now) {
+    const visit = mirror[half].get(site);
+    if (!visit || visit.since !== since) return [];
+    mirror[half].set(site, { since: now, tabs: visit.tabs });
+    limited.delete(limitKey(half, site, visit));
+    return [{ half, site, exempt: true }];
   }
 
   // The tab joins the half's visit of the site, which begins at now if it has none.
@@ -165,8 +186,9 @@ const CJVisits = (() => {
   }
 
   // One change, as one writer task queued now: apply() changes the mirror and resolves to the
-  // sites to judge again, [{half, site}], which are judged once the task has written. Never
-  // rejects; a failure is logged.
+  // sites to judge again, [{half, site, exempt}], which are judged once the task has written
+  // (so a new window is stored before its release queues anything). Never rejects; a failure
+  // is logged.
   function change(apply) {
     const task = CJState.writer.run(async () => {
       await ensureLoaded();
@@ -174,26 +196,31 @@ const CJVisits = (() => {
       await flush();
       return sites;
     });
-    return task.then((sites) => Promise.all(sites.map(({ half, site }) => release(half, site))))
+    return task.then((sites) => Promise.all(sites.map(({ half, site, exempt }) => release(half, site, exempt))))
       .then(() => {}, (e) => console.warn('Cookie Jar: could not record a visit', e));
   }
 
+  // The tab's top page is on site (null for a page that is no web page) in the half, at now:
+  // the tab leaves the visit it was in unless it stays on that site, and joins the site's
+  // visit. Returns the visits it was the last tab of, which have ended.
+  function place(tabId, half, site, now) {
+    const ended = leave(tabId, site ? { half, site } : null);
+    if (site) join(half, site, tabId, now);
+    return ended;
+  }
+
   // A tab's top page committed on site (null for a page that is no web page) at now: the tab
-  // leaves the visit it was in unless it stays on that site, and joins the site's visit in its
-  // store. incognito is the tab's store, or a promise of it, read in the task: null when the
-  // tab is gone, which changes nothing (its removal ends its visit). A visit past its 24 hours
-  // has its site judged again.
+  // is placed there in its store (place). incognito is the tab's store, or a promise of it,
+  // read in the task: null when the tab is gone, which changes nothing (its removal ends its
+  // visit). A window past its 24 hours is released (renew).
   function onTopCommit(tabId, site, incognito, now) {
     return change(async () => {
       const where = await incognito;
       if (where === null || where === undefined) return [];
       const half = halfOf(where);
-      const sites = leave(tabId, site ? { half, site } : null);
-      if (site) {
-        join(half, site, tabId, now);
-        if (pastLimit(half, site, now)) sites.push({ half, site });
-      }
-      return sites;
+      const sites = place(tabId, half, site, now);
+      const since = site ? pastLimit(half, site, now) : null;
+      return since === null ? sites : [...sites, ...renew(half, site, since, now)];
     });
   }
 
@@ -207,28 +234,47 @@ const CJVisits = (() => {
     return onTopCommit(details.tabId, webSiteOf(details.url), incognitoOf(details.tabId), CJState.now());
   }
 
-  // tabs.onRemoved, and webNavigation.onTabReplaced for the tab replaced: the tab leaves its visit.
+  // tabs.onRemoved: the tab leaves its visit.
   function onTabGone(tabId) {
     return change(async () => leave(tabId));
   }
 
-  // A cookie a site set (CJCookies.onChanged), at now: once the visit of its site in its store
-  // has passed its 24 hours, the site is judged again, once per visit. Reads the mirror only.
-  // Never rejects.
+  // webNavigation.onTabReplaced: Chrome swapped in tab tabId, which it loaded out of sight, for
+  // replacedTabId. Its own commit came while no tabs.get could read it, so it joined nothing
+  // (incognitoOf): it is placed now on its page's site in its store, as read at the event, and
+  // only then does the replaced tab leave its visit. So a replacement on the same site ends no
+  // visit, and one on another site ends the replaced tab's part of its old one. A replacing tab
+  // Chrome cannot read is placed nowhere; the replaced tab leaves as a closed one does.
+  function onTabReplaced(replacedTabId, tabId) {
+    const now = CJState.now();
+    const read = chrome.tabs.get(tabId).then((tab) => tab || null, () => null);
+    return change(async () => {
+      const tab = await read;
+      const ended = tab ? place(tabId, halfOf(Boolean(tab.incognito)), webSiteOf(tab.url), now) : [];
+      return [...ended, ...leave(replacedTabId)];
+    });
+  }
+
+  // A cookie a site set (CJCookies.onChanged), at now: once the window of its site's visit in
+  // its store has passed its 24 hours, it is released (renew), once. Reads the mirror only,
+  // unless it releases. Never rejects.
   function onCookieSet(cookie, now) {
     const site = cookie ? siteOfCookie(cookie) : null;
     const half = cookie ? halfOfStore(cookie.storeId) : null;
-    return site && pastLimit(half, site, now) ? release(half, site) : Promise.resolve();
+    const since = site ? pastLimit(half, site, now) : null;
+    return since === null ? Promise.resolve() : change(async () => renew(half, site, since, now));
   }
 
   // Whether the deletion the rule decided (reason, CookieJarRules.deleteReason) waits for the
   // cookie's visit (PC16): the mode decided, the cookie is an analytics one and unpartitioned,
-  // and its site has a visit in its store (incognito) that began less than 24 hours before now.
-  function defers(cookie, reason, category, incognito, now) {
+  // and its site has a visit in its store (incognito). The 24 hours are kept by the window's
+  // release, which this wait does not hold back (CJCookies.consider, exempt): until it comes,
+  // at the site's next event, a window past them still keeps its IDs, so no cookie its site
+  // sets as the window passes is judged ahead of the release, and none is deleted as set.
+  function defers(cookie, reason, category, incognito) {
     if (reason !== 'mode' || category !== 'analytics' || !cookie || cookie.partitionKey || !mirror) return false;
     const site = siteOfCookie(cookie);
-    const visit = site ? mirror[halfOf(incognito)].get(site) : undefined;
-    return Boolean(visit) && now - visit.since < LIMIT_MS;
+    return Boolean(site) && mirror[halfOf(incognito)].has(site);
   }
 
   // A fresh session's open tabs, each joining its site's visit from now.
@@ -292,5 +338,5 @@ const CJVisits = (() => {
     }
   }
 
-  return { onCommitted, onTopCommit, onTabGone, onCookieSet, defers, sweepAtStart, purgeIncognito };
+  return { onCommitted, onTopCommit, onTabGone, onTabReplaced, onCookieSet, defers, sweepAtStart, purgeIncognito };
 })();
