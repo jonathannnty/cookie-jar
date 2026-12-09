@@ -40,7 +40,9 @@ const rowStates = {}; // what each row's switch shows: 'on', 'off' or 'mixed' (C
 // (task-16-round-1-findings I1).
 const SESSION = Date.now();
 // The reasons whose Keep paused the person clicked in this session: their notice stays
-// closed while the popup is open, though the worker still offers it to this session.
+// closed while their pause lasts, though the worker still offers it to this session. A
+// status without the reason (the pause ended) forgets it, so a new pause for the same
+// reason is a new notice (render).
 const keptPaused = new Set();
 
 // What the popup says when the worker sends no answer (undefined) to a change.
@@ -394,6 +396,7 @@ async function render() {
     return;
   }
   status = next;
+  for (const reason of keptPaused) if (!next.reasons.some((r) => r.reason === reason)) keptPaused.delete(reason);
   renderStatus();
   renderPause();
   const label = await siteLabel(next);

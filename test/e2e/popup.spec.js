@@ -692,6 +692,15 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] for as l
   await waitForStatus(later, ['Active here']);
   await waitForToast(later, 'Done.');
   assert.equal(await stored(), null, 'the automatic pause is gone');
+
+  // The first popup, still open, sees the pause gone. A new pause for the same reason is a
+  // new notice there: its Keep paused shows, as Keep paused closed only the old one's.
+  await popup.evaluate(() => render());
+  await waitForStatus(popup, ['Active here']);
+  await autoPause('reloads.test', 'auto-reloads');
+  await popup.evaluate(() => render());
+  await waitForStatus(popup, [text]);
+  await waitForActions(popup, ['Keep paused', 'Turn back on']);
 });
 
 test("popup-states: an automatic pause for a redirect loop, and its real [Clear this site's cookies and reload] signs the site out and reloads the tab; the pause stays", { timeout: 90000 }, async (t) => {
