@@ -478,3 +478,59 @@ test('a synced pause of a site paused here already, by 1.1.2 hostnames or while 
   assert.deepEqual(h.scriptRuns(), [], 'no engine styles to remove: both were paused here already');
   assert.deepEqual(h.chrome._.storage.session.incognitoResumes, ['legacy.test', 'kept.test'], 'the incognito resumes stay');
 });
+
+// Finding F3 (round 1): a pause marks its site as pausing (CJPauses' pausing) only while it is in
+// flight, so the storage change of its own write is left to it. The mark goes as the pause ends,
+// whatever its end; one left behind would stop that site's synced pauses applying live, silently.
+// These are the marks' bound: the most they hold is the pauses in flight.
+test('finding F3: after PAUSE_SITE and RESUME_SITE, a pause of the site synced in from another device removes its engine styles live', async () => {
+  const h = setup({ tabs: [{ id: 1, url: 'https://remote.test/', frames: [frame(0, -1, 'A', 'https://remote.test/')] }] });
+  await h.ready();
+  assert.deepEqual(await h.message({ type: 'PAUSE_SITE', tabId: 1 }), { site: 'remote.test', synced: true });
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: 'remote.test', incognito: false }), { ok: true });
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, []);
+  const runs = h.scriptRuns().length;
+  // Another device pauses remote.test.
+  await h.chrome.storage.sync.set({ pausedSites: ['remote.test'] });
+  await flush();
+  assert.deepEqual(h.scriptRuns().slice(runs).map((injection) => plain(injection.target)), [{ tabId: 1, documentIds: ['A'] }]);
+});
+
+test('finding F3: after a PAUSE_SITE whose writer task fails, a pause of the site synced in from another device removes its engine styles live', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ tabs: [{ id: 1, url: 'https://remote.test/', frames: [frame(0, -1, 'A', 'https://remote.test/')] }] });
+  await h.ready();
+  // Not a quota error: the pause's writer task throws, and the pause gets no answer.
+  h.chrome._.failNextSet('sync', new Error('test: sync cannot be written'));
+  assert.equal(await h.message({ type: 'PAUSE_SITE', tabId: 1 }), undefined);
+  assert.ok(warn.mock.calls.some((c) => c.arguments[0] === 'Cookie Jar: could not answer' && c.arguments[1] === 'PAUSE_SITE'));
+  assert.equal(h.chrome._.storage.sync.pausedSites, undefined, 'nothing stored');
+  assert.deepEqual(h.scriptRuns(), [], 'a pause that failed removes no styles');
+  // Another device pauses remote.test.
+  await h.chrome.storage.sync.set({ pausedSites: ['remote.test'] });
+  await flush();
+  assert.deepEqual(h.scriptTargets(), [{ tabId: 1, documentIds: ['A'] }]);
+});
+
+test('finding F3: the same after an IMPORT_PAUSES that stores and a RESUME_SITE, and after an IMPORT_PAUSES whose writer task fails', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ tabs: [{ id: 1, url: 'https://remote.test/', frames: [frame(0, -1, 'A', 'https://remote.test/')] }] });
+  await h.ready();
+  const targetsSince = (runs) => h.scriptRuns().slice(runs).map((injection) => plain(injection.target));
+  assert.deepEqual(await h.message({ type: 'IMPORT_PAUSES', sites: ['remote.test'], mode: 'merge' }), { ok: true });
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: 'remote.test', incognito: false }), { ok: true });
+  let runs = h.scriptRuns().length;
+  await h.chrome.storage.sync.set({ pausedSites: ['remote.test'] }); // another device pauses remote.test
+  await flush();
+  assert.deepEqual(targetsSince(runs), [{ tabId: 1, documentIds: ['A'] }], 'after the import that stored');
+
+  assert.deepEqual(await h.message({ type: 'RESUME_SITE', site: 'remote.test', incognito: false }), { ok: true });
+  h.chrome._.failNextSet('sync', new Error('test: sync cannot be written'));
+  assert.equal(await h.message({ type: 'IMPORT_PAUSES', sites: ['remote.test'], mode: 'merge' }), undefined);
+  assert.ok(warn.mock.calls.some((c) => c.arguments[0] === 'Cookie Jar: could not answer' && c.arguments[1] === 'IMPORT_PAUSES'));
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, [], 'the failed import stored nothing');
+  runs = h.scriptRuns().length;
+  await h.chrome.storage.sync.set({ pausedSites: ['remote.test'] }); // and pauses it again
+  await flush();
+  assert.deepEqual(targetsSince(runs), [{ tabId: 1, documentIds: ['A'] }], 'after the failed import');
+});
