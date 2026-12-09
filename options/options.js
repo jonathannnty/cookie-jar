@@ -12,7 +12,14 @@ const ADVANCED_DEFS = [
   { cat: 'advertising',   icon: '📢', bg: '#FDECEA', required: false, label: 'Advertising',  desc: 'Deliver targeted ads and measure conversions.' },
 ];
 
-let currentPrefs = { ...CookiePrefs.DEFAULT_PREFS };
+// The preferences as stored when last read or written (loaded), and what the controls
+// show (edited): loaded with the person's unsaved changes. Save writes only those changes,
+// onto the preferences stored then (finding M8).
+let loaded = CookiePrefs.mergePrefs(null);
+let edited = structuredClone(loaded);
+
+// What the page says when Save, Reset or an import could not store the change.
+const NOT_SAVED = 'The change was not saved. Try again.';
 
 function setStatus(msg, timeout = 0) {
   const el = document.getElementById('saveStatus');
@@ -21,26 +28,39 @@ function setStatus(msg, timeout = 0) {
 }
 
 // ── Load ───────────────────────────────────────────────
+// The controls show edited.
+function render() {
+  document.getElementById('autoApply').checked = edited.autoApply !== false;
+  document.getElementById('runOnLocalSites').checked = edited.runOnLocalSites === true;
+  document.getElementById('simpleOptional').checked = edited.simple.optional ?? false;
+  document.getElementById('simpleFunctional').checked = edited.simple.functional !== false;
+
+  const autoConsentEnabled = edited.autoConsent?.enabled !== false;
+  document.getElementById('autoConsentEnabled').checked = autoConsentEnabled;
+  setMode(edited.mode || 'simple', false);
+  applySavedToAdvanced();
+}
+
+// The stored preferences, shown with no unsaved changes.
 async function load() {
   const data = await chrome.storage.sync.get('preferences');
-  currentPrefs = CookiePrefs.mergePrefs(data.preferences);
+  loaded = CookiePrefs.mergePrefs(data.preferences);
+  edited = structuredClone(loaded);
+  render();
+}
 
-
-  document.getElementById('autoApply').checked = currentPrefs.autoApply !== false;
-  document.getElementById('runOnLocalSites').checked = currentPrefs.runOnLocalSites === true;
-  document.getElementById('simpleOptional').checked = currentPrefs.simple.optional ?? false;
-  document.getElementById('simpleFunctional').checked = currentPrefs.simple.functional !== false;
-
-  const autoConsentEnabled = currentPrefs.autoConsent?.enabled !== false;
-  document.getElementById('autoConsentEnabled').checked = autoConsentEnabled;
-  setMode(currentPrefs.mode || 'simple', false);
-  buildAdvancedRows();
-  applySavedToAdvanced();
+// next is stored now (written by this page, or changed elsewhere): the person's unsaved
+// changes stay on top of it, and the controls show the result.
+function rebase(next) {
+  const edits = CookieJarSettings.diff(loaded, edited);
+  loaded = next;
+  edited = CookieJarSettings.applyDiff(next, edits);
+  render();
 }
 
 // ── Mode ───────────────────────────────────────────────
 function setMode(mode, updatePrefs = true) {
-  currentPrefs.mode = mode;
+  edited.mode = mode;
   document.getElementById('modeSimpleCard').classList.toggle('selected', mode === 'simple');
   document.getElementById('modeAdvancedCard').classList.toggle('selected', mode === 'advanced');
   document.getElementById('sectionSimple').classList.toggle('hidden', mode !== 'simple');
@@ -79,7 +99,7 @@ function buildAdvancedRows() {
   // Listen for changes
   container.querySelectorAll('input[data-cat]:not([disabled])').forEach(input => {
     input.addEventListener('change', () => {
-      currentPrefs.categories[input.dataset.cat] = input.checked;
+      edited.categories[input.dataset.cat] = input.checked;
       setStatus('Unsaved changes');
     });
   });
@@ -88,51 +108,62 @@ function buildAdvancedRows() {
 function applySavedToAdvanced() {
   document.querySelectorAll('[data-cat]:not([disabled])').forEach(input => {
     const cat = input.dataset.cat;
-    if (currentPrefs.categories[cat] !== undefined) {
-      input.checked = currentPrefs.categories[cat];
+    if (edited.categories[cat] !== undefined) {
+      input.checked = edited.categories[cat];
     }
   });
 }
 
 // ── Listen for simple changes ──────────────────────────
 document.getElementById('autoApply').addEventListener('change', e => {
-  currentPrefs.autoApply = e.target.checked;
+  edited.autoApply = e.target.checked;
   setStatus('Unsaved changes');
 });
 
 document.getElementById('runOnLocalSites').addEventListener('change', e => {
-  currentPrefs.runOnLocalSites = e.target.checked;
+  edited.runOnLocalSites = e.target.checked;
   setStatus('Unsaved changes');
 });
 
 document.getElementById('autoConsentEnabled').addEventListener('change', e => {
-  currentPrefs.autoConsent.enabled = e.target.checked;
+  edited.autoConsent.enabled = e.target.checked;
   setStatus('Unsaved changes');
 });
 
 document.getElementById('simpleOptional').addEventListener('change', e => {
-  currentPrefs.simple.optional = e.target.checked;
+  edited.simple.optional = e.target.checked;
   setStatus('Unsaved changes');
 });
 
 document.getElementById('simpleFunctional').addEventListener('change', e => {
-  currentPrefs.simple.functional = e.target.checked;
+  edited.simple.functional = e.target.checked;
   setStatus('Unsaved changes');
 });
 
 // ── Save ───────────────────────────────────────────────
+// Only what the person changed, onto the preferences stored when the write runs
+// (CookieJarSettings.write): a change made elsewhere since the page loaded is kept.
 document.getElementById('btnSave').addEventListener('click', async () => {
-  await chrome.storage.sync.set({ preferences: currentPrefs });
-  setStatus('Saved ✓', 2500);
+  try {
+    rebase(await CookieJarSettings.write('sync', 'preferences',
+      (fresh) => CookieJarSettings.applyDiff(fresh, CookieJarSettings.diff(loaded, edited))));
+    setStatus('Saved ✓', 2500);
+  } catch {
+    setStatus(NOT_SAVED);
+  }
 });
 
 // ── Reset ──────────────────────────────────────────────
 document.getElementById('btnReset').addEventListener('click', async () => {
   if (!confirm('Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.')) return;
-  currentPrefs = CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS);
-  await chrome.storage.sync.set({ preferences: currentPrefs });
-  load();
-  setStatus('Reset to defaults ✓', 2500);
+  try {
+    loaded = await CookieJarSettings.write('sync', 'preferences', () => CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS));
+    edited = structuredClone(loaded);
+    render();
+    setStatus('Reset to defaults ✓', 2500);
+  } catch {
+    setStatus(NOT_SAVED);
+  }
 });
 
 // ── Export ─────────────────────────────────────────────
@@ -202,16 +233,15 @@ function readSettingsFile(text) {
 
 // Writes what readSettingsFile read. The pauses go first, through the worker
 // (IMPORT_PAUSES): unless it answers {ok: true}, nothing else is written and the
-// import fails.
+// import fails. Then the per-site rules, the part that can be over the sync item quota
+// (nothing more is written then), and the preferences, each through the page's writer.
 async function importSettings({ preferences, customRules, sites }) {
   if (sites.length) {
     const reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
     if (reply?.ok !== true) throw new Error('the pauses were not imported');
   }
-  const items = {};
-  if (preferences) items.preferences = preferences;
-  if (customRules) items.customRules = customRules;
-  if (Object.keys(items).length) await chrome.storage.sync.set(items);
+  if (customRules) await CookieJarSettings.write('sync', 'customRules', () => customRules);
+  if (preferences) await CookieJarSettings.write('sync', 'preferences', () => preferences);
 }
 
 document.getElementById('btnImport')?.addEventListener('click', () => {
@@ -231,4 +261,13 @@ document.getElementById('importFile')?.addEventListener('change', async e => {
   e.target.value = '';
 });
 
+// A change made elsewhere (the popup, the full page, another device by sync) shows at
+// once: stored preferences move loaded, and the unsaved changes stay on top. The per-site
+// rules and the pauses do not show here; a change to them renders the page again.
+CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], (changes, area) => {
+  if (area === 'sync' && changes.preferences) rebase(CookiePrefs.mergePrefs(changes.preferences.newValue));
+  else render();
+});
+
+buildAdvancedRows();
 load();

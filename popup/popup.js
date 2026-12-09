@@ -89,20 +89,10 @@ async function readPrefs() {
   }
 }
 
-// Preference writes run one after another (one chain for the popup), so a quick second
-// change reads the first one's result, not the same snapshot.
-let prefsWrites = Promise.resolve();
-
-// After any earlier write, reads the stored preferences again, merged, and writes
-// change(prefs). Rejects when the read or the write fails; a failed read writes nothing.
-function writePrefs(change) {
-  const write = prefsWrites.then(async () => {
-    const { preferences } = await chrome.storage.sync.get('preferences');
-    await chrome.storage.sync.set({ preferences: change(CookiePrefs.mergePrefs(preferences)) });
-  });
-  prefsWrites = write.catch(() => {});
-  return write;
-}
+// After any earlier write of the popup's, reads the stored preferences again, merged, and
+// writes change(prefs) (CookieJarSettings.write). Rejects when the read or the write fails;
+// a failed read writes nothing.
+const writePrefs = (change) => CookieJarSettings.write('sync', 'preferences', change);
 
 // writePrefs(change), resolving true once stored and false when it was not.
 const saved = (change) => writePrefs(change).then(() => true, () => false);

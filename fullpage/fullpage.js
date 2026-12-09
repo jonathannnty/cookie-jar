@@ -152,25 +152,18 @@ async function renderRows() {
 // What the page says when a change could not be stored.
 const NOT_SAVED = 'The change was not saved. Try again.';
 
-// Row writes run one after another (one chain for the page), so a quick second change
-// reads the first one's result, not the same snapshot.
-let rowWrites = Promise.resolve();
-
-// A row changed: after any earlier row write, the stored preferences are read again
-// and written with this one change; a failed read or write says so. The switches then
-// show what is stored.
-function changeRow(id, checked) {
-  rowWrites = rowWrites.then(async () => {
-    try {
-      const { preferences } = await chrome.storage.sync.get('preferences');
-      await chrome.storage.sync.set({ preferences: CookieJarRows.withChange(id, checked, CookiePrefs.mergePrefs(preferences)) });
-      showMessage('fpRowsError', '');
-    } catch {
-      showMessage('fpRowsError', NOT_SAVED);
-    }
-    await renderRows();
-  });
-  return rowWrites;
+// A row changed: after the page's earlier writes, the stored preferences are read again
+// and written with this one change (CookieJarSettings.write, which runs the page's
+// writes one after another, so a quick second change reads the first one's result); a
+// failed read or write says so. The switches then show what is stored.
+async function changeRow(id, checked) {
+  try {
+    await CookieJarSettings.write('sync', 'preferences', (prefs) => CookieJarRows.withChange(id, checked, prefs));
+    showMessage('fpRowsError', '');
+  } catch {
+    showMessage('fpRowsError', NOT_SAVED);
+  }
+  await renderRows();
 }
 
 buildRows();
@@ -687,7 +680,10 @@ const custPatternInput = document.getElementById('custPatternInput');
 const custAddPattern   = document.getElementById('custAddPattern');
 
 let customizeVisible = false;
-let customRules = { domains: [], maxAgeDays: null, blockedPatterns: [] };
+// No per-site rules, no age rule, no patterns: what an install with none stored has.
+const noRules = () => ({ domains: [], maxAgeDays: null, blockedPatterns: [] });
+// The stored per-site rules as last read or written; the Customize view shows them.
+let customRules = noRules();
 
 const PATTERN_PRESETS = [
   { pattern: '_ga*',   label: 'Google Analytics',         why: 'Tracks sessions, page views, and events on sites using GA4' },
@@ -712,16 +708,31 @@ btnCustomize?.addEventListener('click', () => {
 async function loadCustomRules() {
   try {
     const data = await chrome.storage.sync.get('customRules');
-    customRules = data.customRules || { domains: [], maxAgeDays: null, blockedPatterns: [] };
+    customRules = data.customRules || noRules();
   } catch (e) { /* unavailable outside extension context */ }
   updateCustRuleCount();
 }
 
-async function saveCustomRules() {
+// A change to the per-site rules: edit(rules) changes the rules stored when the write runs
+// (CookieJarSettings.write), so rules stored since the page loaded, by sync or another
+// page, are kept (finding M3). The Customize view then shows what is stored. A write that
+// fails (sync is full, say) says so and changes nothing. Resolves true once stored.
+async function editRules(edit) {
+  let saved = true;
   try {
-    await chrome.storage.sync.set({ customRules });
-  } catch (e) { /* unavailable outside extension context */ }
-  updateCustRuleCount();
+    customRules = await CookieJarSettings.write('sync', 'customRules', (fresh) => {
+      const rules = structuredClone(fresh || noRules());
+      edit(rules);
+      return rules;
+    });
+    showMessage('custRulesError', '');
+  } catch {
+    saved = false;
+    showMessage('custRulesError', NOT_SAVED);
+    await loadCustomRules();
+  }
+  renderCustomize();
+  return saved;
 }
 
 function updateCustRuleCount() {
@@ -746,13 +757,11 @@ function renderPresets() {
         <span class="cust-preset-name">${p.label}</span><code class="cust-preset-pattern">${p.pattern}</code>
         <p class="cust-preset-why">${p.why}</p>
       </div>`;
-    item.addEventListener('click', async () => {
-      const idx = customRules.blockedPatterns.indexOf(p.pattern);
-      if (idx >= 0) customRules.blockedPatterns.splice(idx, 1);
-      else customRules.blockedPatterns.push(p.pattern);
-      await saveCustomRules();
-      renderPresets();
-    });
+    // The preset as the person asked: off if it shows on, else on.
+    item.addEventListener('click', () => editRules((rules) => {
+      rules.blockedPatterns = rules.blockedPatterns.filter((pattern) => pattern !== p.pattern);
+      if (!active) rules.blockedPatterns.push(p.pattern);
+    }));
     container.appendChild(item);
   });
 }
@@ -764,12 +773,9 @@ function renderCustomPatterns() {
   const userPatterns = customRules.blockedPatterns.filter(p => !presetSet.has(p));
   container.replaceChildren(...userPatterns.map(p => {
     const remove = make('span', { className: 'cust-pattern-chip-remove', textContent: '×' });
-    remove.addEventListener('click', async e => {
+    remove.addEventListener('click', e => {
       e.stopPropagation();
-      const idx = customRules.blockedPatterns.indexOf(p);
-      if (idx >= 0) customRules.blockedPatterns.splice(idx, 1);
-      await saveCustomRules();
-      renderCustomPatterns();
+      editRules((rules) => { rules.blockedPatterns = rules.blockedPatterns.filter((pattern) => pattern !== p); });
     });
     return make('span', { className: 'cust-pattern-chip' }, `${p} `, remove);
   }));
@@ -779,27 +785,25 @@ function renderCustomPatterns() {
 function renderDomainList() {
   const container = document.getElementById('custDomainList');
   if (!container) return;
-  container.replaceChildren(...customRules.domains.map((rule, idx) => {
+  container.replaceChildren(...customRules.domains.map((rule) => {
     const remove = make('button', { className: 'cust-remove-btn', textContent: '×' });
-    remove.addEventListener('click', async () => {
-      customRules.domains.splice(idx, 1);
-      await saveCustomRules();
-      renderDomainList();
-    });
+    remove.addEventListener('click', () => editRules((rules) => {
+      rules.domains = rules.domains.filter((d) => d.domain !== rule.domain);
+    }));
     const chips = CHIP_CATS.map(cat => {
       const state = rule.overrides[cat];
       const chip = make('span', { className: 'cust-cat-chip', textContent: CAT_LABELS[cat] });
       if (state === true) chip.classList.add('allow');
       else if (state === false) chip.classList.add('block');
       chip.dataset.cat = cat;
-      chip.addEventListener('click', async () => {
-        const cur = rule.overrides[cat];
-        if (cur === undefined) rule.overrides[cat] = true;
-        else if (cur === true)  rule.overrides[cat] = false;
-        else                    delete rule.overrides[cat];
-        await saveCustomRules();
-        renderDomainList();
-      });
+      // The state after the one shown: allow, then block, then the global setting.
+      const next = state === undefined ? true : state === true ? false : undefined;
+      chip.addEventListener('click', () => editRules((rules) => {
+        const stored = rules.domains.find((d) => d.domain === rule.domain);
+        if (!stored?.overrides) return; // removed meanwhile
+        if (next === undefined) delete stored.overrides[cat];
+        else stored.overrides[cat] = next;
+      }));
       return chip;
     });
     return make('div', { className: 'cust-domain-item' },
@@ -809,10 +813,12 @@ function renderDomainList() {
   }));
 }
 
+// The days field shows the age rule's days. With the rule off it keeps what it held (30 at
+// first), and while the person is typing in it, it keeps what they type.
 function renderCustomize() {
   if (custPersistToggle) custPersistToggle.checked = customRules.maxAgeDays !== null;
   if (custMaxDays) {
-    custMaxDays.value    = customRules.maxAgeDays ?? 30;
+    if (customRules.maxAgeDays !== null && document.activeElement !== custMaxDays) custMaxDays.value = customRules.maxAgeDays;
     custMaxDays.disabled = customRules.maxAgeDays === null;
   }
   renderPresets();
@@ -831,10 +837,10 @@ custAddDomain?.addEventListener('click', async () => {
   }
   showMessage('custDomainError', '');
   if (customRules.domains.find(d => d.domain === domain)) return;
-  customRules.domains.push({ domain, overrides: {} });
-  custDomainInput.value = '';
-  await saveCustomRules();
-  renderDomainList();
+  const saved = await editRules((rules) => {
+    if (!rules.domains.some((d) => d.domain === domain)) rules.domains.push({ domain, overrides: {} });
+  });
+  if (saved) custDomainInput.value = '';
 });
 
 custDomainInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddDomain?.click(); });
@@ -842,17 +848,16 @@ custDomainInput?.addEventListener('input', () => showMessage('custDomainError', 
 
 // Turned on, the rule takes the days field's number, 1 day at least: the field may still
 // hold what was typed before (the change handler below stores its clamp, not the text).
-custPersistToggle?.addEventListener('change', async () => {
-  customRules.maxAgeDays = custPersistToggle.checked ? Math.max(1, parseInt(custMaxDays?.value) || 30) : null;
-  if (custMaxDays) custMaxDays.disabled = !custPersistToggle.checked;
-  await saveCustomRules();
+custPersistToggle?.addEventListener('change', () => {
+  const maxAgeDays = custPersistToggle.checked ? Math.max(1, parseInt(custMaxDays?.value) || 30) : null;
+  if (custMaxDays) custMaxDays.disabled = maxAgeDays === null;
+  editRules((rules) => { rules.maxAgeDays = maxAgeDays; });
 });
 
-custMaxDays?.addEventListener('change', async () => {
-  if (customRules.maxAgeDays !== null) {
-    customRules.maxAgeDays = Math.max(1, parseInt(custMaxDays.value) || 30);
-    await saveCustomRules();
-  }
+custMaxDays?.addEventListener('change', () => {
+  if (customRules.maxAgeDays === null) return;
+  const maxAgeDays = Math.max(1, parseInt(custMaxDays.value) || 30);
+  editRules((rules) => { if (rules.maxAgeDays !== null) rules.maxAgeDays = maxAgeDays; });
 });
 
 // A pattern that would match every cookie (a wildcard with fewer than 3 other
@@ -865,17 +870,23 @@ custAddPattern?.addEventListener('click', async () => {
   }
   showMessage('custPatternError', '');
   if (customRules.blockedPatterns.includes(p)) return;
-  customRules.blockedPatterns.push(p);
-  custPatternInput.value = '';
-  await saveCustomRules();
-  renderPresets();
-  renderCustomPatterns();
+  const saved = await editRules((rules) => { if (!rules.blockedPatterns.includes(p)) rules.blockedPatterns.push(p); });
+  if (saved) custPatternInput.value = '';
 });
 
 custPatternInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddPattern?.click(); });
 custPatternInput?.addEventListener('input', () => showMessage('custPatternError', ''));
 
 loadCustomRules();
+
+// A change made elsewhere (the popup, Options, another device by sync) shows at once: the
+// rows, and the per-site rules with their count. The pauses do not show here; a change to
+// them renders the page again.
+CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], async () => {
+  renderRows();
+  await loadCustomRules();
+  if (customizeVisible) renderCustomize();
+});
 
 // ── Contact form ───────────────────────────────────────
 let recaptchaPassed = false;
@@ -1149,16 +1160,15 @@ function readSettingsFile(text) {
 
 // Writes what readSettingsFile read. The pauses go first, through the worker
 // (IMPORT_PAUSES): unless it answers {ok: true}, nothing else is written and the
-// import fails.
+// import fails. Then the per-site rules, the part that can be over the sync item quota
+// (nothing more is written then), and the preferences, each through the page's writer.
 async function importSettings({ preferences, customRules, sites }) {
   if (sites.length) {
     const reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
     if (reply?.ok !== true) throw new Error('the pauses were not imported');
   }
-  const items = {};
-  if (preferences) items.preferences = preferences;
-  if (customRules) items.customRules = customRules;
-  if (Object.keys(items).length) await chrome.storage.sync.set(items);
+  if (customRules) await CookieJarSettings.write('sync', 'customRules', () => customRules);
+  if (preferences) await CookieJarSettings.write('sync', 'preferences', () => preferences);
 }
 
 document.getElementById('fpImportSettings')?.addEventListener('click', () => {
