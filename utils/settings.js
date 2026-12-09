@@ -19,34 +19,45 @@ const CookieJarSettings = (() => {
 
   const stored = async (area, key) => (await chrome.storage[area].get(key))[key];
 
-  // One of LEGACY_LOCAL as the worker reads it (R58, CJPolicy.readSetting): sync's value;
-  // else the local copy, also when sync cannot be read. Local is read only when sync gives
-  // nothing. Rejects when the local copy is needed and cannot be read.
-  async function inForce(key) {
+  // One of LEGACY_LOCAL: sync's value; else the local copy, read only when sync gives
+  // nothing, and a rejection when that copy cannot be read. When sync itself cannot be
+  // read: for display, the local copy, as the worker's getters read it (R58,
+  // CJPolicy.readSetting); for a write, a rejection, since a write is never built on a
+  // guess of what sync holds (the F2 correction).
+  async function inForce(key, forDisplay) {
     let synced;
     try {
       synced = await stored('sync', key);
-    } catch (_) {
+    } catch (e) {
+      if (!forDisplay) throw e;
       return stored('local', key);
     }
     return synced ?? stored('local', key);
   }
 
   // area[key] as stored now; for preferences and customRules in sync, the value in force
-  // (inForce), which a page shows and a write builds on (finding F2). Preferences are merged
-  // over the defaults (CookiePrefs.mergePrefs). Rejects when it cannot be read.
-  async function read(area, key) {
-    const value = area === 'sync' && LEGACY_LOCAL.has(key) ? await inForce(key) : await stored(area, key);
+  // (inForce). Preferences are merged over the defaults (CookiePrefs.mergePrefs). Rejects
+  // when it cannot be read.
+  async function current(area, key, forDisplay) {
+    const value = area === 'sync' && LEGACY_LOCAL.has(key) ? await inForce(key, forDisplay) : await stored(area, key);
     return key === 'preferences' ? CookiePrefs.mergePrefs(value) : value;
   }
 
-  // After the page's earlier writes: change(area[key] as read then, by read) is written to
-  // area[key], and no other key. Resolves with the value written, once it is stored.
-  // Rejects when the read, the change or the write fails (sync is full, say): nothing is
-  // written then, and the caller says the change was not saved.
+  // What a page shows (finding F2): area[key] as stored now, and for preferences and
+  // customRules the value in force, the local copy also when sync cannot be read. It only
+  // reads.
+  const read = (area, key) => current(area, key, true);
+
+  // After the page's earlier writes: change(area[key] as stored then) is written to
+  // area[key], and no other key. For preferences and customRules, change gets the value in
+  // force then: with none in sync, the local copy or the defaults, so the write finishes
+  // the worker's copy to sync. Resolves with the value written, once it is stored. Rejects
+  // when the read fails (sync cannot be read: a write never guesses what it holds), when
+  // the change throws, or when the write fails (sync is full, say): nothing is written
+  // then, and the caller says the change was not saved.
   function write(area, key, change) {
     const run = writes.then(async () => {
-      const value = change(await read(area, key));
+      const value = change(await current(area, key, false));
       await chrome.storage[area].set({ [key]: value });
       return value;
     });

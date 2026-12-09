@@ -74,12 +74,11 @@ test('write writes only its key, in call order; a quota failure rejects', async 
   await next;
   assert.deepEqual(h.stored('customRules').blockedPatterns, ['_ga*', 'one', 'two', 'three', 'four']);
 
-  // A change that throws, or a read that fails, rejects too, and writes nothing (a key with
-  // no local copy to read instead: finding F2's test below has those).
+  // A change that throws, or a read that fails, rejects too, and writes nothing.
   const sets = h.sets().length;
   await assert.rejects(h.S.write('sync', 'customRules', () => { throw new Error('test: a broken change'); }), /a broken change/);
   h.chrome._.storage.sync = null;
-  await assert.rejects(h.S.write('sync', 'pausedSites', (fresh) => [...(fresh ?? []), 'b.com']));
+  await assert.rejects(h.S.write('sync', 'customRules', add('five')));
   assert.equal(h.sets().length, sets, 'no set');
 });
 
@@ -196,19 +195,35 @@ test('finding F2: with both stored, sync wins and local is not read; a key with 
   assert.deepEqual(h.stored('preferences'), { ...plain(h.CookiePrefs.mergePrefs(synced)), runOnLocalSites: true });
 });
 
-test('finding F2: a sync read that fails reads the local copy, for what a page shows and for what a write builds on; with nothing readable to build on, a write writes nothing', async () => {
-  const h = setup({ sync: { preferences: { mode: 'simple' } }, local: { preferences: LEGACY_PREFS, customRules: RULES } });
+test('finding F2, corrected: with sync unreadable a page shows the local copy, but a write rejects and leaves sync as it was; with nothing readable to build on, a write writes nothing', async () => {
+  const synced = { mode: 'simple', autoApply: false };
+  const h = setup({ sync: { preferences: synced }, local: { preferences: LEGACY_PREFS, customRules: RULES } });
   const legacy = plain(h.CookiePrefs.mergePrefs(LEGACY_PREFS));
+  // What a page shows is read-only, as the worker's getters are (R58): the local copy.
   h.chrome._.failNextGet('sync', syncUnreadable());
   assert.deepEqual(plain(await h.S.read('sync', 'preferences')), legacy, 'the local copy, as the worker reads it (R58)');
   h.chrome._.failNextGet('sync', syncUnreadable());
   assert.deepEqual(plain(await h.S.read('sync', 'customRules')), RULES);
-  h.chrome._.failNextGet('sync', syncUnreadable());
-  await h.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true }));
-  assert.deepEqual(h.stored('preferences'), { ...legacy, runOnLocalSites: true }, 'the write built on what the page showed');
 
-  // Sync holds nothing and local cannot be read, or neither can be read: the read rejects
-  // (the page keeps what it shows), and a write writes nothing.
+  // A write is never built on a guess of what sync holds (the F2 correction): with sync
+  // unreadable it rejects and stores nothing, and the person's synced settings stay. The page
+  // says the change was not saved.
+  const sets = h.sets().length;
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  await assert.rejects(h.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true })), /sync cannot be read/);
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  await assert.rejects(h.S.write('sync', 'customRules', (fresh) => ({ ...(fresh ?? NO_RULES), maxAgeDays: 7 })), /sync cannot be read/);
+  assert.equal(h.sets().length, sets, 'no set');
+  assert.deepEqual([h.stored('preferences'), h.stored('customRules')], [synced, undefined], 'sync as it was');
+  // Display, in the same state, still shows the local values.
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  assert.deepEqual(plain(await h.S.read('sync', 'preferences')), legacy, 'what the page shows, still');
+  // With sync readable again, the page's next write builds on sync's preferences.
+  await h.S.write('sync', 'preferences', (fresh) => ({ ...fresh, runOnLocalSites: true }));
+  assert.deepEqual(h.stored('preferences'), { ...plain(h.CookiePrefs.mergePrefs(synced)), runOnLocalSites: true });
+
+  // Sync holds nothing and local cannot be read, or neither can be read: the read rejects,
+  // and a write writes nothing.
   for (const unreadable of [['local'], ['sync', 'local']]) {
     const g = setup({ local: { preferences: LEGACY_PREFS } });
     for (const area of unreadable) g.chrome._.storage[area] = null;
