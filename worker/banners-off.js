@@ -16,7 +16,7 @@
 //   site's pages. Nothing reloads, and no page's localStorage is touched.
 // - The person's banners-off holds as their pauses do: a choice made in a regular window
 //   holds in incognito too, and one made in incognito holds there only (sites). Turn back
-//   on ends it (turnBackOn).
+//   on ends the choice of the context it is asked in (turnBackOn).
 // Every change is one task on the writer. Nothing learned in incognito reaches local or
 // sync storage. All of `answered` is kept here: storage only, nothing of it in memory.
 const CJBannersOff = (() => {
@@ -183,24 +183,29 @@ const CJBannersOff = (() => {
   // Whether this worker's own Choose again is writing site to sync now (writing).
   const isWriting = (site) => writing.has(site);
 
-  // Turn back on, for the person's banners-off on a site (TURN_BACK_ON, CJMessages).
-  // incognito says whether it was asked in an incognito context; in either, the site leaves
-  // all three lists (sync's, the one kept on this device while sync was full, and this
-  // incognito session's), so its banners are Cookie Jar's again in every window. Entries
-  // that read as the site go (sitesOf); every other entry stays as stored. One writer task.
-  // Resolves to {ok: true}, or {ok: false} for no site.
+  // Turn back on, for the person's banners-off on a site (TURN_BACK_ON, CJMessages): it ends
+  // the choice of the context it was asked in (task-18-rulings-1, ruling 2). In incognito the
+  // site leaves this incognito session's list only, and nothing is written to sync or local:
+  // a choice made in a regular window still holds there (resuming a pause, by contrast, lifts
+  // a regular pause for the incognito session). In a regular window the site leaves sync's
+  // list and the one kept on this device while sync was full, and an incognito session's own
+  // choice stays. Entries that read as the site go (sitesOf); every other entry stays as
+  // stored. One writer task. Resolves to {ok: true}, or {ok: false} for no site.
   function turnBackOn(site, incognito) {
     return CJState.writer.run(async () => {
       const s = CookieJarSite.normaliseSiteInput(site);
       if (!s) return { ok: false };
       const others = (list) => listOf(list).filter((entry) => CookieJarSite.normaliseSiteInput(entry) !== s);
-      const [sync, local, session] = await Promise.all([
+      if (incognito) {
+        const session = await chrome.storage.session.get('incognitoBannersOff');
+        await writeList('session', 'incognitoBannersOff', session.incognitoBannersOff, others(session.incognitoBannersOff));
+        return { ok: true };
+      }
+      const [sync, local] = await Promise.all([
         chrome.storage.sync.get('bannersOffSites'), chrome.storage.local.get('unsyncedBannersOff'),
-        chrome.storage.session.get('incognitoBannersOff'),
       ]);
       await writeList('sync', 'bannersOffSites', sync.bannersOffSites, others(sync.bannersOffSites));
       await writeList('local', 'unsyncedBannersOff', local.unsyncedBannersOff, others(local.unsyncedBannersOff));
-      await writeList('session', 'incognitoBannersOff', session.incognitoBannersOff, others(session.incognitoBannersOff));
       return { ok: true };
     });
   }
