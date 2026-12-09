@@ -335,14 +335,16 @@ const CJPauses = (() => {
   }
 
   // A change to sync bannersOffSites that turns banners off for sites newly, synced in
-  // from another device, applies live, as a Choose again made here does: the engine's
-  // styles leave every frame each site reaches, in every tab (a choice from a regular
-  // window holds in incognito too). Its sites read as CJBannersOff reads them for the
-  // policy (sitesOf: normaliseSiteInput; a public suffix, a wildcard or junk is no site).
-  // The sites this worker's own Choose again is writing are left to it, which takes their
-  // styles out itself (CJBannersOff.isWriting). A site off here already, kept on this
-  // device while sync was full (local unsyncedBannersOff), is not newly off. A failed read
-  // is logged, and the styles still go. Never rejects.
+  // from another device, applies live, as a Choose again made here does, and as a synced
+  // pause does (onPausedSitesChanged): each site holds in incognito again (it leaves the
+  // incognito session's lifts, CJBannersOff.unlift), and the engine's styles leave every
+  // frame each site reaches, in every tab (a choice from a regular window holds in
+  // incognito too). Its sites read as CJBannersOff reads them for the policy (sitesOf:
+  // normaliseSiteInput; a public suffix, a wildcard or junk is no site). The sites this
+  // worker's own Choose again is writing are left to it, which does both itself
+  // (CJBannersOff.isWriting). A site off here already, kept on this device while sync was
+  // full (local unsyncedBannersOff), is not newly off: an incognito Turn back on of the
+  // person's stays. A failed read or write is logged, and the styles still go. Never rejects.
   async function onBannersOffChanged(change) {
     if (!change) return;
     const before = new Set(CJBannersOff.sitesOf(change.oldValue));
@@ -352,10 +354,12 @@ const CJPauses = (() => {
       const { unsyncedBannersOff } = await chrome.storage.local.get('unsyncedBannersOff');
       const already = new Set(CJBannersOff.sitesOf(unsyncedBannersOff));
       sites = sites.filter((site) => !already.has(site));
+      if (!sites.length) return;
+      await CJState.writer.run(() => CJBannersOff.unlift(sites));
     } catch (e) {
-      console.warn('Cookie Jar: could not read the banners-off sites kept on this device', e);
+      console.warn('Cookie Jar: could not apply a banners-off choice synced from another device in incognito', e);
     }
-    if (sites.length) await removeStylesReached(new Set(sites), false);
+    await removeStylesReached(new Set(sites), false);
   }
 
   // storage.onChanged: auto-reject turned off (onPrefsChanged), and pauses and banners-off

@@ -16,7 +16,9 @@
 //   site's pages. Nothing reloads, and no page's localStorage is touched.
 // - The person's banners-off holds as their pauses do: a choice made in a regular window
 //   holds in incognito too, and one made in incognito holds there only (sites). Turn back
-//   on ends the choice of the context it is asked in (turnBackOn).
+//   on ends the choice of the context it is asked in; in incognito it also lifts a regular
+//   window's choice for that incognito session only, in session `incognitoBannersOn`, as
+//   resuming a pause there lifts a regular pause (`incognitoResumes`) (turnBackOn).
 // Every change is one task on the writer. Nothing learned in incognito reaches local or
 // sync storage. All of `answered` is kept here: storage only, nothing of it in memory.
 const CJBannersOff = (() => {
@@ -44,24 +46,41 @@ const CJBannersOff = (() => {
   // suffix, a wildcard, a number, null) dropped. A value that is no list reads as none.
   const sitesOf = (value) => listOf(value).map((entry) => CookieJarSite.normaliseSiteInput(entry)).filter(Boolean);
 
-  // The list in `next` written to area's key only when it differs from what is stored there
-  // (an absent key reads as []). Writer tasks write with this, never CJState.update: that
-  // queues on the same writer, so it would wait for the task that called it.
-  async function writeList(area, key, stored, next) {
-    if (JSON.stringify(listOf(stored)) !== JSON.stringify(next)) await chrome.storage[area].set({ [key]: next });
+  // A stored list without the entries that read as site (sitesOf); every other entry stays
+  // as stored.
+  const without = (list, site) => listOf(list).filter((entry) => CookieJarSite.normaliseSiteInput(entry) !== site);
+
+  // In one set, the lists in `next` that differ from those in `stored` (an absent key reads
+  // as []), as CJPauses writes its own. Writer tasks write with this, never CJState.update:
+  // that queues on the same writer, so it would wait for the task that called it.
+  async function writeLists(area, stored, next) {
+    const changed = Object.entries(next).filter(([key, list]) => JSON.stringify(listOf(stored[key])) !== JSON.stringify(list));
+    if (changed.length) await chrome.storage[area].set(Object.fromEntries(changed));
   }
 
   // The sites where the person turned banner handling off, for a page in a regular tab or an
-  // incognito one, sorted: sync's and those kept on this device while sync was full, and in
-  // incognito also those chosen in this incognito session. CJPolicy.inputFor reads them.
+  // incognito one, sorted: sync's and those kept on this device while sync was full; in
+  // incognito, less those lifted for this incognito session (incognitoBannersOn), and with
+  // those chosen in it (incognitoBannersOff). CJPolicy.inputFor reads them.
   async function sites(incognito) {
     const [sync, local, session] = await Promise.all([
       chrome.storage.sync.get('bannersOffSites'), chrome.storage.local.get('unsyncedBannersOff'),
-      incognito ? chrome.storage.session.get('incognitoBannersOff') : {},
+      incognito ? chrome.storage.session.get(['incognitoBannersOff', 'incognitoBannersOn']) : {},
     ]);
-    return [...new Set([
-      ...sitesOf(sync.bannersOffSites), ...sitesOf(local.unsyncedBannersOff), ...sitesOf(session.incognitoBannersOff),
-    ])].sort();
+    const lifted = new Set(sitesOf(session.incognitoBannersOn));
+    const regular = [...sitesOf(sync.bannersOffSites), ...sitesOf(local.unsyncedBannersOff)].filter((site) => !lifted.has(site));
+    return [...new Set([...regular, ...sitesOf(session.incognitoBannersOff)])].sort();
+  }
+
+  // A regular window's choice of the sites in list holds in incognito again: they leave the
+  // lift list (incognitoBannersOn), as a pause made in a regular window, here or synced in,
+  // leaves incognitoResumes (CJPauses). For a Choose again in a regular window, one synced in
+  // from another device (CJPauses.onBannersOffChanged), and a regular Turn back on, which
+  // tidies the list with it. Called inside a writer task. Session storage is memory, not disk.
+  async function unlift(list) {
+    const session = await chrome.storage.session.get('incognitoBannersOn');
+    const lifted = listOf(session.incognitoBannersOn).filter((entry) => !list.includes(CookieJarSite.normaliseSiteInput(entry)));
+    await writeLists('session', session, { incognitoBannersOn: lifted });
   }
 
   // Where a tab's answered records are kept: [area, key].
@@ -152,20 +171,24 @@ const CJBannersOff = (() => {
       const storeId = await CJCookies.storeIdFor(tabId);
       let synced = true;
       if (incognito) {
-        const session = await chrome.storage.session.get('incognitoBannersOff');
-        await writeList('session', 'incognitoBannersOff', session.incognitoBannersOff, P.add(session.incognitoBannersOff, site));
+        // The session's own choice; a lift of the site in this session has no more to do.
+        const session = await chrome.storage.session.get(['incognitoBannersOff', 'incognitoBannersOn']);
+        await writeLists('session', session, {
+          incognitoBannersOff: P.add(session.incognitoBannersOff, site), incognitoBannersOn: without(session.incognitoBannersOn, site),
+        });
       } else {
         const sync = await chrome.storage.sync.get('bannersOffSites');
         marked = site;
         writing.add(site);
         try {
-          await writeList('sync', 'bannersOffSites', sync.bannersOffSites, P.add(sync.bannersOffSites, site));
+          await writeLists('sync', sync, { bannersOffSites: P.add(sync.bannersOffSites, site) });
         } catch (e) {
           if (!isQuotaError(e)) throw e;
           const local = await chrome.storage.local.get('unsyncedBannersOff');
-          await writeList('local', 'unsyncedBannersOff', local.unsyncedBannersOff, P.add(local.unsyncedBannersOff, site));
+          await writeLists('local', local, { unsyncedBannersOff: P.add(local.unsyncedBannersOff, site) });
           synced = false;
         }
+        await unlift([site]);
       }
       await forgetAnswered(site, incognito);
       return { incognito, storeId, synced };
@@ -184,31 +207,41 @@ const CJBannersOff = (() => {
   const isWriting = (site) => writing.has(site);
 
   // Turn back on, for the person's banners-off on a site (TURN_BACK_ON, CJMessages): it ends
-  // the choice of the context it was asked in (task-18-rulings-1, ruling 2). In incognito the
-  // site leaves this incognito session's list only, and nothing is written to sync or local:
-  // a choice made in a regular window still holds there (resuming a pause, by contrast, lifts
-  // a regular pause for the incognito session). In a regular window the site leaves sync's
-  // list and the one kept on this device while sync was full, and an incognito session's own
-  // choice stays. Entries that read as the site go (sitesOf); every other entry stays as
+  // the choice of the context it was asked in, as resuming a pause does (task-18-rulings-1,
+  // rulings 2 and 3). Entries that read as the site go (sitesOf); every other entry stays as
   // stored. One writer task. Resolves to {ok: true}, or {ok: false} for no site.
+  // - In incognito, the site leaves this incognito session's list, and a choice of it made
+  //   in a regular window (sync's list, or the one kept on this device while sync was full)
+  //   is lifted for this incognito session only: incognitoBannersOn. Nothing is written to
+  //   sync or local. This write, the only one that adds to the lift list, keeps only the
+  //   lifts of sites still off through the regular lists: the list is never larger than
+  //   they were at its last write (its bound; the regular lists are bounded by sync's quota
+  //   and by the person's own Choose agains).
+  // - In a regular window, the site leaves sync's list and the unsynced one, its lift goes
+  //   with them (unlift), and an incognito session's own choice stays.
   function turnBackOn(site, incognito) {
     return CJState.writer.run(async () => {
       const s = CookieJarSite.normaliseSiteInput(site);
       if (!s) return { ok: false };
-      const others = (list) => listOf(list).filter((entry) => CookieJarSite.normaliseSiteInput(entry) !== s);
+      const [sync, local, session] = await Promise.all([
+        chrome.storage.sync.get('bannersOffSites'), chrome.storage.local.get('unsyncedBannersOff'),
+        incognito ? chrome.storage.session.get(['incognitoBannersOff', 'incognitoBannersOn']) : {},
+      ]);
       if (incognito) {
-        const session = await chrome.storage.session.get('incognitoBannersOff');
-        await writeList('session', 'incognitoBannersOff', session.incognitoBannersOff, others(session.incognitoBannersOff));
+        const regular = new Set([...sitesOf(sync.bannersOffSites), ...sitesOf(local.unsyncedBannersOff)]);
+        const lifted = sitesOf(session.incognitoBannersOn).filter((entry) => regular.has(entry));
+        await writeLists('session', session, {
+          incognitoBannersOff: without(session.incognitoBannersOff, s),
+          incognitoBannersOn: regular.has(s) ? P.add(lifted, s) : lifted,
+        });
         return { ok: true };
       }
-      const [sync, local] = await Promise.all([
-        chrome.storage.sync.get('bannersOffSites'), chrome.storage.local.get('unsyncedBannersOff'),
-      ]);
-      await writeList('sync', 'bannersOffSites', sync.bannersOffSites, others(sync.bannersOffSites));
-      await writeList('local', 'unsyncedBannersOff', local.unsyncedBannersOff, others(local.unsyncedBannersOff));
+      await writeLists('sync', sync, { bannersOffSites: without(sync.bannersOffSites, s) });
+      await writeLists('local', local, { unsyncedBannersOff: without(local.unsyncedBannersOff, s) });
+      await unlift([s]);
       return { ok: true };
     });
   }
 
-  return { recordAnswered, answered, sites, sitesOf, chooseAgain, isWriting, turnBackOn };
+  return { recordAnswered, answered, sites, sitesOf, chooseAgain, isWriting, turnBackOn, unlift };
 })();

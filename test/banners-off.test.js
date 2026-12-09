@@ -357,22 +357,23 @@ test('a banners-off site is site-banners-off-by-you with Turn back on, and the e
   await h.open(1, A_URL, { documentId: 'T1b' });
   assert.deepEqual(h.inits().at(-1), [1, 'T1b', true], "the engine runs on the site's next page");
 
-  // From the full page, by site, in the context it names (task-18-rulings-1, ruling 2): an
-  // incognito one clears the site from the incognito session's list only, and writes nothing
-  // to sync or local; a regular one clears it from sync's list and the unsynced one, and
-  // leaves the incognito session's. Another site's choice stays.
-  const lists = () => [h.sync().bannersOffSites, h.local().unsyncedBannersOff, h.session().incognitoBannersOff];
+  // From the full page, by site, in the context it names (task-18-rulings-1, rulings 2 and
+  // 3): an incognito one clears the site from the incognito session's list, lifts the regular
+  // choice for this incognito session (session incognitoBannersOn), and writes nothing to
+  // sync or local; a regular one clears it from sync's list and the unsynced one, the lift
+  // goes with them, and the incognito session's own choice stays. Another site's choice stays.
+  const lists = () => [h.sync().bannersOffSites, h.local().unsyncedBannersOff, h.session().incognitoBannersOff, h.session().incognitoBannersOn];
   const writes = () => h.chrome._.calls.filter((c) => c.api === 'storage.sync.set' || c.api === 'storage.local.set').length;
   await h.chrome.storage.sync.set({ bannersOffSites: [A, 'c.test'] });
   await h.chrome.storage.local.set({ unsyncedBannersOff: [A] });
   await h.chrome.storage.session.set({ incognitoBannersOff: [A, 'c.test'] });
   const before = writes();
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site: A, incognito: true, reason: TURN }), { ok: true });
-  assert.deepEqual(lists(), [[A, 'c.test'], [A], ['c.test']]);
+  assert.deepEqual(lists(), [[A, 'c.test'], [A], ['c.test'], [A]]);
   assert.equal(writes(), before, 'nothing is written to sync or local');
   await h.chrome.storage.session.set({ incognitoBannersOff: [A, 'c.test'] });
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site: A, incognito: false, reason: TURN }), { ok: true });
-  assert.deepEqual(lists(), [['c.test'], [], [A, 'c.test']]);
+  assert.deepEqual(lists(), [['c.test'], [], [A, 'c.test'], []]);
 
   // A page cannot turn it back on, nor can a message with no site; nothing changes.
   await h.chrome.storage.sync.set({ bannersOffSites: [A, 'c.test'] });
@@ -382,36 +383,123 @@ test('a banners-off site is site-banners-off-by-you with Turn back on, and the e
   assert.deepEqual(h.sync().bannersOffSites, [A, 'c.test']);
 });
 
-// task-18-rulings-1, ruling 2: Turn back on ends the choice of its own context only. A
-// choice made in a regular window holds in incognito too.
-test("Turn back on in incognito ends the session's choice only, writing nothing to sync or local; in a regular window it ends sync's and the unsynced one, not the session's", async () => {
+// task-18-rulings-1, rulings 2 and 3: Turn back on ends the choice of its own context. In
+// incognito it also lifts a regular window's choice for this incognito session (session
+// incognitoBannersOn), as resuming a pause there lifts a regular pause (incognitoResumes).
+test("Turn back on in incognito ends the session's choice and lifts the regular one there, writing nothing to sync or local; in a regular window it ends sync's and the unsynced one, not the session's", async () => {
   const h = setup({ sync: { bannersOffSites: [A] }, local: { unsyncedBannersOff: [A] }, session: { incognitoBannersOff: [A] } });
   await h.ready();
   await h.open(1, A_URL);
   await h.open(2, A_URL, { incognito: true });
-  const lists = () => [h.sync().bannersOffSites, h.local().unsyncedBannersOff, h.session().incognitoBannersOff];
+  const lists = () => [h.sync().bannersOffSites, h.local().unsyncedBannersOff, h.session().incognitoBannersOff, h.session().incognitoBannersOn];
   const writes = () => h.chrome._.calls.filter((c) => c.api === 'storage.sync.set' || c.api === 'storage.local.set').length;
   const reasons = async () => [await h.reasons(1), await h.reasons(2)];
 
-  // From the incognito tab: the session's choice ends. The regular window's choice is not
-  // this context's to end, and it still holds in incognito.
+  // From the incognito tab: the session's choice ends, and the regular window's is lifted for
+  // this incognito session. The incognito status no longer shows banners-off; sync and local
+  // are unchanged, and the regular tab still shows it off.
   const before = writes();
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 2, reason: TURN }), { ok: true });
-  assert.deepEqual(lists(), [[A], [A], []]);
+  assert.deepEqual(lists(), [[A], [A], [], [A]]);
   assert.equal(writes(), before, 'nothing is written to sync or local');
-  assert.deepEqual(await reasons(), [[TURN], [TURN]]);
+  assert.deepEqual(await reasons(), [[TURN], []]);
+  assert.deepEqual([(await h.status(1)).mode, (await h.status(2)).mode], ['banners-off', 'active']);
 
-  // From the regular tab, with the site off in incognito again: sync's and the unsynced
-  // choice end, and the incognito session's stays.
+  // From the regular tab, with the site off in incognito again by a choice made there: sync's
+  // and the unsynced choice end, the lift goes with them, and the incognito session's own stays.
   await h.chrome.storage.session.set({ incognitoBannersOff: [A] });
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: TURN }), { ok: true });
-  assert.deepEqual(lists(), [[], [], [A]]);
+  assert.deepEqual(lists(), [[], [], [A], []]);
   assert.deepEqual(await reasons(), [[], [TURN]]);
 
-  // Then from the incognito tab, its own ends too.
+  // Then from the incognito tab, its own ends too; with no regular choice, nothing is lifted.
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 2, reason: TURN }), { ok: true });
-  assert.deepEqual(lists(), [[], [], []]);
+  assert.deepEqual(lists(), [[], [], [], []]);
   assert.deepEqual(await reasons(), [[], []]);
+});
+
+// task-18-rulings-1, ruling 3: the lift behaves as incognitoResumes does. A later choice of the
+// site in a regular window, made here or synced in from another device, holds in incognito
+// again, as does a choice made in incognito; a site that is off nowhere is not lifted.
+test('a lifted site is off in incognito again after a later regular choice, made here or synced in, or an incognito one; a site off nowhere is not lifted', async () => {
+  const h = setup({ sync: { bannersOffSites: [A] } });
+  await h.ready();
+  await h.open(1, A_URL);
+  await h.open(2, A_URL, { incognito: true });
+  const lifts = () => h.session().incognitoBannersOn;
+  const lift = async (site = A) => assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site, incognito: true, reason: TURN }), { ok: true });
+
+  // Choose again in the regular tab.
+  await lift();
+  assert.deepEqual([lifts(), await h.reasons(2)], [[A], []]);
+  assert.equal((await h.message({ type: 'CHOOSE_AGAIN', site: A, tabId: 1 })).ok, true);
+  assert.deepEqual([lifts(), await h.reasons(2)], [[], [TURN]]);
+
+  // Another device turns the site's banners back on, then off again: the choice synced in
+  // holds in incognito again, and the engine's styles leave the incognito tab's page too.
+  await lift();
+  await h.chrome.storage.sync.set({ bannersOffSites: [] });
+  await flush();
+  const runs = h.styleTargets().length;
+  await h.chrome.storage.sync.set({ bannersOffSites: [A] });
+  await flush();
+  assert.deepEqual([lifts(), await h.reasons(2)], [[], [TURN]]);
+  assert.deepEqual(h.styleTargets().slice(runs).sort((x, y) => x.tabId - y.tabId), [{ tabId: 1, documentIds: ['T1'] }, { tabId: 2, documentIds: ['T2'] }]);
+
+  // Choose again in the incognito tab: the session's own choice, and the lift goes.
+  await lift();
+  assert.equal((await h.message({ type: 'CHOOSE_AGAIN', site: A, tabId: 2 })).ok, true);
+  assert.deepEqual([lifts(), h.session().incognitoBannersOff, await h.reasons(2)], [[], [A], [TURN]]);
+
+  // A site that is off nowhere: nothing to lift.
+  await lift('d.test');
+  assert.deepEqual(lifts(), []);
+});
+
+// task-18-rulings-1, ruling 3: as for a pause, a site off here already (kept on this device
+// while sync was full) is not newly off when the same choice syncs in, so its lift stays.
+test('a site kept off on this device stays turned back on in incognito when the same choice syncs in', async () => {
+  const h = setup({ local: { unsyncedBannersOff: ['kept.test'] } });
+  await h.ready();
+  await h.open(2, 'https://kept.test/', { incognito: true });
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 2, reason: TURN }), { ok: true });
+  assert.deepEqual([h.session().incognitoBannersOn, await h.reasons(2)], [['kept.test'], []]);
+  await h.chrome.storage.sync.set({ bannersOffSites: ['kept.test'] });
+  await flush();
+  assert.deepEqual([h.session().incognitoBannersOn, await h.reasons(2)], [['kept.test'], []]);
+  assert.deepEqual(h.styleTargets(), []);
+});
+
+// task-18-rulings-1, ruling 3: the lift list's bound. It holds only sites that a regular
+// window's choice turned off (sync's list, at most what fits in sync's 8 KB item quota, and
+// the unsynced one), each once: each incognito Turn back on, the only write that adds to it,
+// keeps only the lifts of sites still off there.
+test('the incognito lift list holds only sites off through the regular lists, each once: it is no larger than they were at its last write', async () => {
+  const name = (i) => `${'s'.repeat(58)}${i}.test`;
+  const synced = [];
+  while (JSON.stringify({ bannersOffSites: [...synced, name(synced.length)] }).length <= 8192) synced.push(name(synced.length));
+  const unsynced = Array.from({ length: 20 }, (_, i) => name(1000 + i));
+  const h = setup({ sync: { bannersOffSites: synced }, local: { unsyncedBannersOff: unsynced } });
+  await h.ready();
+  const regular = [...synced, ...unsynced];
+  // Each is turned back on in incognito (from the full page) twice, and so are 50 sites that are off nowhere.
+  const others = Array.from({ length: 50 }, (_, i) => `other${i}.test`);
+  for (const site of [...regular, ...regular, ...others]) {
+    assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site, incognito: true, reason: TURN }), { ok: true });
+  }
+  const lifted = h.session().incognitoBannersOn;
+  assert.deepEqual(lifted, [...regular].sort());
+  assert.ok(JSON.stringify(lifted).length <= JSON.stringify(synced).length + JSON.stringify(unsynced).length,
+    `${JSON.stringify(lifted).length} characters`);
+  assert.deepEqual(plain(await h.CJBannersOff.sites(true)), []);
+  assert.deepEqual(plain(await h.CJBannersOff.sites(false)), [...regular].sort(), 'the regular choices are as they were');
+
+  // Another device turns half of sync's sites back on: the next lift keeps only those still off.
+  const kept = synced.slice(0, Math.ceil(synced.length / 2));
+  await h.chrome.storage.sync.set({ bannersOffSites: kept });
+  await flush();
+  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site: kept[0], incognito: true, reason: TURN }), { ok: true });
+  assert.deepEqual(h.session().incognitoBannersOn, [...kept, ...unsynced].sort());
 });
 
 test('a quota failure keeps the site in local.unsyncedBannersOff, reported as not synced', async () => {
@@ -486,6 +574,21 @@ test('a banners-off choice synced in from another device removes engine styles l
   assert.equal((await h.message({ type: 'CHOOSE_AGAIN', site: 'c.test', tabId: 3 })).ok, true);
   await flush();
   assert.deepEqual(h.styleTargets().slice(runs), [{ tabId: 3, documentIds: ['T3'] }]);
+});
+
+// task-18-rulings-1, ruling 3: a choice synced in holds in incognito again as a synced pause
+// does; when its write to the incognito session fails, that is logged, and its engine styles
+// still go, as for a pause (CJPauses.onPausedSitesChanged).
+test('a synced banners-off choice whose incognito write fails is logged, and its engine styles still go', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup({ session: { incognitoBannersOn: [A] } });
+  await h.ready();
+  await h.open(1, A_URL);
+  h.chrome._.failNextSet('session', new Error('session storage is gone'));
+  await h.chrome.storage.sync.set({ bannersOffSites: [A] });
+  await flush();
+  assert.ok(warn.mock.calls.some((c) => /^Cookie Jar: could not apply a banners-off choice synced from another device/.test(c.arguments[0])));
+  assert.deepEqual(h.styleTargets(), [{ tabId: 1, documentIds: ['T1'] }]);
 });
 
 // The marks of Choose again's own writes (CJBannersOff's writing) last only while one is in

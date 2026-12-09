@@ -329,7 +329,7 @@ const CJLifecycle = (() => {
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
   // over: its pauses, resumes, automatic pauses and breakage records, its answered
-  // records and banners-off choices (CJBannersOff), sign-in holds and suppressions go
+  // records, banners-off choices and lifts (CJBannersOff), sign-in holds and suppressions go
   // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
   // so do the deletions, names and windows of its tabs that breakage keeps
   // (CJBreakage.purgeIncognito), and the note that a reload reset them. Never rejects.
@@ -341,6 +341,7 @@ const CJLifecycle = (() => {
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
         await chrome.storage.session.remove([
           'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'incognitoBreakage', 'incognitoAnswered', 'incognitoBannersOff',
+          'incognitoBannersOn',
         ]);
         await CJHolds.purgeIncognito();
         await CJLive.purgeIncognito();

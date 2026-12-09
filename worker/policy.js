@@ -101,7 +101,8 @@ const CJPolicy = (() => {
   // an older install's local, holds banners-off-by-you and local-site; pausedSites,
   // pausedDomains, unsyncedPauses and the incognito ones are the person's pauses
   // (CJPauses); bannersOffSites, unsyncedBannersOff and incognitoBannersOff the sites where
-  // the person turned banner handling off (CJBannersOff); autoPauses and incognitoAutoPauses
+  // the person turned banner handling off, and incognitoBannersOn those of them turned back
+  // on for the incognito session (CJBannersOff); autoPauses and incognitoAutoPauses
   // the automatic ones (CJBreakage); snoozeUntil the snooze (CJSnooze); tabs the tab
   // records (topOf); holds and holdSuppress the sign-in holds (CJHolds); live the
   // live-session and presenting holds (CJLive). A key inputFor comes to read is added
@@ -110,7 +111,7 @@ const CJPolicy = (() => {
     sync: Object.freeze(['preferences', 'pausedSites', 'pausedDomains', 'bannersOffSites']),
     local: Object.freeze(['preferences', 'unsyncedPauses', 'autoPauses', 'snoozeUntil', 'unsyncedBannersOff']),
     session: Object.freeze(['tabs', 'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'holds', 'holdSuppress', 'live',
-      'incognitoBannersOff']),
+      'incognitoBannersOff', 'incognitoBannersOn']),
   });
 
   // The decide input for a frame at url, or for the top page when url is undefined.

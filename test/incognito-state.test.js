@@ -226,9 +226,10 @@ test('incognito automatic pauses and breakage records, names included, stay in s
 
 // "Answered here" records and the person's banners-off choices (CJBannersOff): those made in
 // incognito live in session storage only (session `incognitoAnswered`, `incognitoBannersOff`),
-// and nothing of them reaches local or sync storage. They go with the last incognito window;
-// the regular ones (local `answered`, sync `bannersOffSites`) stay.
-test('incognito answered records and banners-off choices go with the last incognito window', async () => {
+// and so do the regular choices lifted for the incognito session (`incognitoBannersOn`,
+// task-18-rulings-1, ruling 3); nothing of them reaches local or sync storage. They go with
+// the last incognito window; the regular ones (local `answered`, sync `bannersOffSites`) stay.
+test('incognito answered records, banners-off choices and lifts go with the last incognito window', async () => {
   const clock = createClock();
   const chrome = createChrome({ clock });
   chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
@@ -281,6 +282,14 @@ test('incognito answered records and banners-off choices go with the last incogn
   assert.equal(/i[345]\.test/.test(JSON.stringify([local(), sync()])), false, 'nothing of the incognito sites on disk or in sync');
   assert.deepEqual(plain(await CJBannersOff.sites(true)), ['i5.test', 'r2.test']);
   const regular = { local: local(), sync: sync() };
+  // Turn back on for r2.test in incognito (from the full page): the regular window's choice is
+  // lifted for this incognito session only, in session storage.
+  const back = { type: 'TURN_BACK_ON', site: 'r2.test', incognito: true, reason: 'site-banners-off-by-you' };
+  assert.equal((await chrome._.emit('runtime.onMessage', back, POPUP)).ok, true);
+  await flush();
+  assert.deepEqual(session().incognitoBannersOn, ['r2.test']);
+  assert.deepEqual(plain(await CJBannersOff.sites(true)), ['i5.test']);
+  assert.deepEqual({ local: local(), sync: sync() }, regular, 'nothing of the lift on disk or in sync');
 
   // One incognito window closes, and another is still open: nothing goes.
   chrome._.tabs.delete(3);
@@ -289,6 +298,7 @@ test('incognito answered records and banners-off choices go with the last incogn
   await emit('windows.onRemoved', 2);
   assert.deepEqual(Object.keys(session().incognitoAnswered).sort(), ['i3.test', 'i4.test']);
   assert.deepEqual(session().incognitoBannersOff, ['i5.test']);
+  assert.deepEqual(session().incognitoBannersOn, ['r2.test']);
 
   // The last one closes: the incognito records and choices go; the regular ones stay.
   for (const id of [4, 5]) chrome._.tabs.delete(id);
@@ -298,9 +308,10 @@ test('incognito answered records and banners-off choices go with the last incogn
   await emit('windows.onRemoved', 3);
   assert.equal(chrome._.storage.session.incognitoAnswered, undefined);
   assert.equal(chrome._.storage.session.incognitoBannersOff, undefined);
+  assert.equal(chrome._.storage.session.incognitoBannersOn, undefined);
   assert.equal(/i[345]\.test/.test(JSON.stringify(session())), false, 'no incognito site in session storage');
   assert.deepEqual({ local: local(), sync: sync() }, regular);
-  assert.deepEqual(plain(await CJBannersOff.sites(true)), ['r2.test']);
+  assert.deepEqual(plain(await CJBannersOff.sites(true)), ['r2.test'], 'the regular choice holds in incognito again');
   assert.equal(await CJBannersOff.answered('i4.test', true), null);
   assert.deepEqual(plain(await CJBannersOff.answered('r1.test', false)), regular.local.answered['r1.test']);
 });
