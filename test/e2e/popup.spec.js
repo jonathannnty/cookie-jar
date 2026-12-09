@@ -397,10 +397,11 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   await waitForStatus(popup, ['Active here']);
   assert.equal((await prefs()).autoConsent.enabled, true);
 
-  // Keep site preferences.
+  // Keep site preferences: off deletes more, so it applies at once, with no question
+  // (task-16-round-1-findings I2).
   await toggle('functional').click();
-  await answer(popup, 'Off on all sites');
   await until('simple.functional is off', async () => (await prefs()).simple.functional === false);
+  assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
   await toggle('functional').click();
   await until('simple.functional is on', async () => (await prefs()).simple.functional === true);
   assert.deepEqual(await checked(), [true, true, true]);
@@ -417,7 +418,6 @@ test('popup-rows: two quick row changes are both stored', { timeout: 90000 }, as
   await toggleOf(popup, 'banners').click();
   await answer(popup, 'Off on all sites');
   await toggleOf(popup, 'functional').click();
-  await answer(popup, 'Off on all sites');
   await until('both changes are stored', async () => {
     const stored = await prefs();
     return stored.autoConsent.enabled === false && stored.simple.functional === false;
@@ -432,7 +432,6 @@ test('popup-rows: a row change that cannot be stored says so, and the switch sho
   await waitForStatus(popup, ['Active here']);
   await failWrites(popup);
   await toggleOf(popup, 'functional').click();
-  await answer(popup, 'Off on all sites');
   await waitForToast(popup, 'The change was not saved. Try again.');
   await popup.waitForFunction(() => document.getElementById('tog-functional').checked === true);
   assert.equal((await prefs()).simple.functional, true, 'nothing stored');
@@ -604,7 +603,6 @@ test('popup-live-region: a render that changes nothing leaves the status line as
   // A row change renders again (popup.js's render); the status it gets is the same.
   await popup.evaluate(() => { window.__shown = status; });
   await toggleOf(popup, 'functional').click();
-  await answer(popup, 'Off on all sites');
   await popup.waitForFunction(() => status !== window.__shown);
   await waitForStatus(popup, ['Active here']);
   assert.equal(await row.evaluate((el) => el.isConnected), true, 'the same row, not a new one');
@@ -839,8 +837,8 @@ test('popup-states: a page Cookie Jar has no access to says so, with nothing to 
 
 // ── The rows' questions (G2, G7) and split view ───────────────────────────
 
-test('popup-g7: turning a row off asks first; [Pause on {site}] pauses the site and changes no setting, Escape changes nothing, [Off on all sites] turns it off everywhere', { timeout: 90000 }, async (t) => {
-  t.after(() => Promise.all([resume('g7.test'), setPrefs({ simple: SIMPLE_DEFAULTS })]));
+test('popup-g7: turning a protection off asks first; [Pause on {site}] pauses the site and changes no setting, Escape changes nothing, [Off on all sites] turns it off everywhere; "Keep site preferences" off applies at once', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume('g7.test'), setPrefs({ autoConsent: { enabled: true }, simple: SIMPLE_DEFAULTS })]));
   await setPrefs({ simple: SIMPLE_DEFAULTS });
   const { page } = await openPage(t, 'g7.test', '/cwarn.html');
   const popup = await openPopup(t, page);
@@ -882,6 +880,22 @@ test('popup-g7: turning a row off asks first; [Pause on {site}] pauses the site 
   await waitForStatus(popup, ['Active here']);
   assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
   assert.equal((await prefs()).simple.optional, false);
+
+  // Auto-reject banners is a protection too: off asks the same question.
+  await toggleOf(popup, 'banners').click();
+  assert.deepEqual(await askOf(popup), ['Only this site? Pause here instead.', 'Pause on g7.test', 'Off on all sites']);
+  await popup.keyboard.press('Escape');
+  await popup.locator('#askSheet[open]').waitFor({ state: 'hidden' });
+  await popup.waitForFunction(() => document.getElementById('tog-banners').checked === true);
+  assert.equal((await prefs()).autoConsent.enabled, true, 'nothing written');
+
+  // Keep site preferences off makes Cookie Jar delete more, the opposite of a pause: it is
+  // written at once, with no question (task-16-round-1-findings I2).
+  await toggleOf(popup, 'functional').click();
+  await until('functional cookies are deleted on all sites', async () => (await prefs()).simple.functional === false);
+  assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
+  await popup.waitForFunction(() => document.getElementById('tog-functional').checked === false);
+  assert.deepEqual(await pausedSites(), [], 'no site paused');
 });
 
 // task-16-rulings-1, 2: where the person's own pause covers the site, "Pause on {site}" would

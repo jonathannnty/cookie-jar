@@ -38,11 +38,11 @@ function change(id, checked, input) {
   return plain(out);
 }
 
-test('three rows: banners, trackers and site preferences, in the old flavours', () => {
+test('three rows: banners, trackers and site preferences, in the old flavours; the first two are protections', () => {
   assert.deepEqual(plain(R.ROWS), [
-    { id: 'banners', flavour: 'choc', label: 'Auto-reject banners' },
-    { id: 'trackers', flavour: 'mm', label: 'Block trackers & ads' },
-    { id: 'functional', flavour: 'matcha', label: 'Keep site preferences' },
+    { id: 'banners', flavour: 'choc', label: 'Auto-reject banners', protection: true },
+    { id: 'trackers', flavour: 'mm', label: 'Block trackers & ads', protection: true },
+    { id: 'functional', flavour: 'matcha', label: 'Keep site preferences', protection: false },
   ]);
 });
 
@@ -187,6 +187,36 @@ test('each switch maps to the pref the deletion rule reads', () => {
     assert.equal(decided(p).includes('banners-off-by-you'), Rows.stateOf('banners', p) === 'off', label);
   }
   assert.ok(states.some((p) => Rows.stateOf('trackers', p) === 'mixed'), 'a mixed state is among them');
+});
+
+// Story G7 (task-16-round-1-findings I2): the popup asks "Only this site? Pause here instead."
+// before a row is turned off only when that turns a protection off, so Cookie Jar does less,
+// as a pause of the site would, there alone. Turning "Keep site preferences" off makes it
+// delete more, the opposite of a pause, so it applies at once.
+test('protection: a row is one when turning it off makes Cookie Jar do less and nothing more: banners and trackers, not site preferences', () => {
+  const loaded = loadScripts([
+    'vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/auth-hosts.generated.js', 'utils/signin-list.js', 'utils/prefs.js',
+    'utils/cookie-rules.js', 'utils/policy.js', 'utils/pref-rows.js',
+  ], { URL }, ['CookieJarRules', 'CookieJarPolicy', 'CookieJarRows', 'CookiePrefs']);
+  const Rows = loaded.CookieJarRows;
+  const deletes = (category, p) => loaded.CookieJarRules.shouldDelete({ category }, p, {}, {
+    name: `c_${category}`, domain: '.cdn.example', site: 'shop.com', expirationDate: null, now: 0,
+  });
+  const bannersLeft = (p) => loaded.CookieJarPolicy.decide({
+    url: 'https://shop.com/', topUrl: 'https://shop.com/', incognito: false, now: 0, prefs: loaded.CookiePrefs.mergePrefs(p),
+    pausedSites: [], autoPauses: {}, tab: null, access: 'ok',
+  }).reasons.some((r) => r.reason === 'banners-off-by-you');
+  const categories = ['functional', ...TRACKERS];
+  for (const mode of ['simple', 'advanced']) {
+    const on = prefs(mode);
+    assert.deepEqual(plain(Rows.ROWS).map(({ id }) => Rows.stateOf(id, on)), ['on', 'on', 'on'], `every row on by default, ${mode}`);
+    for (const { id, protection } of plain(Rows.ROWS)) {
+      const off = change(id, false, on);
+      const less = categories.some((c) => deletes(c, on) && !deletes(c, off)) || (!bannersLeft(on) && bannersLeft(off));
+      const more = categories.some((c) => !deletes(c, on) && deletes(c, off));
+      assert.equal(protection, less && !more, `${id}, ${mode}`);
+    }
+  }
 });
 
 test('rowsActive: the tracker and site-preference rows are inactive while autoApply is off', () => {

@@ -1,8 +1,9 @@
 'use strict';
 
 // Global namespace for MV3 compatibility (<script src>)
-// The popup's questions: "Only this site? Pause here instead." before a row is turned
-// off on all sites (G7), "Set every category under ...?" before a mixed row changes (G2),
+// The popup's questions: "Only this site? Pause here instead." before a protection (Auto-
+// reject banners, Block trackers & ads) is turned off on all sites (G7), "Set every
+// category under ...?" before a mixed row changes (G2),
 // and which pane's site to pause in split view. A modal sheet (#askSheet, in the markup
 // before this script) with the question and one button for each answer, the first of
 // them focused. ask() resolves with the value of the answer chosen, or null when the

@@ -163,15 +163,18 @@ async function renderRows() {
 }
 
 // A row changed; checked is what its switch shows now. A row that showed mixed first asks
-// to set every category under it (G2). Turning a row off first asks whether to pause the
-// site instead (G7). It applies at once with no site (a page that is not on the web), and
-// where the person's own pause covers the site already (status.paused): a pause there would
-// change nothing. A pause that ends by itself (automatic, a hold, a snooze) still gets the
-// question (task-16-rulings-1, 2). Nothing is written before the answer. Then the setting
-// is written, and the open page's cookies are judged again under a changed cookie row. A
-// write that fails says so; the rows then show what is stored.
+// to set every category under it (G2). Turning a protection off (Auto-reject banners, Block
+// trackers & ads: CookieJarRows' protection) first asks whether to pause the site instead
+// (G7). Turning "Keep site preferences" off applies at once: it makes Cookie Jar delete
+// more, the opposite of a pause (task-16-round-1-findings I2). A protection's off applies at
+// once too with no site (a page that is not on the web), and where the person's own pause
+// covers the site already (status.paused): a pause there would change nothing. A pause that
+// ends by itself (automatic, a hold, a snooze) still gets the question (task-16-rulings-1,
+// 2). Nothing is written before the answer. Then the setting is written, and the open
+// page's cookies are judged again under a changed cookie row. A write that fails says so;
+// the rows then show what is stored.
 async function changeRow(id, checked) {
-  const { label } = CookieJarRows.ROWS.find((row) => row.id === id);
+  const { label, protection } = CookieJarRows.ROWS.find((row) => row.id === id);
   try {
     if (rowStates[id] === 'mixed') {
       const sure = await CookieJarAsk.ask(`Set every category under ${label} to ${checked ? 'on' : 'off'}?`, [
@@ -179,7 +182,7 @@ async function changeRow(id, checked) {
         { label: 'Cancel', value: false },
       ]);
       if (!sure) return;
-    } else if (!checked && status && status.site && !status.paused) {
+    } else if (!checked && protection && status && status.site && !status.paused) {
       const answer = await CookieJarAsk.ask('Only this site? Pause here instead.', [
         { label: `Pause on ${status.site}`, value: 'pause', main: true },
         { label: 'Off on all sites', value: 'all' },
