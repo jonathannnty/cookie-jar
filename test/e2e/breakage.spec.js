@@ -262,8 +262,11 @@ test('rapid-reloads, after only analytics and advertising deletions: three reloa
 // G6 on an error page. The person pauses quire.test, and the tab's title names the pause. A
 // load of the site then ends in Chrome's error page, with no commit: a redirect loop on
 // quire.test itself, which trips nothing (the site is paused, and nothing was deleted). Chrome
-// drops the tab's title with the page it leaves, and Cookie Jar sets it again.
-test('error-page-title: on the error page of a load of a paused site, the title still names the pause', { timeout: 60000 }, async (t) => {
+// drops the tab's title with the page it leaves, and Cookie Jar sets it again. Chrome may
+// load the page again about a second after the error (its retry), which ends in an error page
+// too and drops the title again: 2 s after the first error the title still names the pause.
+test("error-page-title: on the error page of a load of a paused site, the title still names the pause, after Chrome's retry too", { timeout: 60000 }, async (t) => {
+  const opened = Date.now();
   const page = await newPage(t);
   await page.goto(server.url('quire.test', '/plain.html'));
   const tabId = await tabIdOf(ctx.sw, page);
@@ -271,14 +274,36 @@ test('error-page-title: on the error page of a load of a paused site, the title 
   const paused = await ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, {}), tabId);
   t.after(() => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'RESUME_SITE', tabId: id, site: 'quire.test', incognito: false }, {}), tabId));
   assert.deepEqual(paused, { site: 'quire.test', synced: true });
-  await waitFor('the title to name the pause', () => titleOf(tabId), (title) => title === PAUSED_TITLE, 5 * SEC);
+  // Should this wait fail, it says whether the tab was in front, what the policy decided and
+  // what the tab did.
+  const state = async () => {
+    const [tab, policy, list] = await Promise.all([
+      ctx.sw.evaluate((id) => chrome.tabs.get(id).then(({ active, windowId, url }) => ({ active, windowId, url })), tabId),
+      policyOf(tabId),
+      traceOf(opened, { tabId }),
+    ]);
+    return `tab: ${JSON.stringify(tab)}; policy: ${JSON.stringify(policy)}; trace: ${JSON.stringify(list)}`;
+  };
+  await waitFor('the title to name the pause', () => titleOf(tabId), (title) => title === PAUSED_TITLE, 5 * SEC, state);
 
   const since = Date.now();
   const trace = () => traceOf(since, { tabId }).then((list) => `trace: ${JSON.stringify(list)}`);
+  const errorsOf = (list) => list.filter(([, event]) => event === 'error');
   await page.goto(server.url('quire.test', '/_/loop?other=quire.test&cookie=none')).catch(() => {});
-  const events = await waitFor('the error page', () => traceOf(since, { tabId }), (list) => list.some(([, event]) => event === 'error'), 10 * SEC, trace);
-  assert.deepEqual(events.filter(([, event]) => event !== 'before').map(([, event, e]) => [event, e.error]), [['error', REDIRECTS]], 'an error page, with no commit');
+  // At least one top-frame error, the first the redirect loop's: Chrome's retry may have
+  // added another by the time the trace is read.
+  const events = await waitFor('the error page', () => traceOf(since, { tabId }), (list) => errorsOf(list).length > 0, 10 * SEC, trace);
+  const [[firstAt, , first]] = errorsOf(events);
+  assert.equal(first.error, REDIRECTS, `the first error is the redirect loop's; ${await trace()}`);
   await waitFor('the title on the error page to name the pause', () => titleOf(tabId), (title) => title === PAUSED_TITLE, 5 * SEC, trace);
+
+  // Past Chrome's retry (about 1.1 s after the error): the title names the pause still, set
+  // again after any later error page, and the tab committed nothing.
+  await sleep(Math.max(0, since + firstAt + 2 * SEC - Date.now()));
+  await waitFor("the title after Chrome's retry to name the pause", () => titleOf(tabId), (title) => title === PAUSED_TITLE, 5 * SEC, trace);
+  const after = await traceOf(since, { tabId });
+  t.diagnostic(`top-frame errors: ${JSON.stringify(errorsOf(after).map(([at, , e]) => [at, e.error]))}`);
+  assert.deepEqual(after.filter(([, event]) => event === 'commit'), [], 'an error page, with no commit');
   assert.equal(await autoPausesOf('quire.test'), null, 'nothing tripped');
   assert.deepEqual(await policyOf(tabId), { mode: 'stand-down', reasons: ['paused-by-you'] });
 });
