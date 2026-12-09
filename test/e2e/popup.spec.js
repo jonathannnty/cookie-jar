@@ -450,6 +450,41 @@ test('popup-states: a page left covered shows its automatic pause, and [Turn bac
   assert.equal(await autoPause(), null, 'the automatic pause is gone');
 });
 
+// sync.bannersOffSites, and site added to it as sync brings the person's choice from another
+// device: written in the worker, past CJBannersOff.
+const bannersOffSites = () => ctx.sw.evaluate(async () => (await chrome.storage.sync.get('bannersOffSites')).bannersOffSites || []);
+const syncBannersOff = (site) => ctx.sw.evaluate(async (s) => {
+  const { bannersOffSites: list = [] } = await chrome.storage.sync.get('bannersOffSites');
+  await chrome.storage.sync.set({ bannersOffSites: [...list.filter((x) => x !== s), s] });
+}, site);
+
+test("popup-states: the person's banners off on a site, synced in while the popup is open, and [Turn back on] ends it", { timeout: 90000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => CJBannersOff.turnBackOn('boff.test', false)));
+  const { page, tabId } = await openPage(t, 'boff.test', '/cwarn.html');
+  assert.equal(await hasEngineStyle(page), true, 'the engine hid the banner');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+
+  await syncBannersOff('boff.test');
+  await waitForStatus(popup, ['Banners left to you on this site']);
+  assert.deepEqual(await dotsOf(popup), ['status-dot--banners-off']);
+  assert.deepEqual(await actionsOf(popup), ['Turn back on']);
+  assert.deepEqual(await popup.locator('#statusNotes .status-note').allTextContents(),
+    ["No banner came back? Use the site's own cookie settings link, often in its footer."]);
+  assert.deepEqual(await reasonsFor(tabId), ['site-banners-off-by-you']);
+  // The engine's style leaves the page at once, and its banner shows.
+  await page.waitForFunction(() => !document.querySelector('style#autoconsent-css-rules'), null, { timeout: 5000 });
+  assert.equal(await page.locator('#cwarn-box').isVisible(), true, 'the banner shows again');
+  await assertFits(popup, 'site-banners-off-by-you');
+
+  await action(popup, 'Turn back on').click();
+  await waitForStatus(popup, ['Active here']);
+  await waitForToast(popup, 'Done.');
+  assert.deepEqual(await bannersOffSites(), []);
+  assert.deepEqual(await reasonsFor(tabId), []);
+  assert.deepEqual(await popup.locator('#statusNotes .status-note').allTextContents(), []);
+});
+
 test('popup-states: "N blocked" counts the deletions on the tab', { timeout: 90000 }, async (t) => {
   const page = await ctx.context.newPage();
   t.after(() => page.close());

@@ -9,7 +9,8 @@
 // `pausedDomains` still counts, and is kept for devices on 1.1.2. Each change is one
 // task on the writer. A pause (made here, or synced in from another device), a snooze
 // (CJSnooze), or auto-reject turned off, takes the engine's own style elements
-// (style#autoconsent-*) out of the pages it covers; nothing else on a page is touched.
+// (style#autoconsent-*) out of the pages it covers; nothing else on a page is touched. So
+// does a site's banners turned off on another device (CJBannersOff), synced in.
 const CJPauses = (() => {
   const P = CookieJarPauses;
   const { listOf } = P;
@@ -333,11 +334,38 @@ const CJPauses = (() => {
     await removeStylesReached(new Set(sites), false);
   }
 
-  // storage.onChanged: auto-reject turned off (onPrefsChanged) and pauses synced in from
-  // another device (onPausedSitesChanged) apply live. Nothing else here reacts to storage.
+  // A change to sync bannersOffSites that turns banners off for sites newly, synced in
+  // from another device, applies live, as a Choose again made here does: the engine's
+  // styles leave every frame each site reaches, in every tab (a choice from a regular
+  // window holds in incognito too). Its sites read as CJBannersOff reads them for the
+  // policy (sitesOf: normaliseSiteInput; a public suffix, a wildcard or junk is no site).
+  // The sites this worker's own Choose again is writing are left to it, which takes their
+  // styles out itself (CJBannersOff.isWriting). A site off here already, kept on this
+  // device while sync was full (local unsyncedBannersOff), is not newly off. A failed read
+  // is logged, and the styles still go. Never rejects.
+  async function onBannersOffChanged(change) {
+    if (!change) return;
+    const before = new Set(CJBannersOff.sitesOf(change.oldValue));
+    let sites = CJBannersOff.sitesOf(change.newValue).filter((site) => !before.has(site) && !CJBannersOff.isWriting(site));
+    if (!sites.length) return;
+    try {
+      const { unsyncedBannersOff } = await chrome.storage.local.get('unsyncedBannersOff');
+      const already = new Set(CJBannersOff.sitesOf(unsyncedBannersOff));
+      sites = sites.filter((site) => !already.has(site));
+    } catch (e) {
+      console.warn('Cookie Jar: could not read the banners-off sites kept on this device', e);
+    }
+    if (sites.length) await removeStylesReached(new Set(sites), false);
+  }
+
+  // storage.onChanged: auto-reject turned off (onPrefsChanged), and pauses and banners-off
+  // choices synced in from another device (onPausedSitesChanged, onBannersOffChanged), apply
+  // live. Nothing else here reacts to storage.
   async function onStorageChanged(changes, area) {
     if (area !== 'sync') return;
-    await Promise.all([onPrefsChanged(changes.preferences), onPausedSitesChanged(changes.pausedSites)]);
+    await Promise.all([
+      onPrefsChanged(changes.preferences), onPausedSitesChanged(changes.pausedSites), onBannersOffChanged(changes.bannersOffSites),
+    ]);
   }
 
   // What Cookie Jar holds back from deletion in cookie store storeId ('0' is the

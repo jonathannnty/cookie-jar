@@ -328,18 +328,20 @@ const CJLifecycle = (() => {
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
-  // over: its pauses, resumes, automatic pauses and breakage records, sign-in holds and
-  // suppressions go (CJHolds.purgeIncognito), its tabs' live-session records too
-  // (CJLive.purgeIncognito), so do the deletions, names and windows of its tabs that
-  // breakage keeps (CJBreakage.purgeIncognito), and the note that a reload reset them.
-  // Never rejects.
+  // over: its pauses, resumes, automatic pauses and breakage records, its answered
+  // records and banners-off choices (CJBannersOff), sign-in holds and suppressions go
+  // (CJHolds.purgeIncognito), its tabs' live-session records too (CJLive.purgeIncognito),
+  // so do the deletions, names and windows of its tabs that breakage keeps
+  // (CJBreakage.purgeIncognito), and the note that a reload reset them. Never rejects.
   async function onWindowRemoved() {
     try {
       await CJState.writer.run(async () => {
         if (await incognitoOpen()) return;
         const { meta } = await chrome.storage.session.get('meta');
         if (meta && meta.incognitoReset) await chrome.storage.session.set({ meta: { ...meta, incognitoReset: false } });
-        await chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'incognitoBreakage']);
+        await chrome.storage.session.remove([
+          'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'incognitoBreakage', 'incognitoAnswered', 'incognitoBannersOff',
+        ]);
         await CJHolds.purgeIncognito();
         await CJLive.purgeIncognito();
         await CJBreakage.purgeIncognito();

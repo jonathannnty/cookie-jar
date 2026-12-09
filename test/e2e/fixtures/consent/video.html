@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Lecture</title>
+<!-- A lecture whose video plays only once its cookie banner is accepted (story E5). The
+     banner has the shape of CookieConsent v3 (orestbida): #cc-main .cm-wrapper, so the
+     engine's "cookieconsent3" rule knows it, and its Reject all is
+     .cm__btn[data-role=necessary]. The choice is kept as that platform keeps it, in the
+     cc_cookie cookie (a year); with ?store=local, in localStorage (cc_choice) instead. With no
+     choice kept the banner shows; with one, the video plays after an accept and stays
+     blocked after a reject. The footer's "Cookie settings" is the site's own link: it shows
+     the banner again. Nothing is loaded from the network. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #player { width: 480px; height: 270px; display: flex; align-items: center; justify-content: center; background: #222; color: #fff; }
+  #player[data-state="playing"] { background: #264; }
+  footer { padding: 24px; border-top: 1px solid #ccc; }
+  #cc-main { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; }
+  #cc-main .cm-wrapper { background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lecture 1</h1>
+  <div id="player" data-state="blocked">This video needs your consent to cookies to play.</div>
+</main>
+<footer>
+  <a href="#" id="cookie-settings">Cookie settings</a>
+</footer>
+<template id="cc-banner">
+  <div id="cc-main">
+    <div class="cm-wrapper">
+      <div class="cm" role="dialog" aria-label="Cookie consent">
+        <p class="cm__desc">We use cookies for the lecture video player.</p>
+        <button type="button" class="cm__btn" data-role="all">Accept all</button>
+        <button type="button" class="cm__btn" data-role="necessary">Reject all</button>
+      </div>
+    </div>
+  </div>
+</template>
+<script>
+  const local = new URLSearchParams(location.search).get('store') === 'local';
+  const player = document.getElementById('player');
+
+  // The choice kept, {categories}, or null.
+  function kept() {
+    try {
+      if (local) return JSON.parse(localStorage.getItem('cc_choice'));
+      const pair = document.cookie.split('; ').find((c) => c.startsWith('cc_cookie='));
+      return pair ? JSON.parse(decodeURIComponent(pair.slice('cc_cookie='.length))) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function keep(categories) {
+    const value = JSON.stringify({ categories, revision: 0 });
+    if (local) localStorage.setItem('cc_choice', value);
+    else document.cookie = `cc_cookie=${encodeURIComponent(value)}; path=/; max-age=31536000; samesite=lax`;
+  }
+
+  function play(choice) {
+    const accepted = Boolean(choice && choice.categories.includes('media'));
+    player.dataset.state = accepted ? 'playing' : 'blocked';
+    player.textContent = accepted ? 'Playing: Lecture 1' : 'Blocked: accept cookies to watch this video.';
+  }
+
+  function showBanner() {
+    if (document.getElementById('cc-main')) return;
+    const banner = document.getElementById('cc-banner').content.firstElementChild.cloneNode(true);
+    const answer = (categories) => () => {
+      keep(categories);
+      banner.remove();
+      play(kept());
+    };
+    banner.querySelector('[data-role="all"]').addEventListener('click', answer(['necessary', 'media']));
+    banner.querySelector('[data-role="necessary"]').addEventListener('click', answer(['necessary']));
+    document.body.appendChild(banner);
+  }
+
+  document.getElementById('cookie-settings').addEventListener('click', (event) => {
+    event.preventDefault();
+    showBanner();
+  });
+  const choice = kept();
+  play(choice);
+  if (!choice) showBanner();
+</script>
+</body>
+</html>

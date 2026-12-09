@@ -2,12 +2,13 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The worker's policy decisions: builds the CookieJarPolicy.decide input for a
-// frame or a whole tab from storage, the tab record, the person's pauses (CJPauses),
-// the snooze (CJSnooze), the sign-in holds (CJHolds), and the live-session and
-// presenting holds (CJLive). forFrame and forTab read the record through the writer,
-// so never call them from inside a writer task. Also the one home of the settings
-// reader (readSetting) and the prefs reader, and of the 1.1.2 paused-hostname reader
-// that the cookie code in background.js uses until it is replaced.
+// frame or a whole tab from storage, the tab record, the person's pauses (CJPauses)
+// and banners-off sites (CJBannersOff), the snooze (CJSnooze), the sign-in holds
+// (CJHolds), and the live-session and presenting holds (CJLive). forFrame and forTab
+// read the record through the writer, so never call them from inside a writer task.
+// Also the one home of the settings reader (readSetting) and the prefs reader, and of the
+// 1.1.2 paused-hostname reader that the cookie code in background.js uses until it is
+// replaced.
 const CJPolicy = (() => {
   // A setting the person keeps in sync (preferences, customRules): sync's value; else an
   // older install's local copy, which CJLifecycle.copyLegacyLocal copies to sync once, at
@@ -99,14 +100,17 @@ const CJPolicy = (() => {
   // decision (CJTabs.onStorageChanged retitles the tabs on one). preferences, in sync or
   // an older install's local, holds banners-off-by-you and local-site; pausedSites,
   // pausedDomains, unsyncedPauses and the incognito ones are the person's pauses
-  // (CJPauses); autoPauses and incognitoAutoPauses the automatic ones (CJBreakage);
-  // snoozeUntil the snooze (CJSnooze); tabs the tab records (topOf); holds and
-  // holdSuppress the sign-in holds (CJHolds); live the live-session and presenting holds
-  // (CJLive). A key inputFor comes to read is added here, and nowhere else.
+  // (CJPauses); bannersOffSites, unsyncedBannersOff and incognitoBannersOff the sites where
+  // the person turned banner handling off (CJBannersOff); autoPauses and incognitoAutoPauses
+  // the automatic ones (CJBreakage); snoozeUntil the snooze (CJSnooze); tabs the tab
+  // records (topOf); holds and holdSuppress the sign-in holds (CJHolds); live the
+  // live-session and presenting holds (CJLive). A key inputFor comes to read is added
+  // here, and nowhere else.
   const INPUT_KEYS = Object.freeze({
-    sync: Object.freeze(['preferences', 'pausedSites', 'pausedDomains']),
-    local: Object.freeze(['preferences', 'unsyncedPauses', 'autoPauses', 'snoozeUntil']),
-    session: Object.freeze(['tabs', 'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'holds', 'holdSuppress', 'live']),
+    sync: Object.freeze(['preferences', 'pausedSites', 'pausedDomains', 'bannersOffSites']),
+    local: Object.freeze(['preferences', 'unsyncedPauses', 'autoPauses', 'snoozeUntil', 'unsyncedBannersOff']),
+    session: Object.freeze(['tabs', 'incognitoPauses', 'incognitoResumes', 'incognitoAutoPauses', 'holds', 'holdSuppress', 'live',
+      'incognitoBannersOff']),
   });
 
   // The decide input for a frame at url, or for the top page when url is undefined.
@@ -115,13 +119,14 @@ const CJPolicy = (() => {
   async function inputFor(tabId, url, hint = {}) {
     const [{ record, topUrl, incognito }, prefs] = await Promise.all([topOf(tabId, hint), getPrefs()]);
     // Read once the record is, behind every change queued on the writer: a pause, a
-    // snooze or a hold queued before this decision counts. Incognito pauses count only
-    // for an incognito tab, and an incognito tab's automatic pauses and sign-in holds are
-    // its session's own (CJBreakage, CJHolds). The snooze is one record for every tab. A
-    // live session holds its own tab; presenting holds every tab (CJLive).
-    const [paused, autoPauses, snoozeUntil, holding, live] = await Promise.all([
-      CJPauses.effective(incognito), CJBreakage.autoPauses(incognito), CJSnooze.until(), CJHolds.current(incognito),
-      CJLive.forTab(tabId),
+    // banners-off choice, a snooze or a hold queued before this decision counts. Incognito
+    // pauses and banners-off choices count only for an incognito tab, and an incognito
+    // tab's automatic pauses and sign-in holds are its session's own (CJBreakage, CJHolds).
+    // The snooze is one record for every tab. A live session holds its own tab; presenting
+    // holds every tab (CJLive).
+    const [paused, bannersOffSites, autoPauses, snoozeUntil, holding, live] = await Promise.all([
+      CJPauses.effective(incognito), CJBannersOff.sites(incognito), CJBreakage.autoPauses(incognito), CJSnooze.until(),
+      CJHolds.current(incognito), CJLive.forTab(tabId),
     ]);
     const frameUrl = url === undefined ? topUrl : url;
     const top = topUrl || frameUrl;
@@ -133,6 +138,7 @@ const CJPolicy = (() => {
       prefs,
       snoozeUntil,
       pausedSites: [...paused],
+      bannersOffSites,
       autoPauses,
       holds: holding.holds,
       holdSuppress: holding.suppress,

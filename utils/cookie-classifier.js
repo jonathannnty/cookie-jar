@@ -78,22 +78,31 @@ const CookieClassifier = (() => {
     },
   };
 
+  // The consent-state names (isConsentCookie): where a consent platform keeps the person's
+  // answer to its banner. "Choose again on this site" deletes these and nothing else. Each is
+  // necessary too, so automatic deletion keeps it (the floor). The rest of the necessary list
+  // is not consent state: deleting those could sign people out, or trip a bot, queue or fraud
+  // check.
+  const CONSENT_STATE = [
+    /^CookieConsent$/i, /^cookie_?consent$/i, /^cookiefirst-/i,
+    /^CONSENT$/, /^euconsent(-v2)?$/, /^cmapi_cookie_privacy/,
+    /^OptanonConsent$/, /^OptanonAlertBoxClosed$/,
+    // Didomi consent record
+    /^didomi_token$/, /^didomi_dcs$/,
+    // Google Additional Consent (rides alongside euconsent-v2)
+    /^addtl_consent$/,
+    // TrustArc consent record
+    /^notice_gdpr_prefs$/, /^notice_preferences$/, /^TAconsentID$/, /^cmapi_gtm_bl$/,
+    /^gdpr/i, /^usprivacy$/, /^cc_cookie$/,
+  ];
+
   const PATTERNS = {
     necessary: [
-      /^CookieConsent$/i, /^cookie_?consent$/i, /^cookiefirst-/i,
-      /^CONSENT$/, /^euconsent(-v2)?$/, /^cmapi_cookie_privacy/,
+      ...CONSENT_STATE,
       /^__Secure-/, /^__Host-/,
       /^cf_clearance$/, /^__cfduid$/, /^cf_ob_info$/, /^__cf_bm$/, /^_cfuvid$/, /^__cfruid$/,
       /^AWSALB$/, /^AWSALBCORS$/, /^AWSELBCORS$/,
       /^incap_ses_/, /^nlbi_/, /^visid_incap_/,
-      /^OptanonConsent$/, /^OptanonAlertBoxClosed$/,
-      // Didomi consent record
-      /^didomi_token$/, /^didomi_dcs$/,
-      // Google Additional Consent (rides alongside euconsent-v2)
-      /^addtl_consent$/,
-      // TrustArc consent record
-      /^notice_gdpr_prefs$/, /^notice_preferences$/, /^TAconsentID$/, /^cmapi_gtm_bl$/,
-      /^gdpr/i, /^usprivacy$/, /^cc_cookie$/,
       // Akamai Bot Manager sensor and session cookies (bot defence; removing them re-triggers challenges)
       /^_abck$/, /^bm_sz$/,
       // Queue-it waiting room: records that the visitor was admitted from the queue
@@ -210,6 +219,20 @@ const CookieClassifier = (() => {
     return patterns.some(p => p.test(name));
   }
 
+  // The names the classifier keeps for sign-in, security or load balancing: the
+  // authentication list, and the necessary list's names that are not consent state.
+  const KEPT_NOT_CONSENT = [
+    ...PATTERNS.authentication, ...PATTERNS.necessary.filter((pattern) => !CONSENT_STATE.includes(pattern)),
+  ];
+
+  // Whether a cookie's name is one where a consent platform keeps the person's answer
+  // (CONSENT_STATE), with the case rules the necessary list has for it. A name the
+  // classifier also keeps for sign-in, security or load balancing (KEPT_NOT_CONSENT) is
+  // none, whatever it starts with: gdpr.sid is a session id, as connect.sid is.
+  function isConsentCookie(name) {
+    return typeof name === 'string' && matchesAny(name, CONSENT_STATE) && !matchesAny(name, KEPT_NOT_CONSENT);
+  }
+
   function classifyCookie(cookie, currentDomain) {
     const name = cookie.name;
     const rawDomain = (cookie.domain || '').replace(/^\./, '');
@@ -258,5 +281,5 @@ const CookieClassifier = (() => {
     return { necessary, optional, total: cookies.length };
   }
 
-  return { CATEGORIES, classifyCookie, groupByCategory, isNecessaryCategory, countByGroup };
+  return { CATEGORIES, classifyCookie, groupByCategory, isNecessaryCategory, countByGroup, isConsentCookie };
 })();

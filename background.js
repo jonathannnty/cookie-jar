@@ -29,6 +29,7 @@ importScripts('./worker/holds.js');
 importScripts('./worker/live.js');
 importScripts('./worker/pagecheck.js');
 importScripts('./worker/breakage.js');
+importScripts('./worker/banners-off.js');
 importScripts('./vendor/autoconsent/background-helpers.bundle.js');
 importScripts('./worker/engine.js');
 importScripts('./worker/messages.js');
@@ -170,10 +171,10 @@ chrome.webNavigation.onTabReplaced.addListener(async ({ replacedTabId, tabId }) 
   await Promise.all([holding, live, breaking]);
 });
 
-// Auto-reject turned off in sync preferences, and a pause synced in from another device,
-// apply live: the engine's styles leave open pages (CJPauses.onStorageChanged). A change
-// to what a decision reads retitles the tabs whose top reason it changes, 500 ms later
-// (CJTabs.onStorageChanged).
+// Auto-reject turned off in sync preferences, and a pause or a site's banners turned off
+// synced in from another device, apply live: the engine's styles leave open pages
+// (CJPauses.onStorageChanged). A change to what a decision reads retitles the tabs whose
+// top reason it changes, 500 ms later (CJTabs.onStorageChanged).
 chrome.storage.onChanged.addListener(async (changes, area) => {
   await CJState.ready;
   CJTabs.onStorageChanged(changes, area);

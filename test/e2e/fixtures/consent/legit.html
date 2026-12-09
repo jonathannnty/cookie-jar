@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Consent that is the point</title>
+<!-- Consent that is not a cookie banner (stories A5, D6, E5): a call's recording-consent
+     dialog, a terms dialog and an e-sign dialog, each with its button; a sign-up form with a
+     required GDPR checkbox; an e-sign consent panel; a privacy-settings panel; and the
+     site's own floating "Manage cookies" button. Their names carry the words a generic hide
+     matched in 1.1.2 (consent-modal, gdpr, privacy, cookie settings). No consent platform is
+     on the page, so nothing on it may change. Everything fits one 1280x720 view, side by side.
+     The page samples the floating button every 100 ms and keeps whether it was ever hidden or
+     covered (window.__manageHidden). It counts its samples on body (data-samples): a change
+     to the page every 100 ms, as on a live page, so the engine's search for a banner ends
+     within seconds instead of waiting up to 60 s for a change. The form's submit is kept as
+     window.__submitted. -->
+<style>
+  body { margin: 0; font: 14px/1.4 sans-serif; }
+  main { display: grid; grid-template-columns: repeat(3, 380px); gap: 16px; padding: 16px 16px 80px; }
+  dialog, section, form { position: static; margin: 0; padding: 12px; border: 1px solid #888; border-radius: 6px; background: #fff; }
+  h2 { margin: 0 0 6px; font-size: 16px; }
+  p { margin: 0 0 8px; }
+  #manage-cookies { position: fixed; left: 16px; bottom: 16px; z-index: 10; padding: 8px 12px; }
+</style>
+</head>
+<body>
+<main>
+  <dialog open id="recording" class="consent-modal recording-consent" aria-labelledby="recording-title">
+    <h2 id="recording-title">This call will be recorded</h2>
+    <p>By clicking Join, you consent to the recording.</p>
+    <button type="button" id="join">Join</button>
+  </dialog>
+
+  <dialog open id="terms" class="consent-modal terms-consent" aria-labelledby="terms-title">
+    <h2 id="terms-title">Terms of service</h2>
+    <p>Accept the terms to continue.</p>
+    <button type="button" id="accept-terms">I accept the terms</button>
+  </dialog>
+
+  <dialog open id="esign" class="consent-modal esign-consent" aria-labelledby="esign-title">
+    <h2 id="esign-title">Sign electronically</h2>
+    <p>I agree to use electronic records and signatures.</p>
+    <button type="button" id="agree-esign">I agree</button>
+  </dialog>
+
+  <form id="signup" class="wpforms-form gdpr-form">
+    <h2>Join the study</h2>
+    <p><label>Email <input type="email" name="email" value="sam@example.test"></label></p>
+    <p class="wpforms-field wpforms-field-gdpr-checkbox">
+      <label><input type="checkbox" id="gdpr" name="gdpr" required>
+        I consent to having this website store my submitted information (GDPR agreement).</label>
+    </p>
+    <button type="submit" id="submit">Sign up</button>
+  </form>
+
+  <section id="esign-panel" class="esign-consent-panel consent-panel" aria-labelledby="esign-panel-title">
+    <h2 id="esign-panel-title">Electronic signature consent</h2>
+    <p>You can withdraw your consent to sign electronically at any time.</p>
+    <button type="button" id="esign-continue">Continue to sign</button>
+  </section>
+
+  <section id="privacy-settings" class="privacy-settings privacy-panel" aria-labelledby="privacy-title">
+    <h2 id="privacy-title">Privacy settings</h2>
+    <p><label><input type="checkbox" name="newsletter"> Email me about new studies</label></p>
+    <button type="button" id="save-privacy">Save privacy settings</button>
+  </section>
+</main>
+<button type="button" id="manage-cookies" class="cookie-settings manage-cookies-button">Manage cookies</button>
+<script>
+  window.__submitted = false;
+  document.getElementById('signup').addEventListener('submit', (event) => {
+    event.preventDefault();
+    window.__submitted = true;
+  });
+
+  // Whether the floating button shows: displayed, visible, opaque, and the element at its
+  // centre.
+  window.__manageHidden = false;
+  const manage = document.getElementById('manage-cookies');
+  let samples = 0;
+  setInterval(() => {
+    document.body.dataset.samples = String(++samples);
+    const style = getComputedStyle(manage);
+    const box = manage.getBoundingClientRect();
+    const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    if (style.display === 'none' || style.visibility !== 'visible' || Number(style.opacity) === 0 || !box.width || top !== manage) {
+      window.__manageHidden = true;
+    }
+  }, 100);
+</script>
+</body>
+</html>

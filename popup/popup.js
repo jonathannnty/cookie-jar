@@ -32,6 +32,7 @@ let tabId = null;  // the active tab, resolved once
 let status = null; // the last GET_SITE_STATUS reply
 let renders = 0;   // render() calls so far: only the latest one draws
 let shownRows = ''; // what the status rows show now, so a render that changes nothing leaves them
+let shownNotes = ''; // the notes shown now (status.notes), so a render that changes none leaves them
 const inactiveRows = new Set(); // the rows that change nothing now (CookieJarRows.rowsActive)
 const rowStates = {}; // what each row's switch shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf)
 // This popup session's token: when it opened, by the popup's clock. Every GET_SITE_STATUS
@@ -228,6 +229,24 @@ const ACTIONS = {
     if (done) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
     return done;
   },
+  // "Choose again on this site", the answered note's button, under the status line and in
+  // the "Something broken?" sheet, which closes: the site's banners are left to the person,
+  // and the answer Cookie Jar gave goes with the site's consent cookies (CHOOSE_AGAIN). Then
+  // it offers a reload, so the site's own banner comes back, and reloads only on that click.
+  // Its question says what changed, so no toast follows.
+  'choose-again': async () => {
+    const { site } = status;
+    const reply = await bg({ type: 'CHOOSE_AGAIN', site, tabId });
+    if (!reply?.ok) return false;
+    if (byId('brokenSheet').open) byId('brokenSheet').close();
+    const where = reply.synced === false ? ' It is kept on this device only: sync is full.' : '';
+    const answer = await CookieJarAsk.ask(`Banners on ${site} are left to you now.${where} Reload the page to answer its banner yourself.`, [
+      { label: 'Reload page', value: 'reload', main: true },
+      { label: 'Done', value: 'done' },
+    ]);
+    if (answer === 'reload') await bg({ type: 'RELOAD_TAB', tabId });
+    return QUIET;
+  },
 };
 
 // What a done action's toast says in place of "Done.": Run on local sites names what it
@@ -246,7 +265,8 @@ function doneText(action, remaining, ctx) {
 // CookieJarStatus.remainingAfter, from the status its button was on); not done, that the
 // change was not saved. Then the status shows again, and focus that was on a button it
 // no longer shows stays on the line (keepFocus). The snooze menu's Resume now runs one
-// with no status from the worker too: then nothing else is known to apply.
+// with no status from the worker too: then nothing else is known to apply. A note's action
+// (Choose again) has no reason.
 async function runAction(action, reason) {
   const shown = status || { reasons: [], site: null, incognito: false };
   try {
@@ -276,6 +296,21 @@ function keepFocus(reason) {
 // Whether a status action gets a button: "Something broken?" is the one link on the
 // right, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
+// A note: its text, and a button for its action when it has one the popup handles ("Choose
+// again on this site" on the answered note), described by the text. id: the text's id.
+function noteRow(note, id) {
+  const text = CookieJarStatus.noteText(note);
+  if (!text) return null;
+  const row = make('p', { className: 'status-note' }, make('span', { id, textContent: text }));
+  if (note.action && hasButton(note.action)) {
+    const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(note.action) });
+    button.setAttribute('aria-describedby', id);
+    button.addEventListener('click', () => runAction(note.action));
+    row.append(' ', button);
+  }
+  return row;
+}
+
 // Whether the person closed a status action's notice in this popup session: Keep paused,
 // once clicked (keptPaused).
 const closed = ({ reason, action }) => action === 'keep-paused' && keptPaused.has(reason);
@@ -334,8 +369,15 @@ function renderStatus() {
     byId('statusRows').replaceChildren(made[0], byId('btnBroken'), ...made.slice(1));
   }
   byId('btnBroken').classList.remove('hidden');
-  byId('statusNotes').replaceChildren(...status.notes.map((note) => CookieJarStatus.noteText(note)).filter(Boolean)
-    .map((text) => make('p', { className: 'status-note', textContent: text })));
+  // The notes under the line, replaced only when they change, as the rows are. The
+  // "Something broken?" sheet shows the answered note too, with its Choose again.
+  const notesKey = JSON.stringify(status.notes);
+  if (notesKey !== shownNotes) {
+    shownNotes = notesKey;
+    byId('statusNotes').replaceChildren(...status.notes.map((note, i) => noteRow(note, `status-note-${i}`)).filter(Boolean));
+    byId('sheetNotes').replaceChildren(...status.notes.filter((note) => note.kind === 'answered')
+      .map((note, i) => noteRow(note, `sheet-note-${i}`)).filter(Boolean));
+  }
 }
 
 // In split view (status.split), the panes whose sites can be paused, one for each site,
@@ -450,13 +492,15 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 // The stored values that change what the popup shows, which it follows while open (spec
 // 5.9, finding F1): the preferences, in sync or an older install's local copy (the rows and
-// the status); snoozeUntil (the snooze row and the status); and the pause lists the worker
+// the status); snoozeUntil (the snooze row and the status); the pause lists the worker
 // reads for a site (the status): the person's pauses (CJPauses) and the automatic ones
-// (CJBreakage). A change to any other key renders nothing. CJPolicy.INPUT_KEYS has every
-// key a decision reads; the tab records, holds and live states among them are not
-// followed here.
+// (CJBreakage); and the person's banners-off sites and Cookie Jar's answered records
+// (CJBannersOff: the status and its notes). A change to any other key renders nothing.
+// CJPolicy.INPUT_KEYS has every key a decision reads; the tab records, holds and live
+// states among them are not followed here.
 const FOLLOWED_KEYS = ['preferences', 'snoozeUntil', 'pausedSites', 'pausedDomains', 'unsyncedPauses',
-  'incognitoPauses', 'incognitoResumes', 'autoPauses', 'incognitoAutoPauses'];
+  'incognitoPauses', 'incognitoResumes', 'autoPauses', 'incognitoAutoPauses',
+  'bannersOffSites', 'unsyncedBannersOff', 'incognitoBannersOff', 'answered', 'incognitoAnswered'];
 
 // ── Snooze (every tab of this Chrome profile) ──────────
 // A menu button: 1 hour, 3 hours or until tomorrow, and Resume now while snoozed. The
@@ -596,7 +640,10 @@ byId('btnNoticeOk').addEventListener('click', () => noticeShown('bannersVisible'
 
 // ── "Something broken?" ────────────────────────────────
 // A non-modal sheet: it traps nothing, Escape closes it, and focus goes back to the link.
+// Under its text, the answered note with Choose again, as under the status line
+// (renderStatus).
 const sheet = byId('brokenSheet');
+byId('brokenText').after(make('div', { className: 'status-notes', id: 'sheetNotes' }));
 const SHEET_STEPS = {
   ask: ['btnSheetPause', 'btnSheetCancel'],
   paused: ['btnSheetReload', 'btnSheetDone'],

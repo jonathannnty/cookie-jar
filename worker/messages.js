@@ -2,7 +2,8 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // Answers the messages of the popup, options and full page; the engine's go to
-// CJEngine. Nothing here deletes a cookie: deletion is CJCookies's alone.
+// CJEngine. Nothing here deletes a cookie: deletion is CJCookies's, and Choose again's
+// (CJBannersOff).
 const CJMessages = (() => {
   // The cookies a request to the page carries, from the tab's store (store '0'
   // without a tab) and every partition, classified by the page's host. Without their
@@ -84,15 +85,22 @@ const CJMessages = (() => {
   const LEFT_ALONE = ['typing', 'paused', 'snoozed', 'holding'];
 
   // The notes under the status line: each reason a banner on the page was left alone
-  // for; while the site is paused, the other sites the tab's frames show now
-  // (CJTabs.showingSites, read without writing), which the pause holds too; and in
-  // incognito, that Cookie Jar's restart reset the session's pauses.
-  async function notesFor(tabId, site, incognito, paused) {
-    const [record, meta, showing] = await Promise.all([
+  // for; that Cookie Jar answered the site's banner, with its platform and date and
+  // "Choose again on this site", while the site's banners are not the person's
+  // (CJBannersOff.answered, for the store of the tab's context); while they are
+  // (bannersOff), where to answer the banner when it does not come back; while the site is
+  // paused, the other sites the tab's frames show now (CJTabs.showingSites, read without
+  // writing), which the pause holds too; and in incognito, that Cookie Jar's restart reset
+  // the session's pauses.
+  async function notesFor(tabId, site, incognito, paused, bannersOff) {
+    const [record, meta, showing, answered] = await Promise.all([
       recordOf(tabId), CJState.get('session', 'meta', null), paused ? CJTabs.showingSites(tabId) : null,
+      bannersOff ? null : CJBannersOff.answered(site, incognito),
     ]);
     const docs = Object.values((record && record.docs) || {});
     const notes = LEFT_ALONE.filter((why) => docs.some((doc) => doc.leftAlone === why)).map((why) => ({ kind: 'left-alone', why }));
+    if (answered) notes.push({ kind: 'answered', at: answered.at, platform: answered.platform, action: 'choose-again' });
+    if (bannersOff) notes.push({ kind: 'no-banner-back' });
     const top = (record && record.topSite) || site;
     const others = (showing || []).filter((frameSite) => frameSite !== top);
     if (others.length) notes.push({ kind: 'also-holding', sites: others });
@@ -165,8 +173,9 @@ const CJMessages = (() => {
     const site = CookieJarSite.siteOf(page.url);
     const { incognito } = page;
     const paused = reasons.some((r) => r.reason === 'paused-by-you');
+    const bannersOff = reasons.some((r) => r.reason === 'site-banners-off-by-you');
     const [shown, notes, split] = await Promise.all([
-      shownOf(reasons, site, incognito, session), notesFor(tabId, site, incognito, paused), splitOf(tab),
+      shownOf(reasons, site, incognito, session), notesFor(tabId, site, incognito, paused, bannersOff), splitOf(tab),
     ]);
     return {
       site,
@@ -184,6 +193,19 @@ const CJMessages = (() => {
   // Whether a message comes from one of Cookie Jar's own pages (the popup, Options, the
   // full page): their sender.url is the extension's. A content script's is its page's.
   const fromExtensionPage = (sender) => typeof (sender && sender.url) === 'string' && sender.url.startsWith(chrome.runtime.getURL(''));
+
+  // Turn back on, for the person's banners-off on a site (CJBannersOff.turnBackOn): from the
+  // popup, for the site its tab's status names (CJPolicy.pageUrlOf), in the tab's context;
+  // from the full page, for {site, incognito} (PC25). Only Cookie Jar's own pages may send
+  // it: else {ok: false}, as for a tab that is gone or shows no site.
+  async function bannersBackOn(msg, sender) {
+    if (!fromExtensionPage(sender)) return { ok: false };
+    if (!Number.isInteger(msg.tabId)) return CJBannersOff.turnBackOn(msg.site, Boolean(msg.incognito));
+    let tab;
+    try { tab = await chrome.tabs.get(msg.tabId); } catch (_) { return { ok: false }; } // gone
+    const site = CookieJarSite.siteOf(CJPolicy.pageUrlOf(await recordOf(msg.tabId), tab));
+    return site ? CJBannersOff.turnBackOn(site, Boolean(tab.incognito)) : { ok: false };
+  }
 
   // type -> async (msg, sender) => the reply
   const HANDLERS = {
@@ -224,12 +246,14 @@ const CJMessages = (() => {
       return { ok: true };
     },
     // The popup's "Turn back on" for an automatic pause of the tab's site (the pause of
-    // that reason's kind ends, and the rule that made it cools down: CJBreakage), and its
-    // "Not signing in?" for a sign-in hold, or for a sign-in page known by its shape alone
+    // that reason's kind ends, and the rule that made it cools down: CJBreakage), and for
+    // the person's banners-off on a site (bannersBackOn, the full page's too); its "Not
+    // signing in?" for a sign-in hold, or for a sign-in page known by its shape alone
     // (structural): Cookie Jar handles the tab's site again (CJHolds; never on a listed
     // provider's page). Its "Not in a call?" and "Turn back on now" for a live session and
     // presenting (CJLive). {ok: false} for any other reason.
-    TURN_BACK_ON: async (msg) => {
+    TURN_BACK_ON: async (msg, sender) => {
+      if (msg.reason === 'site-banners-off-by-you') return bannersBackOn(msg, sender);
       if (CJBreakage.AUTO_REASONS.has(msg.reason)) {
         await CJBreakage.turnBackOn(msg.tabId, msg.reason);
         return { ok: true };
@@ -252,6 +276,15 @@ const CJMessages = (() => {
       const { actions } = await CJPolicy.forTab(msg.tabId);
       if (!actions.some((a) => a.action === 'clear-and-reload')) return { ok: false };
       return CJBreakage.reset(msg.tabId);
+    },
+    // The popup's "Choose again on this site" (D-28, story E5), and only ever that: the
+    // site's banners are left to the person, and its consent cookies go, in the tab's store
+    // (CJBannersOff). Only Cookie Jar's own pages may send it, and only for the site the tab
+    // shows (PC25): else {ok: false}, and nothing is deleted or written. {ok: false} too when
+    // no tab is named, or it is gone or not on a web page.
+    CHOOSE_AGAIN: async (msg, sender) => {
+      if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId) || typeof msg.site !== 'string') return { ok: false };
+      return CJBannersOff.chooseAgain(msg.tabId, msg.site);
     },
     GET_PAUSES: (msg) => CJPauses.list(Boolean(msg.incognito)),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.

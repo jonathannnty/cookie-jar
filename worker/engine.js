@@ -223,6 +223,18 @@ const CJEngine = (() => {
     await CJPauses.removeEngineStyles(sender.tab.id, [sender.documentId]);
   }
 
+  // Whether the engine's optOut for platform cmp only hides its banner: a compact rule
+  // marked cosmetic (rule[2], which the engine decodes as true when it is 1). A rule in the
+  // engine's own code (Onetrust, Cookiebot, ...) is never cosmetic. When the rules cannot be
+  // read, it counts as a hide: no answer is claimed.
+  async function hidesOnly(cmp) {
+    try {
+      return (await loadRules()).r.some((rule) => rule[1] === cmp && rule[2] === 1);
+    } catch (_) {
+      return true;
+    }
+  }
+
   // A sender without a documentId gets nothing: a reply to {documentId: undefined}
   // would reach every frame in the tab.
   async function handle(msg, sender) {
@@ -252,7 +264,14 @@ const CJEngine = (() => {
         CJPageCheck.afterDone(sender.tab.id, sender.documentId);
         await afterReport(sender);
         return;
+      // An optOut that succeeded with a rule that clicks is the site's answer to its banner:
+      // it is recorded for the tab's site (CJBannersOff), unless its page is still
+      // prerendering, and the status says so there. A cosmetic rule's only hides the banner,
+      // and a hide stores no answer.
       case 'optOutResult':
+        if (msg.result === true && sender.documentLifecycle !== 'prerender' && !await hidesOnly(msg.cmp)) {
+          await CJBannersOff.recordAnswered(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
+        }
         await afterReport(sender);
         return;
       case 'report': {

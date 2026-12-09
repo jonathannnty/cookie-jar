@@ -223,3 +223,84 @@ test('incognito automatic pauses and breakage records, names included, stay in s
   assert.deepEqual(local(), regularLocal);
   assert.ok(/r\.test/.test(JSON.stringify(session().breakageTabs)), "the regular tab's window stays");
 });
+
+// "Answered here" records and the person's banners-off choices (CJBannersOff): those made in
+// incognito live in session storage only (session `incognitoAnswered`, `incognitoBannersOff`),
+// and nothing of them reaches local or sync storage. They go with the last incognito window;
+// the regular ones (local `answered`, sync `bannersOffSites`) stay.
+test('incognito answered records and banners-off choices go with the last incognito window', async () => {
+  const clock = createClock();
+  const chrome = createChrome({ clock });
+  chrome._.storage.session.meta = { startedAt: 0, incognitoReset: false };
+  for (const win of [{ id: 1, incognito: false }, { id: 2, incognito: true }, { id: 3, incognito: true }]) chrome._.addWindow(win);
+  const tabs = [
+    { id: 1, windowId: 1, incognito: false, url: 'https://r1.test/' },
+    { id: 2, windowId: 1, incognito: false, url: 'https://r2.test/' },
+    { id: 3, windowId: 2, incognito: true, url: 'https://i3.test/' },
+    { id: 4, windowId: 3, incognito: true, url: 'https://i4.test/' },
+    { id: 5, windowId: 3, incognito: true, url: 'https://i5.test/' },
+  ];
+  for (const tab of tabs) {
+    chrome._.addTab({ ...tab, active: false });
+    chrome._.setFrames(tab.id, [{ frameId: 0, parentFrameId: -1, documentId: `D${tab.id}`, url: tab.url, documentLifecycle: 'active' }]);
+  }
+  // No one types; the covered-page check's snapshot is taken (CJPageCheck).
+  chrome._.onTabMessage((tabId, msg) => {
+    if (msg.type === 'GET_INPUT_STATE') return { inputSeen: false };
+    return msg.type === 'GET_PAGE_STATE' ? { ok: true } : undefined;
+  });
+  const bg = loadBackground({ chrome, clock });
+  bg.get('CJState').now = clock.now;
+  const CJBannersOff = bg.get('CJBannersOff');
+  const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
+  const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
+  // Each tab's page loads, and the engine in it answers a Truyo banner.
+  for (const { id, url } of tabs) {
+    await emit('webNavigation.onCommitted', {
+      tabId: id, frameId: 0, parentFrameId: -1, documentId: `D${id}`, url, documentLifecycle: 'active',
+      frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
+    });
+    const sender = { tab: plain(chrome._.tabs.get(id)), frameId: 0, documentId: `D${id}`, url, documentLifecycle: 'active' };
+    for (const msg of [{ type: 'init', url }, { type: 'popupFound', cmp: 'truyo', url }, { type: 'optOutResult', cmp: 'truyo', result: true, scheduleSelfTest: false, url }]) {
+      await emit('runtime.onMessage', msg, sender);
+    }
+  }
+  // Choose again in one regular tab and in one incognito tab: banners go off for their sites.
+  for (const [tabId, site] of [[2, 'r2.test'], [5, 'i5.test']]) {
+    assert.equal((await chrome._.emit('runtime.onMessage', { type: 'CHOOSE_AGAIN', site, tabId }, POPUP)).ok, true, site);
+    await flush();
+  }
+  const local = () => plain(chrome._.storage.local);
+  const sync = () => plain(chrome._.storage.sync);
+  const session = () => plain(chrome._.storage.session);
+  assert.deepEqual(Object.keys(local().answered), ['r1.test']);
+  assert.deepEqual(sync().bannersOffSites, ['r2.test']);
+  assert.deepEqual(Object.keys(session().incognitoAnswered).sort(), ['i3.test', 'i4.test']);
+  assert.deepEqual(session().incognitoBannersOff, ['i5.test']);
+  assert.equal(/i[345]\.test/.test(JSON.stringify([local(), sync()])), false, 'nothing of the incognito sites on disk or in sync');
+  assert.deepEqual(plain(await CJBannersOff.sites(true)), ['i5.test', 'r2.test']);
+  const regular = { local: local(), sync: sync() };
+
+  // One incognito window closes, and another is still open: nothing goes.
+  chrome._.tabs.delete(3);
+  chrome._.removeWindow(2);
+  await emit('tabs.onRemoved', 3, { windowId: 2, isWindowClosing: true });
+  await emit('windows.onRemoved', 2);
+  assert.deepEqual(Object.keys(session().incognitoAnswered).sort(), ['i3.test', 'i4.test']);
+  assert.deepEqual(session().incognitoBannersOff, ['i5.test']);
+
+  // The last one closes: the incognito records and choices go; the regular ones stay.
+  for (const id of [4, 5]) chrome._.tabs.delete(id);
+  chrome._.removeWindow(3);
+  await emit('tabs.onRemoved', 4, { windowId: 3, isWindowClosing: true });
+  await emit('tabs.onRemoved', 5, { windowId: 3, isWindowClosing: true });
+  await emit('windows.onRemoved', 3);
+  assert.equal(chrome._.storage.session.incognitoAnswered, undefined);
+  assert.equal(chrome._.storage.session.incognitoBannersOff, undefined);
+  assert.equal(/i[345]\.test/.test(JSON.stringify(session())), false, 'no incognito site in session storage');
+  assert.deepEqual({ local: local(), sync: sync() }, regular);
+  assert.deepEqual(plain(await CJBannersOff.sites(true)), ['r2.test']);
+  assert.equal(await CJBannersOff.answered('i4.test', true), null);
+  assert.deepEqual(plain(await CJBannersOff.answered('r1.test', false)), regular.local.answered['r1.test']);
+});
