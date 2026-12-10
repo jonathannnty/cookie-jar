@@ -241,7 +241,7 @@ test('pull request creation refused: one auth-list issue is opened, or the open 
     const body = read(option(issues[0], '--body-file'));
     assert.ok(body.startsWith(
       "The weekly job could not open a pull request: the repository setting 'Allow GitHub Actions to create and approve pull requests' is off.\n\n"
-      + 'The weekly job refreshed the sign-in provider list and its tests passed. Branch `bot/auth-list-20261207` is ready for review: '
+      + 'The weekly job refreshed the sign-in provider list, and its unit and browser tests passed. Branch `bot/auth-list-20261207` is ready for review: '
       + 'https://github.com/jonathannnty/cookie-jar/compare/master...bot/auth-list-20261207?expand=1\n\n',
     ));
     assert.ok(body.endsWith(SUMMARY));

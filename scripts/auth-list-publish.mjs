@@ -276,7 +276,7 @@ export function renderBodies({ repo, today, summary, proposals, crossed }) {
     'list-pr.md': clip(summary),
     'list-issue.md': clip(
       "The weekly job could not open a pull request: the repository setting 'Allow GitHub Actions to create and approve pull requests' is off.\n\n"
-      + `The weekly job refreshed the sign-in provider list and its tests passed. Branch \`${branch}\` is ready for review: ${compareLink(repo, branch)}\n\n${summary}`,
+      + `The weekly job refreshed the sign-in provider list, and its unit and browser tests passed. Branch \`${branch}\` is ready for review: ${compareLink(repo, branch)}\n\n${summary}`,
     ),
   };
   if (proposals.length > 0) {
