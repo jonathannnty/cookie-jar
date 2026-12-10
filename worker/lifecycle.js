@@ -341,7 +341,8 @@ const CJLifecycle = (() => {
   // 1.1.2 added a stylesheet of its own (insertCSS, origin USER) to the open web pages
   // where its auto-reject was off: everywhere with auto-reject off, else on the
   // hostnames in its pausedDomains. The sheet outlives the update and leaves no element
-  // content.js could find, so those tabs need a reload: the flag is about the page each
+  // content.js could find (removeLegacySheets takes it out), and the page may still carry
+  // what the sheet hid, so those tabs need a reload: the flag is about the page each
   // tab shows now, and all are flagged in one writer task (CJTabs.flagPages). A
   // discarded tab holds no sheet: its next load has none.
   async function markLegacySheets(prefs) {
