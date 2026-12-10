@@ -11,6 +11,24 @@ const { CookieJarAuth: A } = loadScripts(
 
 // Results are built in the vm context; this brings them into this realm for deepEqual.
 const classify = (url) => JSON.parse(JSON.stringify(A.classifyUrl(url)));
+
+// The detector again, in a context whose decodeURIComponent records the length of each text
+// it is given: what the detector decodes is counted, where a time bound would flake.
+const decoded = [];
+const { CookieJarAuth: counted } = loadScripts(['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/auth-detect.js'], {
+  URL,
+  decodeURIComponent: (text) => {
+    decoded.push(text.length);
+    return decodeURIComponent(text);
+  },
+}, ['CookieJarAuth']);
+// The native decode calls that run(detector) makes: how many, and how many on more than 64
+// characters (the longest name that is read is 54 characters, all escaped).
+function decodesOf(run) {
+  decoded.length = 0;
+  run(counted);
+  return { calls: decoded.length, long: decoded.filter((length) => length > 64).length };
+}
 const corpus = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/auth-urls.json'), 'utf8'));
 const NOT_AUTH = { isAuth: false, signals: [], relatedSites: [] };
 
@@ -298,13 +316,27 @@ test('hostile URLs return in bounds and never throw', () => {
     return known.map((name) => `${name}=${text}`).join('&');
   };
   const shortNames = Array.from({ length: 50 }, (_, i) => `p${i}=${'+'.repeat(8 * 1024)}`).join('&');
+  // Each URL is held to the brief's 50 ms where the detector takes at most a fifteenth of
+  // that on a quiet machine, so that a busy runner still has room. The eight marked loose
+  // take 4 to 32 ms there, and are held to 250 ms, which still catches a quadratic. What
+  // keeps their decoding cheap is pinned by counting native calls, below (finding F14).
+  const slow = new Set();
+  const loose = (url) => {
+    slow.add(url);
+    return url;
+  };
   const unread = [
     `https://a.test/?${filled('%41', '%E0')}`, // N1
     `https://a.test/#${filled('%41', '%E0')}`, // N1f
-    `https://a.test/?${filled('%41', '%E0')}#${filled('%41', '%E0')}`, // N2
-    `https://a.test/?${filled('%E0x')}#${filled('%E0x')}`, // N8
-    `https://a.test/?${filled('+')}#${filled('+')}`, // N9
+    loose(`https://a.test/?${filled('%41', '%E0')}#${filled('%41', '%E0')}`), // N2
+    loose(`https://a.test/?${filled('%E0x')}#${filled('%E0x')}`), // N8
+    loose(`https://a.test/?${filled('+')}#${filled('+')}`), // N9
     `https://a.test/?${shortNames}#${shortNames}`, // N9's values under short names that are not read
+  ];
+  // Every name the detector reads, each with 8 KB of escapes that end in a malformed one.
+  const malformed = [
+    loose(`https://a.test/?${knownFilled('%41', '%E0')}#${knownFilled('%41', '%E0')}`),
+    loose(`https://a.test/?${knownFilled('%E0x')}#${knownFilled('%E0x')}`),
   ];
   const probes = [
     `https://a.test/?${selfRefs}`, // P8
@@ -313,15 +345,14 @@ test('hostile URLs return in bounds and never throw', () => {
     `https://a.test/?${selfRefs}&${forty('%E0x'.repeat(64))}`, // P5(0.25)
     `https://a.test/?${selfRefs}&${forty('%E0x'.repeat(256))}`, // P5(1)
     `https://a.test${fanOut(0, '/')}`, // P1: targets from the root
-    `https://a.test/${'a/'.repeat(512 * 1024)}${fanOut(0, '')}`, // P3: targets relative to a 1 MB directory
+    loose(`https://a.test/${'a/'.repeat(512 * 1024)}${fanOut(0, '')}`), // P3: targets relative to a 1 MB directory
     `https://a.test/?${Array.from({ length: 50 }, (_, i) => `p${i}=${'%E0x'.repeat(2048)}`).join('&')}`, // P4 (and P6)
-    `https://a.test/?next=${'%E0x'.repeat(2048)}&${returns.map((param) => `${param}=%23${'%E0x'.repeat(2000)}`).join('&')}`,
+    loose(`https://a.test/?next=${'%E0x'.repeat(2048)}&${returns.map((param) => `${param}=%23${'%E0x'.repeat(2000)}`).join('&')}`),
     // One full-size level, where decoding is the cost: a long run of good escapes before a bad
     // one, a bad escape every four characters, and nothing but '+'.
     ...unread,
-    `https://a.test/?${knownFilled('%41', '%E0')}#${knownFilled('%41', '%E0')}`,
-    `https://a.test/?${knownFilled('%E0x')}#${knownFilled('%E0x')}`,
-    `https://a.test/?${knownFilled('+')}#${knownFilled('+')}`,
+    ...malformed,
+    loose(`https://a.test/?${knownFilled('+')}#${knownFilled('+')}`),
   ];
   const hostile = [
     ...probes,
@@ -345,13 +376,14 @@ test('hostile URLs return in bounds and never throw', () => {
     const label = typeof url === 'string' ? url.slice(0, 60) : typeof url;
     let result;
     assert.doesNotThrow(() => { result = classify(url); }, label);
+    const bound = slow.has(url) ? 250 : 50;
     const took = quickest(() => A.classifyUrl(url));
-    assert.ok(took < 50, `${label} took ${took} ms`);
+    assert.ok(took < bound, `${label} took ${took} ms, against ${bound}`);
     assert.deepEqual(Object.keys(result), ['isAuth', 'signals', 'relatedSites'], label);
     assert.ok(result.relatedSites.length <= 4, label);
     assert.doesNotThrow(() => A.isPaymentUrl(url), label);
     const paymentTook = quickest(() => A.isPaymentUrl(url));
-    assert.ok(paymentTook < 50, `isPaymentUrl: ${label} took ${paymentTook} ms`);
+    assert.ok(paymentTook < bound, `isPaymentUrl: ${label} took ${paymentTook} ms, against ${bound}`);
     if (process.env.AUTH_DETECT_TIMES) console.log(`${took.toFixed(2)} ms, ${paymentTook.toFixed(2)} ms: ${label}${typeof url === 'string' ? ` (${url.length} chars)` : ''}`);
     if (typeof url !== 'string' || !/^https?:\/\//.test(url)) {
       assert.deepEqual(result, NOT_AUTH, label);
@@ -359,11 +391,22 @@ test('hostile URLs return in bounds and never throw', () => {
     }
   }
   assert.deepEqual(classify(deep), NOT_AUTH); // ten deep is past depth 3
-  // Names and values that are not read are not decoded. Decoding them would still pass the
-  // bound above (they take 18 to 40 ms then), so this holds them to less.
-  for (const url of unread.slice(3)) {
-    const took = quickest(() => A.classifyUrl(url));
-    assert.ok(took < 12, `${url.slice(0, 60)} took ${took} ms, as if its parameters were decoded`);
+  assert.equal(slow.size, 8);
+  // Names and values that are not read are not decoded, nor is a name longer than 64
+  // characters: not one native call on more than 64 characters. Decoding them would make at
+  // least 50 such calls for each of these URLs.
+  for (const url of unread) {
+    for (const [name, run] of [['classifyUrl', (D) => D.classifyUrl(url)], ['isPaymentUrl', (D) => D.isPaymentUrl(url)]]) {
+      assert.equal(decodesOf(run).long, 0, `${name}: ${url.slice(0, 60)} decoded a name or value that is not read`);
+    }
+  }
+  // A name or value that is read is decoded in at most two native calls, however many of its
+  // escapes are malformed: here one call for each name, and two for each value (the first
+  // throws). classifyUrl reads 66 names and 34 values; isPaymentUrl, 33 names and 31 values.
+  // One call per escape would make about 2,700 for each value.
+  for (const url of malformed) {
+    assert.deepEqual(decodesOf((D) => D.classifyUrl(url)), { calls: 134, long: 68 }, url.slice(0, 60));
+    assert.deepEqual(decodesOf((D) => D.isPaymentUrl(url)), { calls: 95, long: 62 }, url.slice(0, 60));
   }
 });
 
