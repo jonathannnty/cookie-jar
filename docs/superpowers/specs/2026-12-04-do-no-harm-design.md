@@ -223,7 +223,8 @@ New reasons (D-14):
   - **The person's own pause** holds the paused site's cookies everywhere, and cookies partitioned under it (G4). It
     also holds the cookies of any site that currently has a frame in a tab whose top-level site is paused. Frame
     presence is read from `webNavigation.getAllFrames` at each re-check. Advertising and tracking frames are included.
-    There is no exclusion: contract 2 promises that off means off.
+    There is no exclusion: contract 2 promises that off means off. Once the frame goes, its site is no longer held: a
+    cookie kept while the frame showed is judged again at its next write, with no sweep.
   - **A snooze** holds every cookie.
   - **Everything a page can trigger** holds only the cookies of the tab's top-level site, plus cookies partitioned
     under it (`partitionKey.topLevelSite`). This covers sign-in holds, popup holds, live-session holds and every
@@ -268,7 +269,8 @@ New reasons (D-14):
 ### 5.4 Page changes that remain (contract 1)
 
 **The rule.** Cookie Jar never writes the site's own styles. It only adds or removes the engine's own style elements
-(`style#autoconsent-*`) and lets the engine click.
+(`style#autoconsent-*`) and lets the engine click. An engine rule's own opt-out steps are the engine's: a few remove
+their platform's scroll-lock class or set styles on their own banner. Cookie Jar adds no unlock of its own.
 
 **Removed entirely**
 - The legacy hide in `content.js`: 129 selectors, inline `!important`, sweeps and a permanent MutationObserver.
@@ -296,8 +298,11 @@ New reasons (D-14):
 ```js
 { enabled, autoAction: null,           // detect-only: the background sends optOut itself (below)
   disabledCmps: ['healthline-media','pornhub-compact-cookie-banner',
-                 'no-transit-consent','automattic-cmp-optout','aws.amazon.com'],
+                 'no-transit-consent','automattic-cmp-optout','aws.amazon.com',
+                 'sourcepoint-top'],
                  // builder's call: 'cookie-notice' and 'notice-cookie' are not rules in 18.14.0
+                 // sourcepoint-top: its optOut only hides the notice, which may be a "consent or pay" wall,
+                 // and unlocks scrolling; sourcepoint-frame still answers notices inside their frame
   enablePrehide: false,              // page-wide speculative hide of ~740 selectors; can stick forever on update (dom-audit F12, F13)
   enableCosmeticRules: true,         // platform-specific; guarded by the page checks below
   enableGeneratedRules: true, enableHeuristicDetection: false, heuristicMode: 'off',
@@ -384,7 +389,8 @@ Turning prehide off means a recognised banner may flash briefly before it is rej
   action is never counted.
 
 **No scroll unlock (story D2)**
-- Cookie Jar never unlocks scrolling and never restores a saved value.
+- Cookie Jar never unlocks scrolling and never restores a saved value. A rule's own opt-out steps that undo its
+  platform's lock are the engine's (see "The rule" above).
 - **Why.** A `DOMContentLoaded` baseline plus the `popupFound` snapshot cannot tell a consent platform's lock from a web
   app's own lock set after mount. Web IDEs and whiteboards do the latter, which is D2's main case.
 - **Instead,** a lock that a hide-only rule leaves behind trips the locked-page check below. The page keeps its own
@@ -518,13 +524,18 @@ that assign variants from them, so a page's variant can flip from one page to th
 | **Visit-scoped** (chosen) | First-party analytics IDs stay while any tab is on that site. They are deleted after the last tab leaves or after 24 hours of continuous presence, whichever comes first, and in a sweep at service-worker start for sites with no open tab. Real-time deletion stays for advertising and tracking cookies, and for third-party analytics. |
 | **Real time** (today's behaviour; not chosen) | Every analytics cookie is deleted 5 s after it appears, like the other tracker categories. |
 
+Each 24-hour window of continuous presence releases the IDs it kept once, in a sweep (never R2(b) evidence). The
+visit then continues with a new window, and IDs set after are kept until the last tab leaves or the next 24 hours
+pass. Without an event, the release waits for the site's next commit or cookie set (no timer).
+
 The owner chose visit-scoped (Q4). That changes a store-listing claim: "in real time"
 and "Real-time blocking" (`store-listing.md` lines 14 and 53) and "removed immediately" (line 122), plus the README's
 "Real-time blocking".
 
 **Other cookie changes**
 - **Stats (H5, H10).** `blockedLog` is replaced by daily counters: `stats.days[YYYY-MM-DD] = { total, byCategory }`.
-  Site names (`bySite`, top 100) are kept for the current day only and dropped when the day changes (D-22).
+  Site names (`bySite`, top 100) are kept for the current day only. They are dropped at the first write or worker
+  start after the day changes, and readers never show a past day's names (D-22).
   - Category counts are kept for 90 days, and writes are debounced to every 5 s.
   - The existing log is migrated into category counters once and deleted. Its site names are not carried over.
   - The full-page Stats panel and CSV export read the counters. Per-site views cover today only.
@@ -589,7 +600,8 @@ and "Real-time blocking" (`store-listing.md` lines 14 and 53) and "removed immed
 - It listens, in capture phase, for `submit` and for Enter or button activation inside a form or container that holds a
   non-empty `input[type=password]`, or an input with `autocomplete` `one-time-code` or `webauthn`. It also finds these
   fields inside open shadow roots, through composed events and `composedPath()` (B6).
-- It sends `LOGIN_SUBMIT` at most once per 10 s per frame.
+- It sends `LOGIN_SUBMIT` on two clocks per frame, kept apart: with transient user activation at most once per 1 s,
+  and without it (auth fields only) at most once per 10 s.
 - It reports whether the frame had transient user activation (`navigator.userActivation.isActive`). A scripted
   `requestSubmit()` gives a trusted `submit` event without activation, so it counts only through auth fields.
 - For a submitted form that carries auth fields (`SAMLResponse`, `wresult`, `code` and `state`, `id_token`), it reports
@@ -653,8 +665,9 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
 - **Trigger:** weekly cron plus `workflow_dispatch`.
 - **Steps:**
   1. Run the generator against live sources (with a PSL downloaded for the run).
-  2. Run unit and scenario tests inside the job. A pull request opened with `GITHUB_TOKEN` does not trigger other
-     workflows.
+  2. Run unit and scenario tests inside the workflow: the unit tests in the job that generates, and the scenario
+     tests on the generated list in two shards (the halves `ci.yml` runs), each a job of its own with its own time
+     limit. A pull request opened with `GITHUB_TOKEN` does not trigger other workflows.
   3. If the generated list or the manifest would change, push `bot/auth-list-YYYYMMDD` and open a pull request whose
      body is the generator's summary.
 - **Pull request body:** additions, entries no longer produced, items needing review, and removal proposals.
@@ -716,6 +729,10 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
 - **Effect.** Page changes stop in every frame of the tab. Cookies of the tab's top-level site, and cookies partitioned
   under it, are held (section 5.3). The hold lasts while any frame reports active, plus 60 s. A call SDK in a
   cross-site frame keeps its partitioned cookies. Its unpartitioned cookies are not held.
+  - A top-frame cross-document commit to another site ends the tab's live hold at once, and the held site's cookies
+    are judged again. On the same site, the 60 s run from the commit.
+  - A removed frame's report ends when the tab is next heard from (`webNavigation.getAllFrames`), with the 30 s
+    lapse as the backstop.
 - **Bound.** A page that fakes a call stands down only its own top-level site and the cookies partitioned under it.
   Trackers in its third-party frames are still deleted (A8).
 - **Known misses (D-4).** Cookie Jar cannot see:
@@ -738,7 +755,8 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
   applied), or a deletion of a top-site cookie outside analytics and advertising. Tracking deletions still count,
   because the tracking category is where real collisions lived: Facebook's `c_user` and `xs` were there;
 - `cookie` (site, name, `deleted` or `set`, time), for R2's oscillation test;
-- `engine-done` (site, platform, time);
+- `engine-done` (site, platform, time), from `autoconsentDone` only when the engine answered the banner
+  (`isCosmetic` false), never after a hide-only action;
 - `page-covered` (site, time) and `page-locked` (site, time).
 
 R1 and R2 ignore events that arrive while the site is already stood down (G6). Events from a prerendering page are
@@ -757,6 +775,28 @@ development sites" on, because developers reload constantly (section 5.2, story 
 - **Why R2 reads errors.** A server-side 302 loop never commits. Chrome stops at the redirect limit and reports only
   `onErrorOccurred` with `net::ERR_TOO_MANY_REDIRECTS`. Pressing Reload on that error page also gives only
   `onErrorOccurred`.
+  - Chrome reports the URL of the redirect it refused, the loop's 22nd, not the URL the navigation started at. In a
+    loop between two sites, that is often the site Cookie Jar did not break. So R2(a) judges both the navigation's
+    first URL's site and the reported URL's site.
+  - An accepted limit: in a loop through three sites started on A, both URLs are on A, so a deletion on B or C is not
+    seen. R2(b) cannot see it either, since nothing commits.
+- **What R2(b) counts.**
+  - Commits the person drove end a cycle, so R2(b) counts only commits nobody drove. The person drives Back and
+    Forward, the address bar, a typed URL, a bookmark, a keyword search, a generated URL, the start page, and
+    restores (session restore, tab discard). Back/forward-cache restores carry `forward_back`, so they count as Back
+    or Forward.
+  - Its cookie evidence comes only from Cookie Jar's real-time deletions: a cookie deleted in reaction to its being
+    set, whichever rule deleted it (the age rule included), and the sets that follow. Deletions of cookies already
+    there (sweeps) never count, whichever rule made them; the visit-scoped analytics sweep is one. Neither do "Clear
+    this site's cookies" and "Choose again on this site". Forget deletes no cookie, and clears the evidence.
+  - Per tab, the evidence is bounded. Each site keeps at most 50 cookie events, at most 3 for one cookie, and only
+    those that can still count; past 50, whole cookies go, the one with the fewest events first. At most 3 sites keep
+    events; past that, the site whose last counted visit is oldest loses its own.
+  - An accepted limit (B10's hostile bounce): a page that drives a tab through another site, paced to Cookie Jar's
+    deletions there, can pause that site alone, with the standard automatic pause. The bounce and a real slow loop
+    give R2(b) the same inputs (link commits with no qualifiers), and no API short of `webRequest` names who started
+    a navigation. Every guard considered would drop real loops, miss the bounce or be bypassed, and a missed real
+    loop leaves the person on a broken site.
 - **Why R1 reads only browser reloads.** `location.reload()`, `history.go(0)`, a meta refresh and
   `location.replace(location.href)` commit as `link` with the `client_redirect` qualifier (measured in Chromium 149).
   Playwright's `page.reload()`, which takes the Reload button's path, commits as `reload` with no qualifiers. A page
@@ -868,7 +908,9 @@ This is the person's explicit action, so it does not breach the floor.
 **Header changes.** The pause button keeps its place and now pauses the whole site, live. The old Session, Auth and
 Third-party rows are removed: Session and Auth are always kept, and third-party was inert. The owner approved this
 (Q3).
-- Rows that act on all sites say so. Turning one off asks: "Only this site? Pause here instead." (G7)
+- Rows that act on all sites say so. Turning off a row that makes Cookie Jar do less (Auto-reject banners, Block
+  trackers & ads) asks: "Only this site? Pause here instead." (G7) Turning "Keep site preferences" off applies at
+  once.
 - A row whose Advanced categories disagree shows a "mixed" state (G2).
 
 **Snooze, keyboard and accessibility (D-24, stories A6, G5)**
@@ -1034,7 +1076,9 @@ Disclose:
   through the person's Chrome account (`storage.sync`);
 - what is stored on the device: today's site names in stats, category counts for 90 days, automatic pauses and
   breakage records, "answered here" records, and diagnostics for open tabs. Chrome's "Clear browsing data" does not
-  remove these. "Forget Cookie Jar's history" removes all but the person's own choices (D-22);
+  remove these. "Forget Cookie Jar's history" removes all but the person's own choices and what open tabs need right
+  now: session `tabs`, `visits`, `holds`, `holdSuppress`, `live`, `closedTabs` and `meta`, and local `notices` and
+  `snoozeUntil`, stay (D-22);
 - the full permission list;
 - the optional contact form (Formspree);
 - the GitHub report route, opened only after the preview and a second click.
