@@ -19,10 +19,9 @@ const PROBE = /probe\.invalid|127\.0\.0\.1:9\//;
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 // Everything that leaves the machine, by the browser's own interception.
 const NETWORK = ['http://*', 'https://*', 'ws://*', 'wss://*'];
-// *.test goes to the server and every other host is not found, so a request the
-// interception missed fails in the browser too (Chrome keeps the last flag, so this holds
-// the harness's own rule as well).
-const HOST_RULES = '--host-resolver-rules=MAP *.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1';
+// Under the harness's host rules (HOST_RULES), *.test goes to the server and every host
+// outside the machine is not found, so a request the interception missed fails in the
+// browser too.
 
 let server;
 let ctx;
@@ -79,7 +78,7 @@ before(async () => {
   // firstRun: the profile is a fresh install's, so its first-run work is in this run.
   logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cj-netlog-'));
   ctx = await launch({
-    extensionDir: await prepareExtension(), firstRun: true, args: [HOST_RULES, `--log-net-log=${path.join(logDir, 'net.json')}`],
+    extensionDir: await prepareExtension(), firstRun: true, args: [`--log-net-log=${path.join(logDir, 'net.json')}`],
   });
   // A worker's fetch before the recorders are on: only the browser's own log can have it.
   await ctx.sw.evaluate(() => fetch('https://probe.invalid/before-recorders').catch(() => {}));

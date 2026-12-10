@@ -18,12 +18,13 @@ const ROW_LABELS = ['Auto-reject banners', 'Block trackers & ads', 'Keep site pr
 let server;
 let ctx;
 
-// Every request for GitHub or Formspree that the browser makes, from any tab or worker, as it
-// was made: {url, method, body}. Each is answered 200 with an empty page, so nothing leaves
-// the machine, and the report scenarios check what is sent, and when. The browser's own
-// interception does it (CDP Fetch on the browser target), not context.route: a route misses
-// the first request of a tab the extension opens in the background, and can miss one it
-// opens in front.
+// Every request for GitHub or Formspree that a tab makes, as it was made: {url, method,
+// body}. Each is answered 200 with an empty page, so nothing leaves the machine, and the
+// report scenarios check what is sent, and when. The browser's own interception does it (CDP
+// Fetch on the browser target), not context.route: a route misses the first request of a tab
+// the extension opens in the background, and can miss one it opens in front. It does not see
+// the service worker's own fetch (privacy.spec.js's context.route does); the host rules fail
+// that one in the browser.
 const OUTSIDE = ['https://github.com/*', 'https://formspree.io/*'];
 const outside = [];
 const bodyOf = (request) => request.postData
@@ -43,9 +44,10 @@ before(async () => {
   server = await startServer();
   ctx = await launch({
     extensionDir: await prepareExtension(),
-    // The harness's own rule for *.test (Chrome keeps the last of the flag), and GitHub and
-    // Formspree never found: a request the interception missed fails in the browser.
-    args: ['--host-resolver-rules=MAP *.test 127.0.0.1, MAP github.com ~NOTFOUND, MAP formspree.io ~NOTFOUND'],
+    // GitHub and Formspree are never found, before the harness's own rules (which find no
+    // host outside the fixtures either): a request the interception missed fails in the
+    // browser.
+    hostRules: ['MAP github.com ~NOTFOUND', 'MAP formspree.io ~NOTFOUND'],
   });
   // The first-open view has been answered (popup-first-open shows it).
   await setNotices({ firstOpen: 'shown' });

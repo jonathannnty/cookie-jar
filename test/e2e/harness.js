@@ -118,7 +118,12 @@ async function cleanUp(context, profile, extensionDir) {
   if (errors.length) console.warn(`harness cleanup failed: ${errors.map((err) => err?.message ?? err).join('; ')}`);
 }
 
-// Chromium (new headless) with a temp profile; *.test hosts resolve to 127.0.0.1.
+// The browser's host-resolver rules: *.test is the fixture server (127.0.0.1), localhost and
+// 127.0.0.1 are themselves, and every other name is not found, so no scenario reaches the
+// network (plan line 77), whatever a page or the extension asks for.
+export const HOST_RULES = ['MAP *.test 127.0.0.1', 'MAP * ~NOTFOUND', 'EXCLUDE 127.0.0.1', 'EXCLUDE localhost'];
+
+// Chromium (new headless) with a temp profile, under HOST_RULES.
 // Playwright turns the back/forward cache off; bfcache: true keeps it on.
 // In a working-tree build (not one from a ref, such as 1.1.2), the popup's first-open
 // view is marked as seen as soon as the worker is up, so the welcome page that a fresh
@@ -131,17 +136,24 @@ async function cleanUp(context, profile, extensionDir) {
 // open: a URL the browser's first tab starts loading at once, before the worker is
 // acquired, so the page is open when the worker first starts. Launch then also waits
 // for it to load, and gives that tab as `page` (null without open).
-// args: more Chromium flags (the fake media devices, say).
+// args: more Chromium flags (the fake media devices, say), but no --host-resolver-rules:
+// Chrome keeps only the last of that flag, so a spec's own would drop HOST_RULES.
+// hostRules: more host-resolver rules ('MAP github.com ~NOTFOUND', say), put before
+// HOST_RULES, so that they come first.
 // close() closes the browser and removes the profile and the prepared extension dir;
 // it never throws (see cleanUp).
 export async function launch({
   extensionDir, withExtension = true, bfcache = false, firstRun = false, waitReady = true, open = null, args: extraArgs = [],
+  hostRules = [],
 } = {}) {
   if (withExtension && !(extensionDir && fs.existsSync(path.join(extensionDir, 'manifest.json')))) {
     throw new Error(`No manifest.json in ${extensionDir}: each launch needs a fresh dir from prepareExtension()`);
   }
+  if (extraArgs.some((arg) => arg.startsWith('--host-resolver-rules'))) {
+    throw new Error('A spec gives its host-resolver rules as hostRules: a flag of its own would drop the harness\'s');
+  }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cj-profile-'));
-  const args = ['--host-resolver-rules=MAP *.test 127.0.0.1', ...extraArgs];
+  const args = [`--host-resolver-rules=${[...hostRules, ...HOST_RULES].join(', ')}`, ...extraArgs];
   if (withExtension) args.unshift(`--disable-extensions-except=${extensionDir}`, `--load-extension=${extensionDir}`);
   const options = { channel: 'chromium', headless: true, args };
   if (bfcache) options.ignoreDefaultArgs = ['--disable-back-forward-cache'];
