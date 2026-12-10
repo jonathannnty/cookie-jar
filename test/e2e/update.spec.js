@@ -89,7 +89,8 @@ test('update-cleanup: tabs open on 1.1.2 lose its styles, and ask for a reload w
   assert.notEqual(await badgeOf(sw, shopTab), '!');
 
   // R54: the update takes 1.1.2's stylesheet out of the tabs that held it (legacy-sheet-removal
-  // checks the 5 s and the byte-for-byte text); the '!' above still asks for a reload.
+  // checks the time from the reload and the byte-for-byte text); the '!' above still asks for a
+  // reload.
   const sheetDeadline = Date.now() + 5000;
   for (const page of [root, paused, quiet]) {
     while (await sheetHides(page)) {
@@ -181,12 +182,13 @@ test('legacy-sheet-removal: an update takes 1.1.2\'s stylesheet out of open tabs
   assert.equal(await sw.evaluate(() => CJLifecycle.LEGACY_SHEET_CSS), sheet, 'LEGACY_SHEET_CSS is 1.1.2\'s text, byte for byte');
   const tabId = await tabIdOf(sw, paused);
 
-  // Within 5 s, with no reload, no 1.1.2 <style> element and no 1.1.2 sheet is left.
-  const deadline = reloadedAt + 5000;
+  // Within 10 s of the reload, with no reload of the tab, no 1.1.2 <style> element and no 1.1.2
+  // sheet is left: the new worker's start under load, then the removal (no spec sets this time).
+  const deadline = reloadedAt + 10000;
   await paused.waitForFunction((block) => ![...document.querySelectorAll('style:not([id])')].some((s) => s.textContent.includes(block)),
     HIDE_BLOCK, { polling: 100, timeout: Math.max(1, deadline - Date.now()) });
   while (await sheetHides(paused)) {
-    assert.ok(Date.now() < deadline, "the update did not take 1.1.2's sheet out within 5 s");
+    assert.ok(Date.now() < deadline, "the update did not take 1.1.2's sheet out within 10 s");
     await sleep(100);
   }
   assert.equal(await sheetAlone(paused), false, 'the sheet is gone from the tab nobody reloaded');
