@@ -4,8 +4,11 @@
 //  (b) a click with `all: true` on a selector that matches generic elements
 //      (clicks every checkbox on the page);
 //  (c) detection by Tailwind utility classes alone (matches ordinary layout);
-//  (d) a hide step whose selector hides a page's root or a direct child of it (blanks
-//      the page: R4 cannot see a display:none hide).
+//  (d) a step that hides a page's root or a direct child of it (blanks the page: R4
+//      cannot see a display:none hide), whichever way the engine hides: a hide step's
+//      selector; an addStyle or setStyle step's selector when its value has a hiding
+//      declaration (display: none, visibility: hidden, opacity: 0); and the selectors of a
+//      stylesheet rule with one, except a ::before or ::after (it hides no element).
 // A rule listed in DISABLED_CMPS never runs, so it is not flagged.
 // It also pins the enabled rules whose optOut hides but never clicks and that are not
 // marked cosmetic: Cookie Jar counts their optOut as the site's answer, so an engine update
@@ -162,26 +165,32 @@ function compoundsOf(selector) {
   return parts;
 }
 
-// A compound part's tag (lower case, or null) and ids. What sits in a pseudo-class's
-// argument or an attribute's value is not the part's own: :has(#x) names something the
-// element holds, not the element.
+// A compound part's tag (lower case, or null), ids, and whether it names its element by an
+// id prefix ([id^=...], as Sourcepoint's sp_message_container_ ids are matched). What sits
+// in a pseudo-class's argument or an attribute's value is not the part's own: :has(#x)
+// names something the element holds, not the element.
 function tagAndIds(compound) {
-  const own = withoutAttributes(stripPseudo(compound));
+  const withAttributes = stripPseudo(compound);
+  const own = withoutAttributes(withAttributes);
   const tag = own.match(/^[a-zA-Z][\w-]*/);
-  return { tag: tag ? tag[0].toLowerCase() : null, ids: [...own.matchAll(/#((?:\\.|[\w-])+)/g)].map((m) => m[1]) };
+  return {
+    tag: tag ? tag[0].toLowerCase() : null,
+    ids: [...own.matchAll(/#((?:\\.|[\w-])+)/g)].map((m) => m[1]),
+    idPrefix: /\[\s*id\s*\^=/i.test(withAttributes),
+  };
 }
 
 // (d) for one hide selector: true when what it hides (its subject, the last compound part)
 // is a page's root, or a direct child of one: html, body, #root, #__next or #app. An id
-// outside that set on one of the selector's own parts names the element, so it exempts
-// the selector; an id on html or body does not, and neither does one inside a pseudo-class.
-// A selector list is flagged when any of its selectors is.
+// outside that set, or an id prefix ([id^=...]), on one of the selector's own parts names
+// the element, so it exempts the selector; an id on html or body does not, and neither does
+// one inside a pseudo-class. A selector list is flagged when any of its selectors is.
 function hidesPageRoot(selector) {
   return splitAtDepthZero(selector, ',').some((one) => {
     const parts = compoundsOf(one).map((part) => ({ ...part, ...tagAndIds(part.compound) }));
     if (!parts.length) return false;
     const isRoot = (part) => ROOT_TAGS.has(part.tag) || part.ids.some((id) => ROOT_IDS.has(id));
-    const named = parts.some((part) => !ROOT_TAGS.has(part.tag) && part.ids.some((id) => !ROOT_IDS.has(id)));
+    const named = parts.some((part) => !ROOT_TAGS.has(part.tag) && (part.idPrefix || part.ids.some((id) => !ROOT_IDS.has(id))));
     if (named) return false;
     const subject = parts.at(-1);
     return isRoot(subject) || (subject.combinator === '>' && isRoot(parts.at(-2)));
@@ -196,6 +205,42 @@ const hidesRoot = (value) => selectorParts(value).some(hidesPageRoot);
 // visibility: hidden or opacity: 0, with or without !important.
 const HIDING_DECLARATION = /(?:^|[;{\s])(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0*)?)\s*(?:!\s*important\s*)?(?=;|}|$)/i;
 const hidingStyle = (css) => typeof css === 'string' && HIDING_DECLARATION.test(css);
+
+// A stylesheet value as its rules: each rule's selector list and its declarations. The
+// engine's stylesheets hold plain rules, with no at-rules.
+function stylesheetRules(css) {
+  const rules = [];
+  let quote = null;
+  let depth = 0;
+  let start = 0;
+  let selector = null;
+  for (let i = 0; i < css.length; i++) {
+    const ch = css[i];
+    if (quote) {
+      if (ch === '\\') i++;
+      else if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(' || ch === '[') depth++;
+    else if (ch === ')' || ch === ']') depth--;
+    else if (depth === 0 && ch === '{' && selector === null) { selector = css.slice(start, i).trim(); start = i + 1; }
+    else if (depth === 0 && ch === '}' && selector !== null) { rules.push({ selector, declarations: css.slice(start, i) }); selector = null; start = i + 1; }
+  }
+  return rules;
+}
+
+// A ::before or ::after (or its one-colon form) draws content of its own: hiding it hides
+// no element.
+const hidesOnlyGeneratedContent = (selector) => /::?(?:before|after)(?![\w-])/i.test(withoutAttributes(selector));
+
+// (d) for a step that hides by style: an addStyle or setStyle value with a hiding
+// declaration hides what the step's selector matches, and a stylesheet rule with one hides
+// what each of its selectors matches.
+function stylesHideRoot(step) {
+  if ((hidingStyle(step.addStyle) || hidingStyle(step.setStyle)) && hidesRoot(step.selector)) return true;
+  if (typeof step.stylesheet !== 'string') return false;
+  return stylesheetRules(step.stylesheet).some((rule) => hidingStyle(rule.declarations)
+    && splitAtDepthZero(rule.selector, ',').some((one) => !hidesOnlyGeneratedContent(one) && hidesPageRoot(one)));
+}
 
 // Whether an optOut step hides something: a hide step, or a style step or stylesheet with a
 // hiding declaration. And whether it clicks.
@@ -225,9 +270,9 @@ function readRules() {
 }
 
 // Names of the rules that break (b), (c) or (d), minus the disabled ones.
-function flaggedRules(disabled) {
+function flaggedRules(disabled, rules = readRules()) {
   const flagged = new Set();
-  for (const rule of readRules()) {
+  for (const rule of rules) {
     if (disabled.includes(rule.name)) continue;
     walk(rule.optOut, (step) => {
       if (step.all !== true) return;
@@ -235,9 +280,9 @@ function flaggedRules(disabled) {
         if (clicksGenericElements(step[key])) flagged.add(rule.name);
       }
     });
-    // A hide step wherever the rule has one.
+    // A step that hides, wherever the rule has one.
     walk(rule, (step) => {
-      if (hidesRoot(step.hide)) flagged.add(rule.name);
+      if (hidesRoot(step.hide) || stylesHideRoot(step)) flagged.add(rule.name);
     });
     if (rule.runContext?.urlPattern) continue;
     walk(rule.detectCmp, (step) => {
@@ -339,6 +384,37 @@ test('hidesPageRoot: #__next > div[class*="styles_container__"] and body > div.c
   ];
   for (const selector of flagged) assert.equal(hidesPageRoot(selector), true, selector);
   for (const selector of fine) assert.equal(hidesPageRoot(selector), false, selector);
+});
+
+// A rule with one optOut step, as the engine's rule sources write it.
+const ruleWith = (name, step) => ({ name, detectCmp: [{ exists: '#cmp' }], optOut: [step] });
+
+test('(d) reads every way the engine hides: hide, addStyle, setStyle and stylesheet', () => {
+  const flagged = [
+    ruleWith('hide', { hide: 'body > div' }),
+    ruleWith('add-style', { addStyle: 'display: none !important', selector: 'body > div' }),
+    ruleWith('add-style-path', { addStyle: 'opacity: 0', selector: ['#__next'] }),
+    ruleWith('set-style', { setStyle: 'visibility:hidden', selector: '#app > section' }),
+    ruleWith('sheet', { stylesheet: 'body > div { display: none; }' }),
+    ruleWith('sheet-second-rule', { stylesheet: '.x { top: 0 } #root > .overlay { opacity: 0 !important; }' }),
+    ruleWith('sheet-list', { stylesheet: '#cmp, html > * { visibility: hidden }' }),
+    ruleWith('nested', { if: { exists: '#cmp' }, then: [{ stylesheet: 'body { display: none }' }] }),
+  ];
+  const fine = [
+    ruleWith('add-style-named', { addStyle: 'display: none', selector: 'body > #cmp-banner' }),
+    ruleWith('add-style-not-hiding', { addStyle: 'overflow: auto !important', selector: 'body' }),
+    ruleWith('set-style-empty', { setStyle: '', selector: 'body' }),
+    ruleWith('sheet-not-hiding', { stylesheet: 'html.sp-message-open body { position: relative !important; overflow: auto !important; }' }),
+    ruleWith('sheet-hides-other-rule', { stylesheet: 'body { overflow: auto } #cmp { display: none }' }),
+    // A ::before or ::after draws content of its own: hiding it hides no element.
+    ruleWith('sheet-before', { stylesheet: 'body.gdpr-active { overflow: auto !important; } body.gdpr-active::before { display: none !important; }' }),
+    ruleWith('sheet-after', { stylesheet: 'body > div:after { display: none }' }),
+    // An id that starts with a known prefix names the element.
+    ruleWith('sheet-id-prefix', { stylesheet: "body > div[id^='sp_message_container_'] { visibility: hidden !important; z-index: -1 !important; }" }),
+  ];
+  assert.deepEqual(flaggedRules([], [...flagged, ...fine]), flagged.map((rule) => rule.name).sort());
+  // A brace inside an attribute value or a pseudo-class's argument ends no rule.
+  assert.deepEqual(stylesheetRules('a[x="}"] { top: 0 } b:has([y="{"]) { display: none }').map((rule) => rule.selector), ['a[x="}"]', 'b:has([y="{"])']);
 });
 
 test('a hide step is read whether its selector is a string or a list of them', () => {
