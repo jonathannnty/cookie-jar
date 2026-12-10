@@ -417,7 +417,7 @@ test('the forms scan passes over a form that throws, and goes on to the next', (
     if (root === odd) throw new TypeError('a form it does not expect');
     return namesIn(root, budget);
   };
-  const { sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [odd, clobbered] })] }), { signals, top: false });
+  const { sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [odd, clobbered] })] }), { signals });
   assert.deepEqual(sent('AUTH_FORM'), [{ type: 'AUTH_FORM', fields: ['wresult'], actionSite: 'b.test' }]);
 });
 
@@ -429,7 +429,7 @@ test('AUTH_FORM goes once per form: a form that has auth fields only when it is 
   const later = fields('q', 'pending', 'pending');
   const submitted = dom.el('form', { attrs: { action: 'https://app.test/callback' }, children: later });
   const html = dom.el('html', { children: [dom.el('body', { children: [posted, submitted] })] });
-  const { view, sent } = loginPage(dom, html, { top: false });
+  const { view, sent } = loginPage(dom, html);
   assert.deepEqual(sent('AUTH_FORM'), [], 'the scan found no auth field');
 
   // form.submit() fires no submit event, only formdata: its entry list is asked by name.
@@ -453,7 +453,7 @@ test('formdata from a form with no auth field costs only its six has() calls: th
   const dom = createDom();
   const search = dom.el('form', { attrs: { action: '/search' }, children: [dom.el('input', { attrs: { name: 'q' } })] });
   const { signals, calls, reset } = countedSignals();
-  const { view, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [search] })] }), { signals, top: false });
+  const { view, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [search] })] }), { signals });
   reset();
   dom.reset();
   // A page that builds new FormData(form) at each keystroke.
@@ -464,6 +464,55 @@ test('formdata from a form with no auth field costs only its six has() calls: th
   assert.deepEqual(calls, NO_CALLS, 'no reader, and no action URL');
   assert.equal(dom.visited.size, 0, 'no element was read');
   assert.deepEqual(sent('AUTH_FORM'), []);
+});
+
+test('PC23: AUTH_FORM and LOGIN_SUBMIT go from the top frame only; a sub-frame sends neither, and its forms scan reads nothing', () => {
+  for (const top of [true, false]) {
+    const where = top ? 'the top frame' : 'a sub-frame';
+    const dom = createDom();
+    // An auto-posted SAML response, a form a script posts with form.submit(), and a sign-in form.
+    const saml = dom.el('form', { attrs: { action: 'https://sp.test/acs' }, children: [dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' } })] });
+    const posted = dom.el('form', { attrs: { action: 'https://rp.test/cb' }, children: [dom.el('input', { attrs: { type: 'hidden', name: 'RelayState' } })] });
+    const signIn = dom.el('button', { attrs: { type: 'submit' } });
+    const login = dom.el('form', { children: [
+      dom.el('input', { attrs: { name: 'user' } }), dom.el('input', { attrs: { type: 'password', name: 'pw' }, value: 'secret-value' }), signIn,
+    ] });
+    const { signals, calls } = countedSignals();
+    const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [saml, posted, login] })] }), { signals, top });
+    assert.equal(calls.namesIn > 0, top, `${where}: the forms scan at start`);
+
+    view.fire('formdata', posted, { formData: { has: (name) => name === 'wresult' } });
+    activation.isActive = true;
+    view.fire('click', signIn);
+    activation.isActive = false;
+    view.fire('submit', saml);
+    assert.deepEqual(sent('AUTH_FORM'), top ? [
+      { type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' },
+      { type: 'AUTH_FORM', fields: ['wresult'], actionSite: 'rp.test' },
+    ] : [], where);
+    assert.deepEqual(sent('LOGIN_SUBMIT'), top ? [
+      { type: 'LOGIN_SUBMIT', activated: true, authFields: [] },
+      { type: 'LOGIN_SUBMIT', activated: false, authFields: ['SAMLResponse'] },
+    ] : [], where);
+  }
+});
+
+test('AUTH_FORM goes for at most 8 forms of a document: a page that makes form after form and calls new FormData on each sends no more; LOGIN_SUBMIT keeps its own clocks', () => {
+  const dom = createDom();
+  const samlForm = (i) => dom.el('form', { attrs: { action: `https://sp${i}.test/acs` }, children: [dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' } })] });
+  const body = dom.el('body', { children: Array.from({ length: 5 }, (_, i) => samlForm(i)) });
+  const { view, sent } = loginPage(dom, dom.el('html', { children: [body] }));
+  assert.equal(sent('AUTH_FORM').length, 5, 'the forms scan found five');
+
+  // A page that appends a form and calls new FormData(form), again and again, with no activation.
+  const appended = (i) => Object.assign(samlForm(i), { parentNode: body });
+  for (let i = 5; i < 25; i++) view.fire('formdata', appended(i), { formData: { has: (name) => name === 'SAMLResponse' } });
+  assert.deepEqual(sent('AUTH_FORM').map((message) => message.actionSite), Array.from({ length: 8 }, (_, i) => `sp${i}.test`));
+
+  // A submit sends no ninth AUTH_FORM; its LOGIN_SUBMIT goes, on its own clock.
+  view.fire('submit', appended(25));
+  assert.equal(sent('AUTH_FORM').length, 8);
+  assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: false, authFields: ['SAMLResponse'] }]);
 });
 
 test('POPUP_EVIDENCE goes from any top frame, with or without window.opener, once per document per kind', () => {
@@ -564,9 +613,9 @@ test('keystrokes cost nothing: no key but Enter and Space reads the page, and En
     const activations = top ? [{ type: 'POPUP_EVIDENCE', kind: 'activation' }] : [];
     assert.deepEqual(sent('POPUP_EVIDENCE').filter((m) => m.kind === 'activation'), activations, `${where}: the first keydown`);
 
-    // Enter in the password field submits its form.
+    // Enter in the password field submits its form; only a top frame says so (PC23).
     view.fire('keydown', password, { key: 'Enter' });
-    assert.deepEqual(sent('LOGIN_SUBMIT'), [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }], where);
+    assert.deepEqual(sent('LOGIN_SUBMIT'), top ? [{ type: 'LOGIN_SUBMIT', activated: true, authFields: [] }] : [], where);
   }
 });
 
@@ -643,7 +692,7 @@ test("LOGIN_SUBMIT from a submit: auth fields count without activation, at most 
     dom.el('input', { attrs: { type: 'hidden', name: 'SAMLResponse' }, value: 'secret-value' }),
   ] });
   const html = dom.el('html', { children: [dom.el('body', { children: [credentialForm, samlForm] })] });
-  const { view, activation, clock, sent } = loginPage(dom, html, { top: false });
+  const { view, activation, clock, sent } = loginPage(dom, html);
   const SAML = { type: 'LOGIN_SUBMIT', activated: false, authFields: ['SAMLResponse'] };
   const PERSON = { type: 'LOGIN_SUBMIT', activated: true, authFields: [] };
 
@@ -682,7 +731,7 @@ test('a press in a checkout form with code and state fields sends nothing: its a
   const checkout = dom.el('form', { attrs: { action: '/checkout' }, children: [
     promo, apply, dom.el('select', { attrs: { name: 'state' } }), placeOrder,
   ] });
-  const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [checkout] })] }), { top: false });
+  const { view, activation, sent } = loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [checkout] })] }));
   activation.isActive = true;
 
   view.fire('click', apply);
@@ -697,7 +746,7 @@ test('a submitted form whose field is named getAttribute: AUTH_FORM reads its ac
   const dom = createDom();
   const formOf = (...names) => dom.el('form', { attrs: { action: 'https://app.test/callback' }, children: names.map((name) => dom.el('input', { attrs: { type: 'hidden', name } })) });
   // Still parsing, so the forms scan has not run: the submit is the first to read the form.
-  const pageWith = (form, options = {}) => loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { readyState: 'loading', top: false, ...options });
+  const pageWith = (form, options = {}) => loginPage(dom, dom.el('html', { children: [dom.el('body', { children: [form] })] }), { readyState: 'loading', ...options });
   const LOGIN = { type: 'LOGIN_SUBMIT', activated: false, authFields: ['code', 'state'] };
 
   // A field named getAttribute stands in for the form's method, as a form's named fields do.

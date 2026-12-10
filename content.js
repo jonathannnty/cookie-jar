@@ -2,14 +2,16 @@
 // it never writes to the page (test/lint-content.test.js holds it to that).
 // - CONTENT_READY {legacyTraces}: once per frame, when the document is parsed.
 // - PAGE_EVENT {kind}: 'prerender-activated' and 'pageshow-persisted'.
-// - With utils/login-signals.js, injected before this file, by field name only, never a value:
+// - With utils/login-signals.js, injected before this file, by field name only, never a value,
+//   and from the top frame only (the worker counts no sub-frame's sign-in signal, PC23):
 //   LOGIN_SUBMIT {activated, authFields}: a person's submit, Enter or button press in a form
 //   or box with a credential field, or a submitted form with auth fields; with the person's
 //   activation at most once a second, and without it at most once in 10 s.
-//   AUTH_FORM {fields, actionSite}: a form with auth fields, once per form, found by the
-//   forms scan when the document is parsed, or as it is sent (submit, formdata).
-//   POPUP_EVIDENCE {kind} (top frame, once per document per kind): 'auth-field' when a
-//   credential field is found, 'activation' at the first trusted pointerdown or keydown.
+//   AUTH_FORM {fields, actionSite}: a form with auth fields, once per form and for at most 8
+//   forms per document, found by the forms scan when the document is parsed, or as it is
+//   sent (submit, formdata).
+//   POPUP_EVIDENCE {kind} (once per document per kind): 'auth-field' when a credential field
+//   is found, 'activation' at the first trusted pointerdown or keydown.
 // - With utils/live-detect.js, injected before this file:
 //   LIVE_STATE {active, kinds, display}: the frame's live session (fullscreen, pointer lock,
 //   a Document Picture-in-Picture window, a call's media, a frame granted a call's
@@ -303,8 +305,16 @@
 
   // ── Sign-in signals (CookieJarLoginSignals) ────────────────────────────────
   const signals = globalThis.CookieJarLoginSignals;
+  // Sign-in signals go from the top frame only: the worker drops a sub-frame's (PC23), after
+  // its turn on the writer every module's change waits on.
   const topFrame = window.top === window;
   const reportedForms = new WeakSet(); // the forms AUTH_FORM has gone for
+  // AUTH_FORM goes for this many forms of a document at most. Each one takes a turn on the
+  // worker's one writer, and new FormData(form) fires formdata with no activation, so a page
+  // making form after form could otherwise hold up cookie deletion everywhere. The worker
+  // keeps only a tab's latest AUTH_FORM, so a real page loses nothing.
+  const MAX_AUTH_FORMS = 8;
+  let authFormsSent = 0;
   const evidenceSent = new Set(); // the POPUP_EVIDENCE kinds sent from this document
   // performance.now() when LOGIN_SUBMIT last went, with the person's activation and without.
   const lastLoginAt = { activated: null, unactivated: null };
@@ -315,20 +325,23 @@
     send({ type: 'POPUP_EVIDENCE', kind });
   }
 
-  // AUTH_FORM for a form whose fields have these names, once. A form with no auth field
-  // costs nothing more: its action URL is not read.
+  // AUTH_FORM for a form whose fields have these names, once, from the top frame, while the
+  // document's allowance lasts. A form with no auth field costs nothing more: its action URL
+  // is not read.
   function reportForm(form, names) {
-    if (reportedForms.has(form) || !signals.authFormFieldsOf(names).length) return;
+    if (!topFrame || authFormsSent >= MAX_AUTH_FORMS || reportedForms.has(form) || !signals.authFormFieldsOf(names).length) return;
     const message = signals.authFormMessage(names, signals.actionUrlOf(form, document));
     reportedForms.add(form);
+    authFormsSent += 1;
     send(message);
   }
 
   const activated = () => Boolean(navigator.userActivation && navigator.userActivation.isActive);
 
-  // LOGIN_SUBMIT, unless the clock of its kind holds it back (signals.due): with the
-  // person's activation it goes at most once a second, without it at most once in 10 s.
+  // LOGIN_SUBMIT from the top frame, unless the clock of its kind holds it back (signals.due):
+  // with the person's activation it goes at most once a second, without it at most once in 10 s.
   function sendLogin(message) {
+    if (!topFrame) return;
     const kind = message.activated ? 'activated' : 'unactivated';
     const now = performance.now();
     if (!signals.due(lastLoginAt[kind], now, message.activated)) return;
@@ -356,18 +369,20 @@
     if ((credential && message.activated) || message.authFields.length) sendLogin(message);
   }
 
-  // One scan of document.forms: AUTH_FORM for each with auth fields, and in a top frame,
-  // a credential field is popup evidence. The forms' walks share one allowance (2,000
-  // elements, 500 fields), and the scan stops when it is spent. A form that throws (a field
-  // named getAttribute stands in for the form's method) is passed over.
+  // One scan of document.forms, in the top frame: AUTH_FORM for each with auth fields, and a
+  // credential field is popup evidence. A sub-frame has neither to send, so it reads nothing.
+  // The forms' walks share one allowance (2,000 elements, 500 fields), and the scan stops
+  // when it is spent. A form that throws (a field named getAttribute stands in for the form's
+  // method) is passed over.
   function scanForms() {
+    if (!topFrame) return;
     const budget = signals.allowance();
     guarded(() => {
       for (const form of document.forms) {
         if (signals.spent(budget)) return;
         guarded(() => {
           reportForm(form, signals.namesIn(form, budget));
-          if (topFrame && !evidenceSent.has('auth-field') && signals.hasCredential(form, budget)) evidence('auth-field');
+          if (!evidenceSent.has('auth-field') && signals.hasCredential(form, budget)) evidence('auth-field');
         });
       }
     });
