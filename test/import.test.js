@@ -214,7 +214,7 @@ test('preview lists every change; merge and replace differ only in pauses', () =
   assert.deepEqual(notPauses(replace), notPauses(merge), 'the same, but for the pauses');
   assert.deepEqual(replace.filter((e) => e.area === 'pauses'), [
     { area: 'pauses', change: 'add', text: 'Pause new.example' },
-    { area: 'pauses', change: 'remove', text: 'Resume mine.example' },
+    { area: 'pauses', change: 'remove', text: 'End your pause on mine.example' },
   ]);
 
   // A part the file does not hold changes nothing, in either mode; the age rule's other
@@ -262,6 +262,21 @@ test('patternMatches lists only cookies the rule would delete after the floor, w
   assert.deepEqual(plain(F.patternMatches('PHPSESSID', cookies, defaults, rules)), []);
   assert.deepEqual(plain(F.patternMatches('PHPSESSID', cookies, defaults, { ...rules, floorOverrides: ['PHPSESSID'] })), [{ name: 'PHPSESSID', domain: 'app.example' }]);
   assert.deepEqual(plain(F.patternMatches('*session*', cookies, defaults, { ...rules, floorOverrides: ['*session*'] })), plain(matches), 'never a wildcard');
+
+  // Importing the same pattern lists them the same way, with the rules the import leaves in
+  // force: its file has no rule for allowed.example.
+  const imported = F.read(fixture('session-pattern.json')).settings;
+  assert.deepEqual(plain(F.preview({ preferences: defaults, customRules: rules, sites: [] }, imported, 'merge', cookies)), [
+    { area: 'rules', change: 'remove', text: 'Remove the rule for allowed.example' },
+    {
+      area: 'patterns', change: 'add', text: 'Add the pattern *session*', pattern: '*session*',
+      matches: [
+        { name: 'intercom-session-xyz', domain: 'allowed.example' },
+        { name: 'intercom-session-abc', domain: 'app.example' },
+        { name: '_hjSession_123', domain: 'www.shop.example' },
+      ],
+    },
+  ]);
 
   // floorKeeps: an exact name Cookie Jar keeps to protect sign-ins and settings, as a site's
   // own cookie (sign-in names, unrecognised ones) or on the keep list for a stored cookie.

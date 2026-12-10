@@ -115,9 +115,11 @@ test('settings-consistency: the open full page shows auto-reject turned off in t
   await full.click('#btnSettingsClose');
   await full.click('#btnCustomize');
   await full.waitForFunction((n) => document.querySelectorAll('.cust-pattern-chip').length === n, nearQuota.blockedPatterns.length);
-  const crossing = `quota_crossing_${'x'.repeat(60)}`;
+  // A wildcard: an exact name Cookie Jar keeps would ask first (custom-pattern-preview).
+  const crossing = `quota_crossing_${'x'.repeat(60)}*`;
   await full.fill('#custPatternInput', crossing);
   await full.click('#custAddPattern');
+  await full.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
   const message = full.locator('#custRulesError');
   await message.waitFor();
   assert.equal(await message.textContent(), NOT_SAVED);
@@ -173,6 +175,7 @@ test('settings-rules: the open full page shows a rule that arrives by sync, and 
   // The person adds a pattern and allows analytics on first.example: the rule that arrived stays.
   await page.fill('#custPatternInput', 'my_cookie*');
   await page.click('#custAddPattern');
+  await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
   await until('the pattern is saved', async () => (await readSync('customRules')).blockedPatterns.includes('my_cookie*'));
   await page.locator('.cust-domain-item', { hasText: 'first.example' }).locator('.cust-cat-chip', { hasText: 'Analytics' }).click();
   await until('analytics is allowed on first.example', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);

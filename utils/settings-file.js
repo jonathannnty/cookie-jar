@@ -95,7 +95,7 @@ const CookieJarSettingsFile = (() => {
     const floorOverrides = CookieJarRules.floorOverridesOf({ floorOverrides: listed.filter((name) => blockedPatterns.includes(name)) });
     for (const [i, value] of own(raw, 'floorOverrides')?.entries() ?? []) {
       if (!floorOverrides.includes(listed[i])) {
-        notes.push(`Not imported: ${quote(value)} as a cookie name Cookie Jar would stop keeping. Only an exact name the file blocks can be, 50 at most.`);
+        notes.push(`Not imported: deleting ${quote(value)} even though Cookie Jar keeps it. That takes an exact cookie name the file also blocks, 50 at most.`);
       }
     }
     return floorOverrides.length ? { domains, maxAgeDays, blockedPatterns, floorOverrides } : { domains, maxAgeDays, blockedPatterns };
@@ -194,8 +194,10 @@ const CookieJarSettingsFile = (() => {
   // preferences and the per-site rules (patterns, age rule and confirmed names included) that
   // the file holds. Its pauses are added to the person's (mode 'merge'), or become them
   // ('replace'), so the two modes differ only in pauses. A part the file does not hold
-  // changes nothing.
-  function preview(current, incoming, mode) {
+  // changes nothing. Given the stored cookies (values dropped), each pattern the file adds
+  // also carries matches: those it would delete once imported (patternMatches, with the
+  // preferences and rules the import leaves in force).
+  function preview(current, incoming, mode, cookies) {
     const entries = { floor: [], preferences: [], rules: [], patterns: [], pauses: [] };
     const note = (area, change, text, extra = {}) => entries[area].push({ area, change, text, ...extra });
     const comesIn = (before, after) => after.filter((item) => !before.includes(item));
@@ -237,14 +239,19 @@ const CookieJarSettingsFile = (() => {
       } else if (before.maxAgeDays !== after.maxAgeDays) {
         note('rules', 'change', `Delete cookies that last longer than ${plural(after.maxAgeDays, 'day')}, not ${before.maxAgeDays}`);
       }
-      for (const pattern of comesIn(before.blockedPatterns, after.blockedPatterns)) note('patterns', 'add', `Add the pattern ${pattern}`, { pattern });
+      const prefs = incoming.preferences ?? current.preferences;
+      for (const pattern of comesIn(before.blockedPatterns, after.blockedPatterns)) {
+        const matches = Array.isArray(cookies) ? { matches: patternMatches(pattern, cookies, prefs, incoming.customRules) } : {};
+        note('patterns', 'add', `Add the pattern ${pattern}`, { pattern, ...matches });
+      }
       for (const pattern of comesIn(after.blockedPatterns, before.blockedPatterns)) note('patterns', 'remove', `Remove the pattern ${pattern}`, { pattern });
     }
 
     if (Array.isArray(incoming.sites)) {
       const before = Array.isArray(current.sites) ? current.sites : [];
       for (const site of comesIn(before, incoming.sites)) note('pauses', 'add', `Pause ${site}`);
-      if (mode === 'replace') for (const site of comesIn(incoming.sites, before)) note('pauses', 'remove', `Resume ${site}`);
+      // Replace ends only the person's own pause: an automatic one may still hold the site.
+      if (mode === 'replace') for (const site of comesIn(incoming.sites, before)) note('pauses', 'remove', `End your pause on ${site}`);
     }
     return Object.keys(AREAS).flatMap((area) => entries[area]);
   }

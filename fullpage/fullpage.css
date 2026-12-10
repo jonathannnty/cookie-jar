@@ -505,6 +505,25 @@ body {
 }
 .fp-io-btn:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
+/* Previews before anything is written: an import (H11) and a pattern (B11). */
+.fp-preview {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255,255,255,0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fp-preview[hidden], .fp-preview-row[hidden] { display: none; }
+.fp-preview .cust-section-desc { margin-bottom: 0; }
+.fp-preview-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fp-preview-row .fp-io-btn { flex: 0 0 auto; }
+.fp-io-btn[aria-pressed="true"] { background: #665747; border-color: #665747; color: #f4d6be; }
+.fp-preview-area { font-size: clamp(11px, 1vw, 13px); font-weight: 600; color: #8e725a; margin-top: 4px; }
+.fp-preview-list { margin: 0; padding-left: 18px; font-size: clamp(10px, 0.9vw, 12px); color: #665747; line-height: 1.5; }
+.fp-preview-matches { font-size: clamp(9px, 0.85vw, 11px); color: #8e725a; }
+
 /* ─── STATS PANEL ────────────────────────────── */
 .stats-panel {
   flex: 1;

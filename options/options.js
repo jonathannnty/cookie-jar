@@ -19,8 +19,10 @@ const ADVANCED_DEFS = [
 let loaded = CookiePrefs.mergePrefs(null);
 let edited = structuredClone(loaded);
 
-// What the page says when Save, Reset or an import could not store the change.
+// What the page says when Save, Reset or an import could not store the change, and when
+// the settings to export or to compare an import with could not be read.
 const NOT_SAVED = 'The change was not saved. Try again.';
+const SETTINGS_UNREAD = 'The settings could not be read. Try again.';
 
 function setStatus(msg, timeout = 0) {
   const el = document.getElementById('saveStatus');
@@ -167,30 +169,19 @@ document.getElementById('btnReset').addEventListener('click', async () => {
 });
 
 // ── Export ─────────────────────────────────────────────
-// pausedSites: the sites paused outside incognito, this device's unsynced ones
-// included; the synced list alone if the worker does not answer. pausedDomains:
-// 1.1.2's paused hostnames, for 1.1.2 to read.
+// The settings in force (CookieJarSettings.forFile: sync's, else an older install's local
+// copy, and the person's paused sites), as the full page exports them (CookieJarSettingsFile.build).
 document.getElementById('btnExport')?.addEventListener('click', async () => {
-  const data = await chrome.storage.sync.get(['preferences', 'customRules', 'pausedSites', 'pausedDomains']);
-  let pausedSites = data.pausedSites || [];
+  let text;
   try {
-    const pauses = await chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false });
-    if (Array.isArray(pauses?.sites)) pausedSites = pauses.sites;
+    text = CookieJarSettingsFile.build(await CookieJarSettings.forFile());
   } catch {
-    // keep the synced list
+    setStatus(SETTINGS_UNREAD);
+    return;
   }
-  const payload = JSON.stringify({
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    preferences: data.preferences || null,
-    customRules: data.customRules || null,
-    pausedSites,
-    pausedDomains: data.pausedDomains || [],
-  }, null, 2);
-  const blob = new Blob([payload], { type: 'application/json' });
-  const url  = URL.createObjectURL(blob);
-  const a    = document.createElement('a');
-  a.href     = url;
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
   a.download = `cookie-jar-settings-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(url);
@@ -198,50 +189,71 @@ document.getElementById('btnExport')?.addEventListener('click', async () => {
 });
 
 // ── Import ─────────────────────────────────────────────
-// A settings file's contents, through the normalisers typed input goes through:
-// preferences merged; per-site rules keyed by site, with only the patterns a person
-// could add and an age rule only as a whole number of days from 1 (the age input's
-// minimum); and the paused sites of either format (the worker checks each). Throws on
-// a file that is not JSON, has no settings part, or whose parts are not the shapes
-// Cookie Jar writes, before anything is written. (The full page reads files the same way.)
-function readSettingsFile(text) {
-  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-  const absent = (value) => value === undefined || value === null;
-  const file = JSON.parse(text);
-  if (!isObject(file)) throw new Error('not a settings file');
-  const { preferences, customRules, pausedSites, pausedDomains } = file;
-  if ([preferences, customRules, pausedSites, pausedDomains].every(absent)) throw new Error('no settings in the file');
-  if (!absent(preferences) && !(isObject(preferences) &&
-      ['categories', 'simple', 'autoConsent'].every((key) => absent(preferences[key]) || isObject(preferences[key])))) {
-    throw new Error('malformed preferences');
+// A file is read through the normalisers typed input goes through (CookieJarSettingsFile.read);
+// what it would change shows first, each new pattern with the stored cookies it would delete
+// (B11), and nothing is written until Import (H11). Its paused sites merge with the person's,
+// or replace them. "Invalid file" is said only of a file that cannot be read; a write that
+// cannot be stored says the change was not saved, and the preview stays to try again.
+const PAUSES_NOT_IMPORTED = 'Imported, but not the paused sites. Try again.';
+// The file waiting for Import: {settings, errors, current, cookies, mode}.
+let pendingImport = null;
+
+const el = (tag, className = '', text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
+
+// The stored cookies, every partition, as {name, domain}: each value is dropped as they are
+// read, before anything else sees them.
+async function storedCookies() {
+  try {
+    return (await chrome.cookies.getAll({ partitionKey: {} })).map(({ name, domain }) => ({ name, domain }));
+  } catch {
+    return [];
   }
-  if (!absent(customRules) && !(isObject(customRules) && Array.isArray(customRules.domains) && Array.isArray(customRules.blockedPatterns))) {
-    throw new Error('malformed per-site rules');
-  }
-  if (![pausedSites, pausedDomains].every((list) => absent(list) || Array.isArray(list))) throw new Error('malformed pauses');
-  const kept = (rules) => ({
-    ...rules,
-    maxAgeDays: Number.isInteger(rules.maxAgeDays) && rules.maxAgeDays >= 1 ? rules.maxAgeDays : null,
-    blockedPatterns: rules.blockedPatterns.filter((pattern) => CookieJarRules.isAcceptablePattern(pattern)),
-  });
-  return {
-    preferences: absent(preferences) ? null : CookiePrefs.mergePrefs(preferences),
-    customRules: absent(customRules) ? null : kept(CookieJarRules.migrateCustomRules(customRules).rules),
-    sites: [pausedSites, pausedDomains].filter(Array.isArray).flat(),
-  };
 }
 
-// Writes what readSettingsFile read. The pauses go first, through the worker
-// (IMPORT_PAUSES): unless it answers {ok: true}, nothing else is written and the
-// import fails. Then the per-site rules, the part that can be over the sync item quota
-// (nothing more is written then), and the preferences, each through the page's writer.
-async function importSettings({ preferences, customRules, sites }) {
-  if (sites.length) {
-    const reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode: 'merge' });
-    if (reply?.ok !== true) throw new Error('the pauses were not imported');
+function closeImport() {
+  pendingImport = null;
+  document.getElementById('importPreview').hidden = true;
+}
+
+// The stored cookies a new pattern would delete: 50 at most shown, then how many more.
+function matchesOf(matches) {
+  const block = el('div', 'import-matches');
+  if (!matches.length) {
+    block.textContent = 'It deletes none of the cookies stored now.';
+    return block;
   }
-  if (customRules) await CookieJarSettings.write('sync', 'customRules', () => customRules);
-  if (preferences) await CookieJarSettings.write('sync', 'preferences', () => preferences);
+  const list = el('ul');
+  list.append(...matches.slice(0, 50).map((m) => el('li', '', `${m.name} on ${m.domain}`)));
+  if (matches.length > 50) list.append(el('li', '', `and ${matches.length - 50} more`));
+  block.append(matches.length === 1 ? 'It would delete this stored cookie:' : `It would delete these ${matches.length} stored cookies:`, list);
+  return block;
+}
+
+// The changes by area, each new pattern with the cookies it would delete, then what the file
+// held that was not imported. Every string from the file is set as text.
+function renderImport() {
+  const { settings, errors, current, cookies, mode } = pendingImport;
+  const parts = [];
+  const section = (title) => {
+    const list = el('ul', 'import-list');
+    parts.push(el('h3', 'import-area', title), list);
+    return list;
+  };
+  let list = null;
+  let area = null;
+  for (const entry of CookieJarSettingsFile.preview(current, settings, mode, cookies)) {
+    if (entry.area !== area) list = section(CookieJarSettingsFile.AREAS[(area = entry.area)]);
+    const item = el('li', '', entry.text);
+    if (entry.matches) item.append(matchesOf(entry.matches));
+    list.append(item);
+  }
+  if (!parts.length) parts.push(el('p', 'import-intro', 'This file changes nothing.'));
+  if (errors.length) section('Not imported').append(...errors.map((note) => el('li', '', note)));
+  document.getElementById('importChanges').replaceChildren(...parts);
+  document.getElementById('importPauses').hidden = !Array.isArray(settings.sites);
+  document.getElementById('importMerge').setAttribute('aria-pressed', String(mode === 'merge'));
+  document.getElementById('importReplace').setAttribute('aria-pressed', String(mode === 'replace'));
+  document.getElementById('importPreview').hidden = false;
 }
 
 document.getElementById('btnImport')?.addEventListener('click', () => {
@@ -250,15 +262,58 @@ document.getElementById('btnImport')?.addEventListener('click', () => {
 
 document.getElementById('importFile')?.addEventListener('change', async e => {
   const file = e.target.files?.[0];
-  if (!file) return;
-  try {
-    await importSettings(readSettingsFile(await file.text()));
-    await load();
-    setStatus('Imported ✓', 2500);
-  } catch {
-    setStatus('Import failed — invalid file', 3000);
-  }
   e.target.value = '';
+  if (!file) return;
+  const { ok, settings, errors } = CookieJarSettingsFile.read(await file.text().catch(() => null));
+  if (!ok) {
+    closeImport();
+    setStatus('Import failed — invalid file', 3000);
+    return;
+  }
+  let current;
+  try {
+    current = await CookieJarSettings.forFile();
+  } catch {
+    closeImport();
+    setStatus(SETTINGS_UNREAD);
+    return;
+  }
+  pendingImport = { settings, errors, current, cookies: await storedCookies(), mode: 'merge' };
+  renderImport();
+});
+
+for (const [id, mode] of [['importMerge', 'merge'], ['importReplace', 'replace']]) {
+  document.getElementById(id)?.addEventListener('click', () => {
+    if (!pendingImport) return;
+    pendingImport.mode = mode;
+    renderImport();
+  });
+}
+
+document.getElementById('importCancel')?.addEventListener('click', closeImport);
+
+// Its preferences and rules in one set, then its paused sites (CookieJarSettings.importFile).
+document.getElementById('importConfirm')?.addEventListener('click', async e => {
+  if (!pendingImport) return;
+  const button = e.currentTarget;
+  button.disabled = true;
+  let result = null;
+  try {
+    result = await CookieJarSettings.importFile(pendingImport.settings, pendingImport.mode);
+  } catch {
+    setStatus(NOT_SAVED);
+  } finally {
+    button.disabled = false;
+  }
+  if (!result) return;
+  closeImport();
+  try {
+    await load();
+  } catch {
+    // the follower shows it
+  }
+  if (result.pauses) setStatus('Imported ✓', 2500);
+  else setStatus(PAUSES_NOT_IMPORTED);
 });
 
 // A change made elsewhere (the popup, the full page, another device by sync) shows at

@@ -281,6 +281,8 @@
           <button class="cust-add-btn" id="custAddPattern">Add</button>
         </div>
         <p class="fp-inline-error" id="custPatternError" role="alert" hidden></p>
+        <!-- What a pattern would delete, or the question for a cookie Cookie Jar keeps (fullpage.js fills it). -->
+        <div class="fp-preview" id="custPatternPreview" hidden></div>
         <div class="cust-custom-patterns" id="custCustomPatterns"></div>
       </div>
 
@@ -319,6 +321,22 @@
         <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>
         <button class="fp-io-btn" id="fpImportSettings">&#8593; Import Settings</button>
         <input type="file" id="fpImportFile" accept=".json" style="display:none">
+      </div>
+      <p class="fp-inline-error" id="fpImportError" role="alert" hidden></p>
+      <!-- What a chosen file would change; fullpage.js fills it, and nothing is written before Import. -->
+      <div class="fp-preview" id="fpImportPreview" hidden>
+        <p class="cust-section-desc">Importing this file would make these changes. Nothing changes until you choose Import.</p>
+        <div id="fpImportChanges"></div>
+        <div class="fp-preview-row" id="fpImportPauses">
+          <span class="cust-section-desc">The file's paused sites:</span>
+          <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
+          <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
+          <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
+        </div>
+        <div class="fp-preview-row">
+          <button class="cust-add-btn" id="fpImportConfirm">Import</button>
+          <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
+        </div>
       </div>
     </div>
 
@@ -467,6 +485,7 @@
 <script src="../vendor/tldts/tldts.bundle.js"></script>
 <script src="../utils/site.js"></script>
 <script src="../utils/cookie-rules.js"></script>
+<script src="../utils/settings-file.js"></script>
 <script src="../utils/pref-rows.js"></script>
 <script src="../utils/stats.js"></script>
 <script src="../utils/status-copy.js"></script>

@@ -1,9 +1,12 @@
 // Options and the full page (stories G8, H8, H11). The full page's Back returns to the
 // tab it was opened from (?from=<tabId>) and never navigates. Its settings are the
 // popup's three rows. Per-site rules are keyed by site, and stored strings show as
-// text. Both pages export the same format, pauses included, and import through the
-// normalisers typed input goes through: a malformed file writes nothing, and an import
-// whose pauses the worker refuses or does not answer never shows success. Options shows
+// text. Both pages export the same format, pauses included, from the settings in force,
+// and import through the normalisers typed input goes through, writing nothing before
+// Import (import.spec.js has the preview): a malformed file writes nothing; an import
+// stores its settings in one write, or none (the page says it was not saved), and only
+// then its pauses; and one whose pauses the worker refuses or does not answer never
+// shows success. A typed pattern is written at Add pattern, after its preview. Options shows
 // the categories Cookie Jar always keeps as "Always kept". The full page lists the paused
 // sites with their reason, source and expiry, and Resume ends each (F4); "Forget Cookie
 // Jar's history" asks first and keeps only the person's own choices (H10). Pages open as tabs.
@@ -138,29 +141,59 @@ async function openRules(t) {
 }
 
 // Each page's import: its file input, where it says how the import went, and what it says.
+// ok: imported; failed: a file it cannot read; notSaved: storage refused the write;
+// pausesNot: the settings were stored, but the worker did not import the pauses.
+const NOT_SAVED = 'The change was not saved. Try again.';
+const PAUSES_NOT = 'Imported, but not the paused sites. Try again.';
 const IMPORTS = {
-  options: { path: 'options/options.html', input: '#importFile', status: '#saveStatus', ok: 'Imported ✓', failed: 'Import failed — invalid file' },
-  fullpage: { path: 'fullpage/fullpage.html', input: '#fpImportFile', status: '#fpImportSettings', ok: '✓ Imported', failed: '✗ Invalid file' },
+  options: {
+    path: 'options/options.html', input: '#importFile', preview: '#importPreview', changes: '#importChanges', confirm: '#importConfirm',
+    status: ['#saveStatus'], ok: 'Imported ✓', failed: 'Import failed — invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
+  },
+  fullpage: {
+    path: 'fullpage/fullpage.html', settings: '#settingsOverlay', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
+    status: ['#fpImportSettings', '#fpImportError'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
+  },
 };
 
-// Imports file (an object, as JSON, or text as it is) on the page. Resolves with every
-// text its status showed, once one says the import worked or failed.
+// Imports file (an object, as JSON, or text as it is) on the page, as the person does:
+// chooses it (the full page's import is in its settings), and once the preview shows,
+// confirms with Import. Resolves with every text its status places showed, once one says
+// how the import went (or that the file cannot be read).
 async function importOn(page, which, file) {
-  const { input, status, ok, failed } = IMPORTS[which];
-  await page.evaluate((selector) => {
-    const el = document.querySelector(selector);
+  const { settings, input, preview, changes, confirm, status, ok, failed, notSaved, pausesNot } = IMPORTS[which];
+  if (settings && !(await page.locator(settings).isVisible())) await page.click('#btnSettings');
+  await page.evaluate(({ selectors, list }) => {
     window.__statusTexts = [];
-    window.__statusObserver?.disconnect();
-    window.__statusObserver = new MutationObserver(() => window.__statusTexts.push(el.textContent));
-    window.__statusObserver.observe(el, { childList: true, characterData: true, subtree: true });
-  }, status);
+    for (const observer of window.__statusObservers || []) observer.disconnect();
+    window.__statusObservers = selectors.map((selector) => {
+      const el = document.querySelector(selector);
+      const observer = new MutationObserver(() => window.__statusTexts.push(el.textContent));
+      observer.observe(el, { childList: true, characterData: true, subtree: true });
+      return observer;
+    });
+    // A preview shown before is not this file's.
+    document.querySelector(list).replaceChildren();
+  }, { selectors: status, list: changes });
   const text = typeof file === 'string' ? file : JSON.stringify(file);
   await page.setInputFiles(input, { name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(text) });
-  await page.waitForFunction((outcomes) => outcomes.some((o) => window.__statusTexts.includes(o)), [ok, failed]);
+  await page.waitForFunction(({ box, list, outcome }) => window.__statusTexts.includes(outcome) ||
+    (!document.querySelector(box).hidden && document.querySelector(list).childElementCount > 0), { box: preview, list: changes, outcome: failed });
+  if (await page.locator(preview).isVisible()) {
+    await page.click(confirm);
+    await page.waitForFunction((outcomes) => outcomes.some((o) => window.__statusTexts.includes(o)), [ok, notSaved, pausesNot]);
+  }
   return page.evaluate(() => window.__statusTexts);
 }
 
-// The JSON that a click on the page's export button downloads.
+// Adds the typed pattern on the full page's Customize view: Add shows what it would
+// delete, and Add pattern writes it.
+async function addPattern(page, pattern) {
+  await page.fill('#custPatternInput', pattern);
+  await page.click('#custAddPattern');
+  await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
+}
+
 async function exported(page, button) {
   const download = page.waitForEvent('download');
   await page.click(button);
@@ -370,6 +403,11 @@ test('fullpage-rules: a pattern that would match everything shows "Use a full co
   }
   await page.fill('#custPatternInput', 'my_cookie*');
   await page.press('#custPatternInput', 'Enter');
+  // Enter shows what it would delete; nothing is written before Add pattern.
+  const add = page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' });
+  await add.waitFor();
+  assert.equal(await readSync('customRules'), undefined, 'nothing saved before Add pattern');
+  await add.click();
   await until('the pattern is saved', async () => (await readSync('customRules'))?.blockedPatterns?.length === 1);
   assert.deepEqual((await readSync('customRules')).blockedPatterns, ['my_cookie*']);
   assert.equal(await message.isVisible(), false, 'the message is gone');
@@ -459,6 +497,25 @@ test('fullpage-export: the full page exports Options\' format, the user\'s pause
   assert.deepEqual(fullPageRest, optionsRest, 'the same contents as Options');
 });
 
+// Addition 2: with nothing in sync, an older install's local copy is in force, and is exported.
+test('fullpage-export: with sync empty and an older install\'s settings in local storage, both pages export the local ones', { timeout: 60000 }, async (t) => {
+  const local = {
+    preferences: { mode: 'advanced', categories: { analytics: true } },
+    customRules: { domains: [{ domain: 'local.example', overrides: { tracking: false } }], maxAgeDays: 7, blockedPatterns: ['_ga*'] },
+  };
+  t.after(() => Promise.all([resetPrefs(), ctx.sw.evaluate(() => chrome.storage.local.remove(['preferences', 'customRules']))]));
+  await removeSync(['preferences', 'customRules']);
+  await ctx.sw.evaluate((items) => chrome.storage.local.set(items), local);
+  const expected = await ctx.sw.evaluate((saved) => CookiePrefs.mergePrefs(saved), local.preferences);
+  for (const [path, button] of [['fullpage/fullpage.html', '#fpExportSettings'], ['options/options.html', '#btnExport']]) {
+    const page = await openExtensionPage(t, path);
+    if (path.startsWith('fullpage')) await page.click('#btnSettings');
+    const file = await exported(page, button);
+    assert.deepEqual(file.preferences, expected, `${path}: the local preferences`);
+    assert.deepEqual(file.customRules, local.customRules, `${path}: the local per-site rules`);
+  }
+});
+
 for (const which of ['options', 'fullpage']) {
   test(`${which}-import: rules are keyed by site, and pauses of either format go through the worker`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['imp.example', 'old.example'])]));
@@ -512,24 +569,41 @@ for (const which of ['options', 'fullpage']) {
     }
   });
 
-  test(`${which}-import: a refused or unanswered IMPORT_PAUSES shows the import failed, never success, and writes nothing`, { timeout: 60000 }, async (t) => {
+  test(`${which}-import: a refused or unanswered IMPORT_PAUSES never shows success: the settings are stored, and the page says the paused sites were not imported`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([answerImportsAsUsual(), resetPrefs(), removeSync('customRules'), resume(['refused.example'])]));
+    const page = await openExtensionPage(t, IMPORTS[which].path);
+    const customRules = { domains: [{ domain: 'rules.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] };
+    const file = { version: 1, preferences: { mode: 'advanced' }, customRules, pausedSites: ['refused.example'] };
+    for (const answer of ['refuse', 'fail']) {
+      await Promise.all([resetPrefs(), removeSync('customRules')]);
+      await answerImports(answer);
+      const texts = await importOn(page, which, file);
+      assert.ok(texts.includes(IMPORTS[which].pausesNot), `${answer}: the pauses were not imported: ${JSON.stringify(texts)}`);
+      assert.ok(!texts.includes(IMPORTS[which].ok), `${answer}: no success shows: ${JSON.stringify(texts)}`);
+      assert.deepEqual(await readSync('customRules'), customRules, `${answer}: the rules are stored`);
+      assert.equal((await readSync('preferences')).mode, 'advanced', `${answer}: the preferences are stored`);
+      assert.ok(!(await pausedSites()).includes('refused.example'), `${answer}: no pause`);
+    }
+  });
+
+  // Addition 1: a write storage refuses (over the sync item quota, say) stores neither key.
+  test(`${which}-import: a write storage refuses stores no setting and imports no pause, and the page says the import was not saved`, { timeout: 60000 }, async (t) => {
+    t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['unsaved.example'])]));
     await resetPrefs();
     const page = await openExtensionPage(t, IMPORTS[which].path);
     const before = await readAllSync();
-    const file = {
+    await failWrites(page);
+    const texts = await importOn(page, which, {
       version: 1,
       preferences: { mode: 'advanced' },
-      customRules: { domains: [{ domain: 'rules.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] },
-      pausedSites: ['refused.example'],
-    };
-    for (const answer of ['refuse', 'fail']) {
-      await answerImports(answer);
-      const texts = await importOn(page, which, file);
-      assert.ok(texts.includes(IMPORTS[which].failed), `${answer}: the import failed: ${JSON.stringify(texts)}`);
-      assert.ok(!texts.includes(IMPORTS[which].ok), `${answer}: no success shows: ${JSON.stringify(texts)}`);
-      assert.deepEqual(await readAllSync(), before, `${answer}: nothing written`);
-    }
+      customRules: { domains: [{ domain: 'rules.example', overrides: {} }], maxAgeDays: null, blockedPatterns: ['_ga*'] },
+      pausedSites: ['unsaved.example'],
+    });
+    assert.ok(texts.includes(IMPORTS[which].notSaved), `the import was not saved: ${JSON.stringify(texts)}`);
+    assert.ok(!texts.includes(IMPORTS[which].ok) && !texts.includes(IMPORTS[which].failed), `neither success nor "invalid file": ${JSON.stringify(texts)}`);
+    assert.deepEqual(await readAllSync(), before, 'nothing written');
+    assert.ok(!(await pausedSites()).includes('unsaved.example'), 'no pause');
+    assert.equal(await page.locator(IMPORTS[which].preview).isVisible(), true, 'the preview stays, to try again');
   });
 
   test(`${which}-import: a malformed file shows the import failed and writes nothing`, { timeout: 60000 }, async (t) => {
