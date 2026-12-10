@@ -239,6 +239,105 @@ const CJLifecycle = (() => {
     await CJTabs.recordContentReady(sender, { top, url: sender.url, legacyTraces: legacyTraces === true });
   }
 
+  // The text of the stylesheet 1.1.2 inserted (background.js at e589faf: its
+  // CONSENT_BANNER_SELECTORS, HIDE_PROPS and CONSENT_BANNER_CSS, built the same way).
+  // removeCSS takes out a sheet only when its text matches byte for byte; the e2e case
+  // legacy-sheet-removal checks this copy against 1.1.2's own.
+  // has('class', 'x') is the substring selector on the class attribute that 1.1.2 used.
+  // test/lint-selectors.test.js keeps such selectors out of the shipped source that acts
+  // on pages; this list only names the text to take out.
+  const has = (attribute, text) => '[' + attribute + '*="' + text + '"]';
+  const LEGACY_BANNER_SELECTORS = [
+    '#cookie-consent-banner','#cookie-consent','#cookieConsent','#cookie-banner',
+    '#cookieBanner','#cookie-notice','#cookieNotice','#cookie-bar','#cookiebar',
+    '.cookie-consent-banner','.cookie-consent','.cookie-banner','.cookie-notice','.cookie-bar',
+    has('id', 'cookie-consent'), has('id', 'cookie_consent'),
+    has('class', 'cookie-consent'), has('class', 'cookie_consent'),
+    // OneTrust
+    '#onetrust-consent-sdk','#onetrust-banner-sdk','#onetrust-pc-sdk','#onetrust-pc-btn-handler',
+    '#ot-sdk-btn-floating','.ot-floating-button','#ot-floating-button__open',
+    // CookieBot
+    '#CybotCookiebotDialog','#CybotCookiebotDialogBodyUnderlay',
+    // CookieYes
+    '#cookie-law-info-bar','#cky-consent','.cky-consent-container',
+    '#cky-btn-revisit','.cky-btn-revisit',
+    // Quantcast
+    '#qc-cmp2-container','#qc-cmp2-ui',
+    // SourcePoint
+    '.sp-message-container',
+    // Didomi
+    '.didomi-popup-container','#didomi-host',
+    // Usercentrics
+    '#usercentrics-root',
+    // cc-cookie
+    '.cc-window','#cc--main','#cookiebanner',
+    // TrustArc
+    '#truste-consent-track','#truste-show-consent','#truste-frame',
+    '#consent_blackbar','.truste_overlay','.truste_box_overlay',
+    // Ketch — banner + inner light-DOM children
+    'ketch-consent','#ketch-consent','#ketch-banner','#ketch-consent-banner',
+    has('id', 'ketch'), has('class', 'ketch-module'), has('class', 'ketch-consent'),
+    // Shopify Customer Privacy
+    'shopify-pc-banner','#shopify-pc-banner','#shopify-pc__banner',
+    '#shopify-pc-modal','#shopify-pc__modal','shopify-consent-tracking-api',
+    has('id', 'shopify-pc'), has('id', 'shopify-pc__'), has('class', 'shopify-pc'),
+    // Termly
+    '#termly-code-snippet-support',has('id', 'termly'),
+    // Evidon / Ghostery
+    '#_evidon_banner','#evidon-barrier-overlay','.evidon-banner',
+    // Iubenda
+    '#iubenda-cs-banner','.iubenda-cs-container',has('id', 'iubenda'),
+    // Osano
+    '.osano-cm-window','.osano-cm-dialog','#osano-cm-window',
+    // Complianz
+    '#cmplz-cookiebanner-container','.cmplz-cookiebanner',
+    // Moove GDPR
+    '#moove_gdpr_cookie_modal','#moove_gdpr_cookie_info_bar',
+    // Borlabs
+    '#BorlabsCookie','.borlabs-cookie',
+    // CookieHub
+    '#ch2','.ch2-container','#cookiehub',
+    // Civic
+    '#ccc','.ccc-alert',
+    // Cookie Notice (WP)
+    '.cn-notice-container','#cookie-notice-container',
+    // Le Monde / custom Didomi
+    has('class', 'gdpr-lmd'),
+    // Generic catch-alls
+    has('id', 'privacy-banner'), has('id', 'privacy-overlay'),
+    has('id', 'consent-banner'), has('id', 'consent-modal'), has('id', 'consent-dialog'),
+    has('class', 'consent-modal'), has('class', 'consent-dialog'), has('class', 'consent-overlay'),
+    has('class', 'consent-popup'),
+    has('class', 'cookie-modal'), has('class', 'cookie-overlay'), has('class', 'cookie-popup'),
+    has('class', 'cookie-banner'), has('class', 'cookie-wall'),
+    has('id', 'gdpr'), has('class', 'gdpr'),
+    // Twitch / generic consent-banner class pattern
+    has('class', 'consent-banner'),
+    // Cookie settings / preference panels (H&M and others)
+    has('id', 'cookie-settings'), has('class', 'cookie-settings'),
+    has('id', 'cookie-preference'), has('class', 'cookie-preference'),
+    has('id', 'cookie-pref'), has('class', 'cookie-pref'),
+    has('id', 'privacy-preference'), has('class', 'privacy-preference'),
+    has('class', 'privacy-banner'), has('class', 'privacy-overlay'),
+    // Manage-cookies floating buttons
+    has('class', 'manage-cookies'), has('id', 'manage-cookies'),
+    has('class', 'manage-consent'), has('id', 'manage-consent'),
+    // Amazon
+    '#sp-cc','#sp-cc-reallow-btn','.sp-cc',has('id', 'sp-cc'),
+    // YouTube consent bump
+    'ytd-consent-bump-v2-renderer',
+    '#consent-bump',
+    has('id', 'consent-bump'),
+    has('class', 'consent-bump'),
+  ];
+  const LEGACY_HIDE_PROPS = 'display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;';
+  const LEGACY_SHEET_CSS =
+    LEGACY_BANNER_SELECTORS.join(',\n') + '{' + LEGACY_HIDE_PROPS + '}\n' +
+    LEGACY_BANNER_SELECTORS.map((s) => ':root ' + s).join(',\n') + '{' + LEGACY_HIDE_PROPS + '}';
+  // 1.1.2 inserted it at two points of a page load (tabs.onUpdated 'complete' and
+  // webNavigation.onCommitted), and each insertion needs a removeCSS call of its own.
+  const LEGACY_SHEET_INSERTS = 2;
+
   // 1.1.2 added a stylesheet of its own (insertCSS, origin USER) to the open web pages
   // where its auto-reject was off: everywhere with auto-reject off, else on the
   // hostnames in its pausedDomains. The sheet outlives the update and leaves no element
@@ -252,10 +351,28 @@ const CJLifecycle = (() => {
     try { tabs = await chrome.tabs.query({}); } catch (_) { /* none to read */ }
     const marked = tabs.filter((tab) => !tab.discarded && runsIn(tab.url)
       && (prefs.autoConsent.enabled === false || paused.has(hostname(tab.url))));
-    if (!marked.length) return;
+    if (!marked.length) return [];
     const entries = await Promise.all(marked.map(async (tab) => ({ tabId: tab.id, page: await pageOf(tab), flags: { needsReload: true, mark: '!' } })));
     const flagged = await CJTabs.flagPages(entries);
     await Promise.all(flagged.map((tabId) => CJTabs.refreshBadge(tabId)));
+    return marked.map((tab) => tab.id);
+  }
+
+  // Takes 1.1.2's stylesheet out of the tabs markLegacySheets marked, with no reload: its
+  // removeCSS calls, one per insertion, in every frame. A tab where a call throws (the
+  // page went, or cannot be scripted) is logged and skipped. No tab record changes: the
+  // mark stays until the tab's next page (PC31), since only the sheet's removal is
+  // certain to have worked for the person to see, never the page's state. Never rejects.
+  async function removeLegacySheets(tabIds) {
+    await Promise.all(tabIds.map(async (tabId) => {
+      try {
+        for (let insert = 0; insert < LEGACY_SHEET_INSERTS; insert++) {
+          await chrome.scripting.removeCSS({ target: { tabId, allFrames: true }, css: LEGACY_SHEET_CSS, origin: 'USER' });
+        }
+      } catch (e) {
+        console.warn("Cookie Jar: could not take 1.1.2's stylesheet out of a tab", e);
+      }
+    }));
   }
 
   // The welcome page, on a true first install only: no settings have arrived through
@@ -315,7 +432,7 @@ const CJLifecycle = (() => {
     const prefs = await CJPolicy.getPrefs();
     if (fromLegacy(previousVersion)) {
       try {
-        await markLegacySheets(prefs);
+        await removeLegacySheets(await markLegacySheets(prefs));
       } catch (e) {
         console.warn("Cookie Jar: could not mark the tabs that hold 1.1.2's stylesheet", e);
       }
@@ -363,5 +480,5 @@ const CJLifecycle = (() => {
     }
   }
 
-  return { start, copyLegacyLocal, reinjectTab, reinjectAll, onContentReady, onInstalled, onWindowRemoved };
+  return { LEGACY_SHEET_CSS, start, copyLegacyLocal, reinjectTab, reinjectAll, onContentReady, onInstalled, onWindowRemoved };
 })();

@@ -645,6 +645,91 @@ test('only an update from 1.1.2 or before marks tabs for its stylesheet', async 
   }
 });
 
+// R54: removeCSS takes 1.1.2's USER-origin sheet out of an open tab when its text matches
+// 1.1.2's byte for byte (test/e2e/update.spec.js, legacy-sheet-removal, shows it in a
+// browser). 1.1.2 inserted the sheet at two points of a page load (tabs.onUpdated and
+// webNavigation.onCommitted), and each insertion needs its own call.
+const removals = (h) => h.chrome._.calls.filter((c) => c.api === 'scripting.removeCSS').map((c) => plain(c.args[0]));
+const removalsOf = (h, tabId) => removals(h).filter((r) => r.target.tabId === tabId);
+// The chrome whose removeCSS rejects for that tab, counting the calls made to it in `asked`.
+const removeFailsIn = (tabId, asked) => (chrome) => new Proxy(chrome, {
+  get(target, prop) {
+    if (prop !== 'scripting') return target[prop];
+    return new Proxy(target.scripting, {
+      get: (scripting, method) => (method !== 'removeCSS' ? scripting[method]
+        : (details) => {
+        if (details.target.tabId !== tabId) return scripting.removeCSS(details);
+        asked.push(details.target.tabId);
+        return Promise.reject(new Error('Cannot access contents of the page'));
+      }),
+    });
+  },
+});
+
+test('an update from 1.1.2 or before calls removeCSS with LEGACY_SHEET_CSS, origin USER, on each tab it marks; an update from 1.2.0 or 1.10.0 never calls it', async () => {
+  const tabs = [
+    { id: 1, url: PAUSED_URL, frames: [frameOf(P_TOP, -1)] },
+    { id: 2, url: 'https://b.test/', frames: [frame(0, -1, 'B-TOP', 'https://b.test/')] },
+    { id: 3, url: 'https://c.test/', frames: [frame(0, -1, 'C-TOP', 'https://c.test/')], discarded: true },
+    { id: 4, url: 'chrome://extensions/' },
+  ];
+  // Auto-reject on, paused on one hostname: only that tab holds 1.1.2's sheet.
+  const paused = setup({ tabs, sync: { pausedDomains: ['www.paused.test'] }, session: RUNNING });
+  await paused.start();
+  await paused.emit('runtime.onInstalled', UPDATE);
+  const sheet = paused.CJLifecycle.LEGACY_SHEET_CSS;
+  assert.equal(sheet.length, 6271, "1.1.2's text is 6271 characters long");
+  assert.ok(sheet.startsWith('#cookie-consent-banner,\n#cookie-consent,\n') && sheet.endsWith(HIDE_BLOCK), 'the selectors, then its four hides');
+  assert.ok(sheet.includes(HIDE_BLOCK + '\n:root #cookie-consent-banner,'), 'the second rule repeats each selector under :root');
+  const call = (tabId) => ({ target: { tabId, allFrames: true }, css: sheet, origin: 'USER' });
+  assert.deepEqual(removals(paused), [call(1), call(1)], 'one call per insertion, on the tab marked, none on the others');
+
+  // Auto-reject off: every open web tab that is not discarded.
+  const off = setup({ tabs, sync: AUTO_REJECT_OFF, session: RUNNING });
+  await off.start();
+  await off.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual([removalsOf(off, 1).length, removalsOf(off, 2).length, removalsOf(off, 3).length, removalsOf(off, 4).length], [2, 2, 0, 0]);
+  assert.ok(removals(off).every((r) => r.css === sheet && r.origin === 'USER' && r.target.allFrames === true));
+
+  // A page whose content.js has already reported is marked, so it is cleaned too.
+  const reported = setup({ sync: AUTO_REJECT_OFF });
+  await reported.start();
+  await reported.message(READY(false), TOP);
+  await reported.emit('runtime.onInstalled', UPDATE);
+  assert.equal(removalsOf(reported, 1).length, 2);
+
+  // 1.2.0 and later added no sheet: nothing to take out, and nothing marked.
+  for (const previousVersion of ['1.2.0', '1.10.0', '1.1.3', '2.0.0']) {
+    const later = setup({ tabs, sync: AUTO_REJECT_OFF, session: RUNNING });
+    await later.start();
+    await later.emit('runtime.onInstalled', { reason: 'update', previousVersion });
+    assert.deepEqual(removals(later), [], `from ${previousVersion}`);
+  }
+  const installed = setup({ tabs, sync: AUTO_REJECT_OFF, session: RUNNING });
+  await installed.start();
+  await installed.emit('runtime.onInstalled', { reason: 'install' });
+  assert.deepEqual(removals(installed), []);
+});
+
+test('a tab where removeCSS throws is skipped; no tab record changes (PC31)', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const tabs = [
+    { id: 1, url: A_URL, frames: [frameOf(TOP, -1)] },
+    { id: 2, url: 'https://b.test/', frames: [frame(0, -1, 'B-TOP', 'https://b.test/')] },
+  ];
+  const asked = [];
+  const h = setup({ tabs, sync: AUTO_REJECT_OFF, session: RUNNING, wrap: removeFailsIn(1, asked) });
+  await h.start();
+  await h.emit('runtime.onInstalled', UPDATE);
+  assert.deepEqual(asked, [1], 'a tab that refuses is not asked again');
+  assert.equal(removalsOf(h, 2).length, 2, 'the others are cleaned');
+  assert.ok(warned(warn, /^Cookie Jar: could not take 1\.1\.2's stylesheet out of a tab/));
+  // The marks stay, taken out or not: the person reloads (PC31).
+  assert.deepEqual([flagsOf(await h.record(1)), flagsOf(await h.record(2))], [[false, true, '!'], [false, true, '!']]);
+  assert.deepEqual([h.badges(1), h.badges(2)], [['!'], ['!']]);
+  assert.equal(h.chrome._.storage.local.notices.bannersVisible, 'pending', "the update's notices are still written");
+});
+
 // A start stays fast with many tabs, and a doc without the engine's entry is no error
 // (ruling R19).
 

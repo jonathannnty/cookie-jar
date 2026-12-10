@@ -9,6 +9,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import { startServer } from './server.js';
 import {
   prepareExtension, launch, tabIdOf, readTab, waitForState, waitForSettled, developerMode, reloadExtension, copyWorkingTree,
@@ -100,6 +103,89 @@ test('update-cleanup: tabs open on 1.1.2 lose its styles, and ask for a reload w
     await waitForBadge(sw, tabId, (text) => text !== '!');
   }
   assert.equal(await sheetHides(paused), false, 'the reload took the stylesheet out');
+});
+
+// 1.1.2's stylesheet text, built as 1.1.2 built it: its CONSENT_BANNER_SELECTORS, HIDE_PROPS and
+// CONSENT_BANNER_CSS statements, evaluated from the background.js the harness extracted.
+function legacySheetText(dir) {
+  const source = fs.readFileSync(path.join(dir, 'background.js'), 'utf8');
+  const statements = [/const CONSENT_BANNER_SELECTORS = \[[\s\S]*?\r?\n\];/, /const HIDE_PROPS = .*;/, /const CONSENT_BANNER_CSS =[\s\S]*?;\r?\n/]
+    .map((pattern) => source.match(pattern)?.[0]);
+  assert.ok(statements.every(Boolean), "1.1.2's background.js holds the three statements");
+  return vm.runInNewContext(`${statements.join('\n')}\nCONSENT_BANNER_CSS`);
+}
+
+// R54: at an update, the new worker takes 1.1.2's USER-origin stylesheet out of open tabs
+// (CJLifecycle.removeLegacySheets), with no reload. removeCSS removes a sheet only when its
+// text matches the one inserted, and 1.1.2 inserted it twice per page load (tabs.onUpdated
+// and webNavigation.onCommitted), so each insertion takes a call. The control, in 1.1.2's
+// own worker: a text one byte off removes nothing, and the exact text removes the sheet.
+// That makes the final check, that the sheet is gone from a tab nobody reloaded, a proof
+// that LEGACY_SHEET_CSS is 1.1.2's text. The '!' mark still shows: the person reloads
+// when they like (PC31).
+test('legacy-sheet-removal: an update takes 1.1.2\'s stylesheet out of open tabs, and the mark stays', { timeout: 150000 }, async (t) => {
+  const dir = await prepareExtension({ ref: 'e589faf' }); // 1.1.2
+  const sheet = legacySheetText(dir);
+  const ctx = await launch({ extensionDir: dir });
+  t.after(() => ctx.close());
+  const { context } = ctx;
+  await developerMode(context);
+  assert.equal(await ctx.sw.evaluate(() => CONSENT_BANNER_CSS), sheet, 'the text built from the history is the text 1.1.2 inserts');
+  // Hosts paused in 1.1.2: there it added its stylesheet. Pages differ in URL: a tab is found by it.
+  await ctx.sw.evaluate(() => chrome.storage.sync.set({ pausedDomains: ['paused.test'] }));
+  const paused = await open(context, 'paused.test', ROOT_PAGE);
+  const control = await open(context, 'paused.test', '/plain.html');
+  await sleep(10000);
+  // Whether the sheet alone still hides a banner: 1.1.2's <style> elements go, and the probe
+  // runs in the same task, before 1.1.2's leftover script can add them again.
+  const sheetAlone = (page) => page.evaluate((block) => {
+    for (const style of document.querySelectorAll('style:not([id])')) if (style.textContent.includes(block)) style.remove();
+    const probe = document.createElement('div');
+    probe.className = 'cookie-banner';
+    document.body.append(probe);
+    const hidden = getComputedStyle(probe).display === 'none';
+    probe.remove();
+    return hidden;
+  }, HIDE_BLOCK);
+  const removeFrom = (worker, tabId, css) => worker.evaluate(
+    ({ id, text }) => chrome.scripting.removeCSS({ target: { tabId: id, allFrames: true }, css: text, origin: 'USER' }), { id: tabId, text: css });
+
+  const controlTab = await tabIdOf(ctx.sw, control);
+  assert.equal(await sheetAlone(control), true, '1.1.2 inserted its sheet');
+  for (let call = 0; call < 3; call++) await removeFrom(ctx.sw, controlTab, sheet + ' ');
+  assert.equal(await sheetAlone(control), true, 'a text one byte off removes nothing');
+  await removeFrom(ctx.sw, controlTab, sheet);
+  assert.equal(await sheetAlone(control), true, 'one call takes out one of the two insertions');
+  await removeFrom(ctx.sw, controlTab, sheet);
+  assert.equal(await sheetAlone(control), false, 'the exact text removes it');
+  assert.equal(await sheetAlone(paused), true, 'the other tab still holds the sheet');
+
+  // The update: the extension's files become the working tree's, then it reloads.
+  copyWorkingTree(dir);
+  const reloadedAt = Date.now();
+  const sw = await reloadExtension(context, ctx.sw);
+  assert.equal(await sw.evaluate(() => CJLifecycle.LEGACY_SHEET_CSS), sheet, 'LEGACY_SHEET_CSS is 1.1.2\'s text, byte for byte');
+  const tabId = await tabIdOf(sw, paused);
+
+  // Within 5 s, with no reload, no 1.1.2 <style> element and no 1.1.2 sheet is left.
+  const deadline = reloadedAt + 5000;
+  await paused.waitForFunction((block) => ![...document.querySelectorAll('style:not([id])')].some((s) => s.textContent.includes(block)),
+    HIDE_BLOCK, { polling: 100, timeout: Math.max(1, deadline - Date.now()) });
+  while (await sheetHides(paused)) {
+    assert.ok(Date.now() < deadline, "the update did not take 1.1.2's sheet out within 5 s");
+    await sleep(100);
+  }
+  assert.equal(await sheetAlone(paused), false, 'the sheet is gone from the tab nobody reloaded');
+
+  // The mark stays: only a reload clears it (PC31).
+  const record = await waitForState(sw, tabId, (tab) => tab.unknown === false && tab.needsReload === true, { timeout: 10000 });
+  await waitForBadge(sw, tabId, (text) => text === '!');
+  assert.equal(record.needsReload, true);
+  const old = record.topDocumentId;
+  await paused.reload();
+  const reloaded = await waitForState(sw, tabId, (tab) => tab.topDocumentId !== old, { timeout: 10000 });
+  assert.equal(reloaded.needsReload, false, 'a reload clears it');
+  await waitForBadge(sw, tabId, (text) => text !== '!');
 });
 
 test('reload-reinject: after a reload, an open tab stands down until its re-injected content.js reports', { timeout: 90000 }, async (t) => {
