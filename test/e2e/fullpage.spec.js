@@ -4,7 +4,9 @@
 // text. Both pages export the same format, pauses included, and import through the
 // normalisers typed input goes through: a malformed file writes nothing, and an import
 // whose pauses the worker refuses or does not answer never shows success. Options shows
-// the categories Cookie Jar always keeps as "Always kept". Pages open as tabs.
+// the categories Cookie Jar always keeps as "Always kept". The full page lists the paused
+// sites with their reason, source and expiry, and Resume ends each (F4); "Forget Cookie
+// Jar's history" asks first and keeps only the person's own choices (H10). Pages open as tabs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -647,4 +649,128 @@ test('options-reset: Reset says what it keeps, and keeps it', { timeout: 60000 }
   assert.deepEqual(await readSync('preferences'), await ctx.sw.evaluate(() => CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS)));
   assert.deepEqual(await readSync('customRules'), customRules, 'the rules, patterns and age rule are kept');
   assert.ok((await pausedSites()).includes('kept.example'), 'the pause is kept');
+});
+
+// ── Paused sites (story F4) and "Forget Cookie Jar's history" (story H10) ──
+
+const WEEK = 7 * 24 * 60 * 60 * 1000;
+// chrome.storage.local and session, read and written in the worker.
+const readLocal = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.local.get(k))[k], key);
+const writeLocal = (items) => ctx.sw.evaluate((i) => chrome.storage.local.set(i), items);
+const readSession = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.session.get(k))[k], key);
+// The person pauses the sites, as an import does.
+const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, {}), sites);
+// A site's record as the breakage rules keep it, with the cookie names kept for a report.
+const recordWith = (at, names) => ({
+  at, standDown: { lastEnd: null, cool: { R1: null, R2: null } }, banners: { lastEnd: at - WEEK, cool: { R3: null, R4: null } }, names,
+});
+
+// The site's row in the Customize view's Paused sites.
+const pausedRow = (page, site) => page.locator('.cust-paused-item', {
+  has: page.locator('.cust-domain-name', { hasText: new RegExp(`^${site.replace(/\./g, '\\.')}$`) }),
+});
+
+// A page of the site sets the tracker _fbp, as its own scripts would; resolves once Cookie
+// Jar has deleted it, failing after 10 s.
+async function trackerGoes(t, site) {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url(site, '/plain.html'));
+  await page.evaluate(() => { document.cookie = '_fbp=fb.1.1.1; path=/; max-age=31536000'; });
+  await page.waitForFunction(() => !document.cookie.split('; ').some((c) => c.startsWith('_fbp=')), null, { polling: 100, timeout: 10000 });
+}
+
+test('paused-list: a site paused by the person and one paused automatically show their reason, source and expiry; Resume on each removes it, and a tracker set there afterwards goes within 10 s', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume(['mine.test', 'auto.test', 'again.test']), removeSync('customRules')]));
+  const now = Date.now();
+  const until = now + WEEK;
+  await pause(['mine.test']);
+  await writeLocal({
+    autoPauses: {
+      'auto.test': { standDown: { reason: 'auto-reloads', since: now, until } },
+      'again.test': { banners: { reason: 'auto-banner-loop', since: now, until: null, repeat: true } },
+    },
+    breakage: { 'again.test': recordWith(now, ['<b>x</b>', '_fbp']) },
+  });
+  await writeSync({ customRules: { domains: [{ domain: 'mine.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openRules(t);
+  const mine = pausedRow(page, 'mine.test');
+  const auto = pausedRow(page, 'auto.test');
+  const again = pausedRow(page, 'again.test');
+  await Promise.all([mine.waitFor(), auto.waitFor(), again.waitFor()]);
+
+  // The reason, who paused it, and its end: none for the person's own, the day and time for
+  // the automatic one, and "breaks repeatedly" for a repeat, with the names kept for a report.
+  const end = await page.evaluate((u) => CookieJarStatus.clock(u, Date.now()), until);
+  assert.deepEqual(await mine.locator('.cust-paused-reason').allTextContents(), ['You Paused on mine.test']);
+  assert.deepEqual(await auto.locator('.cust-paused-reason').allTextContents(),
+    [`Automatic This site broke while Cookie Jar was on: page reloaded repeatedly · until ${end}`]);
+  assert.deepEqual(await again.locator('.cust-paused-reason').allTextContents(),
+    ['Automatic Banner handling off here: banner kept returning · breaks repeatedly']);
+  assert.equal(await again.locator('.cust-domain-hint').textContent(), 'Cookie names kept for a report: <b>x</b>, _fbp');
+  assert.equal(await again.locator('b').count(), 0, 'a stored name shows as text');
+  assert.deepEqual(await mine.locator('button').allTextContents(), ['Resume']);
+  assert.deepEqual(await again.locator('button').allTextContents(), ['Resume', 'Copy report']);
+  // The per-site rule of the paused site is not applied while it is paused (G8).
+  const rule = page.locator('.cust-domain-item', { hasText: 'mine.test' });
+  assert.equal(await rule.locator('.cust-domain-paused').textContent(), 'not applied while paused');
+
+  await mine.getByRole('button', { name: 'Resume' }).click();
+  await mine.waitFor({ state: 'detached' });
+  await auto.getByRole('button', { name: 'Resume' }).click();
+  await auto.waitFor({ state: 'detached' });
+  assert.equal((await pausedSites()).includes('mine.test'), false, 'the person\'s pause is gone');
+  assert.equal((await readLocal('autoPauses'))['auto.test'], undefined, 'the automatic pause is gone');
+  await rule.locator('.cust-domain-paused').waitFor({ state: 'detached' });
+  await trackerGoes(t, 'mine.test');
+  await trackerGoes(t, 'auto.test');
+});
+
+test('forget-history: Forget asks first and says what it cleared and kept; all stats, diagnostics and automatic pauses are gone, and the person\'s own pause remains', { timeout: 90000 }, async (t) => {
+  t.after(() => resume(['kept.test', 'forgot.test']));
+  // Cookie Jar deletes the trackers of a page: its stats, category counts included, and the
+  // tab's diagnostics are stored. The tab stays open, so its diagnostics are kept.
+  const trackers = await ctx.context.newPage();
+  t.after(() => trackers.close());
+  await trackers.goto(server.url('forgot.test', '/trackers.html'));
+  const tabId = await tabIdOf(ctx.sw, trackers);
+  await until('the stats and the tab\'s diagnostics of forgot.test are stored', async () => {
+    const [stats, diagnostics] = await Promise.all([readLocal('stats'), readSession('diagnostics')]);
+    return Boolean(stats?.today?.bySite?.['forgot.test']) && Boolean(diagnostics?.[tabId]?.names?.length);
+  }, 20000);
+  assert.ok(Object.values((await readLocal('stats')).days).some((day) => Object.keys(day.byCategory).length > 0), 'the stats count by category');
+  // An automatic pause, and the person's own.
+  const now = Date.now();
+  await writeLocal({ autoPauses: { 'forgot.test': { standDown: { reason: 'auto-reloads', since: now, until: now + WEEK } } } });
+  await pause(['kept.test']);
+  const page = await openRules(t);
+  await Promise.all([pausedRow(page, 'forgot.test').waitFor(), pausedRow(page, 'kept.test').waitFor()]);
+
+  const asked = new Promise((resolve) => {
+    page.once('dialog', async (dialog) => {
+      resolve(dialog.message());
+      await dialog.accept();
+    });
+  });
+  await page.click('#custForget');
+  assert.equal(await asked, "Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.");
+  const status = page.locator('#custForgetStatus');
+  await page.waitForFunction(() => document.getElementById('custForgetStatus').textContent !== '');
+  assert.equal(await status.textContent(),
+    'Cleared statistics, diagnostics, automatic pauses and answered-banner records. Kept your paused sites, your rules and the sites where you answer banners yourself.');
+  await pausedRow(page, 'forgot.test').waitFor({ state: 'detached' });
+  assert.equal(await pausedRow(page, 'kept.test').count(), 1, 'the person\'s pause still shows');
+
+  // Gone, and still gone once every write that was waiting would have come.
+  for (const wait of [0, 7000]) {
+    await sleep(wait);
+    assert.deepEqual({
+      stats: await readLocal('stats'),
+      incognitoStats: await readSession('incognitoStats'),
+      diagnostics: await readSession('diagnostics'),
+      autoPauses: await readLocal('autoPauses'),
+      breakage: await readLocal('breakage'),
+    }, { stats: undefined, incognitoStats: undefined, diagnostics: undefined, autoPauses: undefined, breakage: undefined }, `after ${wait} ms`);
+  }
+  assert.ok((await pausedSites()).includes('kept.test'), 'the person\'s own pause remains');
 });

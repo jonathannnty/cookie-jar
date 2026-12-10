@@ -613,6 +613,9 @@ let customizeVisible = false;
 const noRules = () => ({ domains: [], maxAgeDays: null, blockedPatterns: [] });
 // The stored per-site rules as last read or written; the Customize view shows them.
 let customRules = noRules();
+// The sites whose per-site rules are not applied now (G8): paused by the person, or
+// standing down automatically, as the Paused sites section last read them (renderPaused).
+let pausedNow = new Set();
 
 const PATTERN_PRESETS = [
   { pattern: '_ga*',   label: 'Google Analytics',         why: 'Tracks sessions, page views, and events on sites using GA4' },
@@ -711,7 +714,8 @@ function renderCustomPatterns() {
   }));
 }
 
-// Each rule: its site, as text, and a chip per category it can decide.
+// Each rule: its site, as text, and a chip per category it can decide; on a paused site,
+// that it is not applied while paused (G8).
 function renderDomainList() {
   const container = document.getElementById('custDomainList');
   if (!container) return;
@@ -736,8 +740,9 @@ function renderDomainList() {
       }));
       return chip;
     });
+    const paused = pausedNow.has(rule.domain) ? [make('span', { className: 'cust-domain-paused', textContent: 'not applied while paused' })] : [];
     return make('div', { className: 'cust-domain-item' },
-      make('div', { className: 'cust-domain-header' }, make('span', { className: 'cust-domain-name', textContent: rule.domain }), remove),
+      make('div', { className: 'cust-domain-header' }, make('span', { className: 'cust-domain-name', textContent: rule.domain }), ...paused, remove),
       make('div', { className: 'cust-domain-cats' }, ...chips),
       make('p', { className: 'cust-domain-hint', textContent: 'Tap a category to cycle: allow (green) → block (red) → inherit global' }));
   }));
@@ -755,6 +760,7 @@ function renderCustomize() {
   renderCustomPatterns();
   renderDomainList();
   updateCustRuleCount();
+  renderPaused();
 }
 
 // A rule is kept for a site (eTLD+1): scheme, path, port and subdomains are dropped.
@@ -809,13 +815,133 @@ custPatternInput?.addEventListener('input', () => showMessage('custPatternError'
 
 loadCustomRules();
 
+// ── Paused sites (F4, G1, G8) ──────────────────────────
+// Every site where Cookie Jar stands down or holds still outside incognito (GET_PAUSES
+// {detail}; the full page never opens in incognito): each reason with its source, its end
+// and "not synced" where sync was full, and what the person can do. Resume ends their
+// pause and the automatic ones; Turn back on ends their banners-off; a hold has no button
+// (G1). A site marked "breaks repeatedly" lists the cookie names kept for a report, with
+// Copy report. Every stored string is set as text (H11).
+const custPausedList = document.getElementById('custPausedList');
+// Each read's token, so a reply a later read overtook is dropped; and the next re-read, at
+// the next end shown.
+let pausedRead = 0;
+let pausedTimer = null;
+
+// A reason: who or what (You, Automatic, Hold), its words, then its marks.
+const reasonLine = (source, text, ...marks) => make('li', { className: 'cust-paused-reason' },
+  make('span', { className: 'cust-paused-source', textContent: source }), ' ', [text, ...marks.filter(Boolean)].join(' · '));
+
+function pausedReasons(entry, now) {
+  const until = (end) => (typeof end === 'number' ? `until ${CookieJarStatus.clock(end, now)}` : '');
+  const lines = [];
+  if (entry.you) lines.push(reasonLine('You', CookieJarStatus.text('paused-by-you', { site: entry.site }), entry.synced ? '' : 'not synced'));
+  for (const pause of entry.auto) {
+    lines.push(reasonLine('Automatic', CookieJarStatus.text(pause.reason, {}), pause.repeat ? 'breaks repeatedly' : until(pause.until)));
+  }
+  for (const hold of entry.holds) {
+    lines.push(hold.kind === 'signin' ? reasonLine('Hold', CookieJarStatus.text('signin-hold', { until: hold.until, now }))
+      : reasonLine('Hold', CookieJarStatus.text('live-session', {}), until(hold.until)));
+  }
+  if (entry.bannersOff) lines.push(reasonLine('You', CookieJarStatus.text('site-banners-off-by-you', {}), entry.bannersSynced ? '' : 'not synced'));
+  return lines;
+}
+
+// Resume or Turn back on, then the list again; a change the worker did not make says so.
+async function pausedAction(msg) {
+  let reply = null;
+  try { reply = await chrome.runtime.sendMessage(msg); } catch { /* no answer */ }
+  showMessage('custPausedError', reply?.ok ? '' : NOT_SAVED);
+  renderPaused();
+}
+
+// The site's report, with the names kept for it, on the clipboard.
+async function copyReport(entry, button) {
+  const names = entry.names.map((name) => ({ name, at: null }));
+  const text = CookieJarReport.buildText({ events: [], counts: [], names }, {
+    site: entry.site, includeSite: true, version: chrome.runtime.getManifest().version,
+    whatHappened: 'This site breaks repeatedly while Cookie Jar is on', includeNames: true,
+  });
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = 'Copied';
+  } catch {
+    showMessage('custPausedError', 'The report could not be copied. Try again.');
+  }
+}
+
+function pausedRow(entry, now) {
+  const buttons = [];
+  const button = (label, onClick) => {
+    const b = make('button', { className: 'cust-add-btn cust-paused-btn', textContent: label });
+    b.addEventListener('click', () => onClick(b));
+    buttons.push(b);
+  };
+  if (entry.you || entry.auto.length) button('Resume', () => pausedAction({ type: 'RESUME_SITE', site: entry.site, incognito: false }));
+  if (entry.bannersOff) {
+    button('Turn back on', () => pausedAction({ type: 'TURN_BACK_ON', site: entry.site, incognito: false, reason: 'site-banners-off-by-you' }));
+  }
+  if (Array.isArray(entry.names)) button('Copy report', (b) => copyReport(entry, b));
+  const parts = [
+    make('div', { className: 'cust-domain-header' },
+      make('span', { className: 'cust-domain-name', textContent: entry.site }), make('span', { className: 'cust-paused-actions' }, ...buttons)),
+    make('ul', { className: 'cust-paused-reasons' }, ...pausedReasons(entry, now)),
+  ];
+  if (Array.isArray(entry.names)) {
+    parts.push(make('p', { className: 'cust-domain-hint', textContent: `Cookie names kept for a report: ${entry.names.join(', ') || 'none'}` }));
+  }
+  return make('div', { className: 'cust-paused-item' }, ...parts);
+}
+
+// Reads the list, shows it, and marks the per-site rules of the paused sites (G8). A read
+// that works takes away the message of one that did not.
+const PAUSED_UNREAD = 'The paused sites could not be read. Try again.';
+async function renderPaused() {
+  const read = ++pausedRead;
+  let reply = null;
+  try { reply = await chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false, detail: true }); } catch { /* no answer */ }
+  if (read !== pausedRead || !custPausedList) return;
+  if (!Array.isArray(reply?.sites)) {
+    showMessage('custPausedError', PAUSED_UNREAD);
+    return;
+  }
+  if (document.getElementById('custPausedError')?.textContent === PAUSED_UNREAD) showMessage('custPausedError', '');
+  const now = Date.now();
+  pausedNow = new Set(reply.sites.filter((e) => e.you || e.auto.some((p) => p.kind === 'standDown')).map((e) => e.site));
+  custPausedList.replaceChildren(...(reply.sites.length ? reply.sites.map((entry) => pausedRow(entry, now))
+    : [make('p', { className: 'cust-domain-hint', textContent: 'No paused sites.' })]));
+  renderDomainList();
+  clearTimeout(pausedTimer);
+  const ends = reply.sites.flatMap((e) => [...e.auto, ...e.holds].map((p) => p.until)).filter((t) => typeof t === 'number' && t > now);
+  if (ends.length) pausedTimer = setTimeout(() => { if (customizeVisible) renderPaused(); }, Math.min(Math.min(...ends) - now + 1000, 2 ** 31 - 1));
+}
+
+// ── Forget Cookie Jar's history (H10) ──────────────────
+// Asks first; then says what went and what stayed.
+const HISTORY_FORGOTTEN = 'Cleared statistics, diagnostics, automatic pauses and answered-banner records. Kept your paused sites, your rules and the sites where you answer banners yourself.';
+document.getElementById('custForget')?.addEventListener('click', async () => {
+  if (!confirm("Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.")) return;
+  let reply = null;
+  try { reply = await chrome.runtime.sendMessage({ type: 'FORGET_HISTORY' }); } catch { /* no answer */ }
+  const status = document.getElementById('custForgetStatus');
+  if (status) {
+    status.textContent = reply?.ok ? HISTORY_FORGOTTEN : "Cookie Jar's history could not be cleared. Try again.";
+    status.scrollIntoView({ block: 'nearest' });
+  }
+  renderPaused();
+});
+
 // A change made elsewhere (the popup, Options, another device by sync) shows at once: the
-// rows, and the per-site rules with their count. The pauses do not show here; a change to
-// them renders the page again.
+// rows, and the per-site rules with their count and the paused sites (renderCustomize).
 CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], async () => {
   renderRows();
   await loadCustomRules();
   if (customizeVisible) renderCustomize();
+});
+// So does any other change to the paused sites: a pause kept while sync was full, an
+// automatic one, a site's record, a sign-in hold, a call.
+CookieJarSettings.follow(['pausedDomains', 'unsyncedPauses', 'unsyncedBannersOff', 'autoPauses', 'breakage', 'holds', 'holdSuppress', 'live'], () => {
+  if (customizeVisible) renderPaused();
 });
 
 // ── Contact form ───────────────────────────────────────
