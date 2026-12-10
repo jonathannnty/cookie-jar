@@ -801,8 +801,8 @@ body {
   display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: 20px;
   background: rgba(102,87,71,0.12); font-weight: 600; font-size: 0.9em;
 }
+/* Rendered while empty: it is a live region, so what it then says is announced. */
 .cust-forget-status { margin: 8px 0 0; }
-.cust-forget-status:empty { display: none; }
 .cust-domain-name { font-size: clamp(11px, 1.1vw, 14px); font-weight: 600; color: #665747; }
 .cust-remove-btn {
   background: none; border: none; color: #b09080;

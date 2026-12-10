@@ -941,6 +941,11 @@ test('forget-history: Forget asks first and says what it cleared and kept; all s
   await pause(['kept.test']);
   const page = await openRules(t);
   await Promise.all([pausedRow(page, 'forgot.test').waitFor(), pausedRow(page, 'kept.test').waitFor()]);
+  // The result's live region is rendered while empty, so that what it then says is announced.
+  assert.deepEqual(await page.evaluate(() => {
+    const el = document.getElementById('custForgetStatus');
+    return [el.textContent, el.getAttribute('role'), getComputedStyle(el).display];
+  }), ['', 'status', 'block'], 'the empty status is rendered');
 
   const asked = new Promise((resolve) => {
     page.once('dialog', async (dialog) => {
