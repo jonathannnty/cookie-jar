@@ -227,9 +227,10 @@ test('GET_PAUSES detail: one entry per site with every reason, expiry, holds, ba
       { ...NOTHING, site: 'you.test', you: true },
     ],
   });
-  // Without detail, the reply is Phase 1's; a content script gets no detail.
+  // Without detail, the reply is Phase 1's; a content script gets no reply at all.
   assert.deepEqual(await h.message({ type: 'GET_PAUSES', incognito: false }), { sites: ['both.test', 'unsynced.test', 'you.test'], unsynced: ['unsynced.test'] });
-  assert.equal(await h.message({ type: 'GET_PAUSES', incognito: false, detail: true }, h.sender(1)), null);
+  assert.equal(await h.message({ type: 'GET_PAUSES', incognito: false, detail: true }, h.sender(1)), undefined);
+  assert.equal(await h.message({ type: 'GET_PAUSES', incognito: false }, h.sender(1)), undefined);
 
   // Two hours on: brief.test's pause has run out and no tab relies on it, the sign-in hold has
   // ended, and the call, heard from no more, has ended too. They leave the list.
@@ -332,9 +333,9 @@ test('FORGET_HISTORY clears stats, diagnostics, automatic pauses, breakage and a
   await h.clock.advance(10 * SEC);
   assert.deepEqual(forgottenHeld(h.storage()), { local: [], session: [] });
 
-  // Only Cookie Jar's own pages may ask: a content script's Forget removes nothing.
+  // Only Cookie Jar's own pages may ask: a content script's Forget gets no reply, and removes nothing.
   h.chrome._.storage.local.stats = plain(S.add(S.empty(h.clock.now()), { category: 'tracking', site: B }, h.clock.now()));
-  assert.deepEqual(await h.message({ type: 'FORGET_HISTORY' }, h.sender(1)), { ok: false });
+  assert.equal(await h.message({ type: 'FORGET_HISTORY' }, h.sender(1)), undefined);
   assert.ok(h.chrome._.storage.local.stats, 'nothing removed');
 });
 

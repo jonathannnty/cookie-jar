@@ -11,6 +11,9 @@ import { loadBackground, loadScripts, ROOT } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 // Values from the vm are copied into this realm before deepEqual.
 const plain = (value) => structuredClone(value);
 // Lets every queued promise chain finish.
@@ -87,7 +90,7 @@ function setup({
     },
     // A popup message through background.js's listener; resolves with its reply.
     async message(msg) {
-      const reply = await chrome._.emit('runtime.onMessage', msg, {});
+      const reply = await chrome._.emit('runtime.onMessage', msg, POPUP);
       await flush();
       return plain(reply);
     },
@@ -347,7 +350,7 @@ test('a pause queued before a batch starts holds the site\'s cookies, even behin
   await h.clock.advance(4000);
   let release;
   h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; })); // a slow write
-  const paused = h.bg.get('CJMessages').handle({ type: 'PAUSE_SITE', tabId: 1 }, {}); // queued behind it
+  const paused = h.bg.get('CJMessages').handle({ type: 'PAUSE_SITE', tabId: 1 }, POPUP); // queued behind it
   await h.clock.advance(1000); // the batch starts while the pause waits
   release();
   assert.deepEqual(plain(await paused), { site: 'shop.com', synced: true });

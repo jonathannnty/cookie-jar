@@ -26,8 +26,8 @@ after(async () => {
 });
 
 // PAUSE_SITE and RESUME_SITE, sent from inside the worker.
-const pause = (tabId) => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, {}), tabId);
-const resume = (site) => ctx.sw.evaluate((s) => CJMessages.handle({ type: 'RESUME_SITE', site: s, incognito: false }, {}), site);
+const pause = (tabId) => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, { url: chrome.runtime.getURL('popup/popup.html') }), tabId);
+const resume = (site) => ctx.sw.evaluate((s) => CJMessages.handle({ type: 'RESUME_SITE', site: s, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }), site);
 
 // The tab record as CJTabs reads it in the worker.
 const recordOf = (tabId) => ctx.sw.evaluate((id) => CJTabs.getTab(id), tabId);

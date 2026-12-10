@@ -27,9 +27,9 @@ after(async () => {
 const YEAR = 60 * 60 * 24 * 365;
 
 // PAUSE_SITE and RESUME_SITE, sent from inside the worker.
-const pause = (tabId) => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, {}), tabId);
+const pause = (tabId) => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, { url: chrome.runtime.getURL('popup/popup.html') }), tabId);
 const resume = (tabId, site) => ctx.sw.evaluate(
-  ([id, s]) => CJMessages.handle({ type: 'RESUME_SITE', tabId: id, site: s, incognito: false }, {}), [tabId, site],
+  ([id, s]) => CJMessages.handle({ type: 'RESUME_SITE', tabId: id, site: s, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }), [tabId, site],
 );
 
 // "Run on local development sites", saved as Options saves it.

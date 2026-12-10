@@ -4,6 +4,9 @@ import { loadScripts, loadBackground } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 const { CookieJarStore } = loadScripts(['utils/store.js'], {}, ['CookieJarStore']);
 
 test('200 interleaved read-modify-write tasks end at 200', async () => {
@@ -49,7 +52,7 @@ test('200 interleaved hold, pause and stats events lose no update', async () => 
         frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
       }));
     } else if (kindOf(i) === 'pause') {
-      pending.push(chrome._.emit('runtime.onMessage', { type: 'PAUSE_SITE', tabId: i + 1 }, {}));
+      pending.push(chrome._.emit('runtime.onMessage', { type: 'PAUSE_SITE', tabId: i + 1 }, POPUP));
     } else {
       CJStats.add('0', [{ category: 'tracking', site: site(i) }]);
     }

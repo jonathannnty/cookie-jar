@@ -272,8 +272,8 @@ test("error-page-title: on the error page of a load of a paused site, the title 
   await page.goto(server.url('quire.test', '/plain.html'));
   const tabId = await tabIdOf(ctx.sw, page);
   await waitForState(ctx.sw, tabId, (tab) => tab.topSite === 'quire.test', { timeout: 10 * SEC });
-  const paused = await ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, {}), tabId);
-  t.after(() => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'RESUME_SITE', tabId: id, site: 'quire.test', incognito: false }, {}), tabId));
+  const paused = await ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, { url: chrome.runtime.getURL('popup/popup.html') }), tabId);
+  t.after(() => ctx.sw.evaluate((id) => CJMessages.handle({ type: 'RESUME_SITE', tabId: id, site: 'quire.test', incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }), tabId));
   assert.deepEqual(paused, { site: 'quire.test', synced: true });
   // Should this wait fail, it says whether the tab was in front, what the policy decided and
   // what the tab did.

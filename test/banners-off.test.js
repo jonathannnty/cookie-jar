@@ -301,16 +301,17 @@ test("CHOOSE_AGAIN answers only Cookie Jar's own pages, for the tab's own site: 
   await h.open(1, A_URL);
   await h.open(2, 'chrome://newtab/');
   const all = h.cookieNames();
-  for (const [msg, sender, why] of [
-    [{ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }, h.sender(1), 'from the page itself'],
-    [{ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }, {}, 'from no page'],
-    [{ type: 'CHOOSE_AGAIN', site: 'b.test', tabId: 1 }, POPUP, 'for a site the tab is not on'],
-    [{ type: 'CHOOSE_AGAIN', tabId: 1 }, POPUP, 'for no site'],
-    [{ type: 'CHOOSE_AGAIN', site: A }, POPUP, 'for no tab'],
-    [{ type: 'CHOOSE_AGAIN', site: A, tabId: 99 }, POPUP, 'for a tab that is gone'],
-    [{ type: 'CHOOSE_AGAIN', site: 'newtab', tabId: 2 }, POPUP, 'on a page that is not on the web'],
+  // Not from one of Cookie Jar's own pages: no reply at all (CJMessages.handle). From one, {ok: false}.
+  for (const [msg, sender, reply, why] of [
+    [{ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }, h.sender(1), undefined, 'from the page itself'],
+    [{ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }, {}, undefined, 'from no page'],
+    [{ type: 'CHOOSE_AGAIN', site: 'b.test', tabId: 1 }, POPUP, { ok: false }, 'for a site the tab is not on'],
+    [{ type: 'CHOOSE_AGAIN', tabId: 1 }, POPUP, { ok: false }, 'for no site'],
+    [{ type: 'CHOOSE_AGAIN', site: A }, POPUP, { ok: false }, 'for no tab'],
+    [{ type: 'CHOOSE_AGAIN', site: A, tabId: 99 }, POPUP, { ok: false }, 'for a tab that is gone'],
+    [{ type: 'CHOOSE_AGAIN', site: 'newtab', tabId: 2 }, POPUP, { ok: false }, 'on a page that is not on the web'],
   ]) {
-    assert.deepEqual(await h.message(msg, sender), { ok: false }, why);
+    assert.deepEqual(await h.message(msg, sender), reply, why);
   }
   assert.deepEqual(h.cookieNames(), all);
   assert.equal(h.sync().bannersOffSites, undefined);
@@ -375,9 +376,9 @@ test('a banners-off site is site-banners-off-by-you with Turn back on, and the e
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site: A, incognito: false, reason: TURN }), { ok: true });
   assert.deepEqual(lists(), [['c.test'], [], [A, 'c.test'], []]);
 
-  // A page cannot turn it back on, nor can a message with no site; nothing changes.
+  // A page cannot turn it back on (it gets no reply), nor can a message with no site; nothing changes.
   await h.chrome.storage.sync.set({ bannersOffSites: [A, 'c.test'] });
-  assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: TURN }, h.sender(1)), { ok: false });
+  assert.equal(await h.message({ type: 'TURN_BACK_ON', tabId: 1, reason: TURN }, h.sender(1)), undefined);
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', site: '*', incognito: false, reason: TURN }), { ok: false });
   assert.deepEqual(await h.message({ type: 'TURN_BACK_ON', tabId: 99, reason: TURN }), { ok: false });
   assert.deepEqual(h.sync().bannersOffSites, [A, 'c.test']);
@@ -646,8 +647,8 @@ test('Choose again never runs by itself', async () => {
   h.chrome._.removeWindow(2);
   await h.emit('windows.onRemoved', 2);
   await h.status(1);
-  // A page cannot make it run: its CHOOSE_AGAIN is refused.
-  assert.deepEqual(await h.message({ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }, h.sender(1)), { ok: false });
+  // A page cannot make it run: its CHOOSE_AGAIN gets no reply.
+  assert.equal(await h.message({ type: 'CHOOSE_AGAIN', site: A, tabId: 1 }, h.sender(1)), undefined);
   assert.deepEqual(h.cookieNames(), ['OptanonConsent@.a.test:0', 'cc_cookie@a.test:0']);
   assert.deepEqual(h.sync().bannersOffSites, ['other.test']);
   assert.deepEqual(h.local().answered[A], { platform: 'truyo', at: T0 });

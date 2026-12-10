@@ -13,6 +13,9 @@ import { loadBackground, loadScripts } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 const HOUR = 3600000;
 const ENGINE_STYLE_IDS = ['autoconsent-css-rules', 'autoconsent-prehide'];
 const SHOP = 'https://www.shop.com/cart';
@@ -66,7 +69,7 @@ function setup({ tabs = [{ id: 1, url: SHOP }], sync = {}, session = {} } = {}) 
     get CJPolicy() { return bg.get('CJPolicy'); },
     // A message through background.js's listener, from the popup or with an engine
     // message's sender; resolves with its reply (an engine message gets none).
-    async message(msg, sender = {}) {
+    async message(msg, sender = POPUP) {
       const reply = await chrome._.emit('runtime.onMessage', msg, sender);
       await flush();
       return plain(reply);
@@ -102,7 +105,7 @@ function setup({ tabs = [{ id: 1, url: SHOP }], sync = {}, session = {} } = {}) 
 // msg from the popup: its reply, with local `snoozeUntil` as it stood when the reply came;
 // or 'no reply' if none has come within 1 s.
 function replyWithin(h, msg) {
-  const replied = h.chrome._.emit('runtime.onMessage', msg, {})
+  const replied = h.chrome._.emit('runtime.onMessage', msg, POPUP)
     .then((reply) => ({ reply: plain(reply), stored: h.chrome._.storage.local.snoozeUntil }));
   const none = new Promise((resolve) => { setTimeout(resolve, 1000, 'no reply').unref(); });
   return Promise.race([replied, none]);

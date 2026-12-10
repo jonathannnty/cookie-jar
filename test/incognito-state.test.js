@@ -9,6 +9,9 @@ import { loadBackground } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 const plain = (value) => (value === undefined ? undefined : structuredClone(value));
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -34,7 +37,7 @@ test('incognito holds and suppressions are purged when the last incognito window
       frameType: 'outermost_frame', transitionType: 'link', transitionQualifiers: [],
     });
   };
-  const turnBackOn = async (tabId) => plain(await chrome._.emit('runtime.onMessage', { type: 'TURN_BACK_ON', tabId, reason: 'signin-hold' }, {}));
+  const turnBackOn = async (tabId) => plain(await chrome._.emit('runtime.onMessage', { type: 'TURN_BACK_ON', tabId, reason: 'signin-hold' }, POPUP));
 
   // In each store, a site held and a site turned back on.
   for (const [tabId, held, suppressed] of [[1, 'r1.test', 'r2.test'], [2, 'i1.test', 'i2.test'], [3, 'i3.test', 'i4.test']]) {
@@ -254,7 +257,6 @@ test('incognito answered records, banners-off choices and lifts go with the last
   bg.get('CJState').now = clock.now;
   const CJBannersOff = bg.get('CJBannersOff');
   const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
-  const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
 
   // Each tab's page loads, and the engine in it answers a Truyo banner.
   for (const { id, url } of tabs) {
@@ -496,7 +498,6 @@ test('an incognito tab makes no report draft, a draft marked incognito goes with
   const bg = loadBackground({ chrome, clock });
   bg.get('CJState').now = clock.now;
   const emit = async (event, ...args) => { await chrome._.emit(event, ...args); await flush(); };
-  const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
   const message = async (msg) => {
     const reply = await chrome._.emit('runtime.onMessage', msg, POPUP);
     await flush();

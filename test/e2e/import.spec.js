@@ -37,10 +37,10 @@ const removeSync = (keys) => ctx.sw.evaluate((k) => chrome.storage.sync.remove(k
 const resetPrefs = () => ctx.sw.evaluate(() => chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS }));
 
 // The sites paused outside incognito, as the worker lists them; a pause and a resume of each.
-const pausedSites = () => ctx.sw.evaluate(async () => (await CJMessages.handle({ type: 'GET_PAUSES', incognito: false }, {})).sites);
-const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, {}), sites);
+const pausedSites = () => ctx.sw.evaluate(async () => (await CJMessages.handle({ type: 'GET_PAUSES', incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') })).sites);
+const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
 const resume = (sites) => ctx.sw.evaluate(
-  (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, {}))),
+  (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }))),
   sites,
 );
 

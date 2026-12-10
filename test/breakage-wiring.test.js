@@ -112,7 +112,7 @@ function setup({ tabs = [{ id: 1, url: START }], sync = {}, local = {}, session 
       await flush();
     },
     // A message through background.js's listener; resolves with its reply.
-    async message(msg, sender = {}) {
+    async message(msg, sender = POPUP) {
       const reply = await chrome._.emit('runtime.onMessage', msg, sender);
       await flush();
       return plain(reply);
@@ -599,9 +599,9 @@ test("RESET_SITE refuses a content script's message, and a tab whose site has no
   await h.commit(3, 'https://c.test/');
   const all = h.cookieNames();
   // A page's content script (its sender.url is the page's), a sender with no url, and
-  // another origin's page: refused, though tab 1's site offers clear-and-reload.
+  // another origin's page: no reply (CJMessages.handle), though tab 1's site offers clear-and-reload.
   for (const sender of [h.sender(1), h.sender(2), {}, { url: 'https://evil.test/chrome-extension://cookiejar-test/' }]) {
-    assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 1 }, sender), { ok: false }, JSON.stringify(sender.url));
+    assert.equal(await h.message({ type: 'RESET_SITE', tabId: 1 }, sender), undefined, JSON.stringify(sender.url));
   }
   // From the popup: B's automatic pause offers no clear-and-reload, and C has none.
   assert.deepEqual(await h.message({ type: 'RESET_SITE', tabId: 2 }, POPUP), { ok: false });

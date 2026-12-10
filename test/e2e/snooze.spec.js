@@ -35,7 +35,7 @@ after(async () => {
 // local.snoozeUntil as stored, or undefined.
 const storedUntil = () => ctx.sw.evaluate(async () => (await chrome.storage.local.get('snoozeUntil')).snoozeUntil);
 // UNSNOOZE, sent from inside the worker: no scenario leaves a snooze to the next.
-const unsnooze = () => ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, {}));
+const unsnooze = () => ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, { url: chrome.runtime.getURL('popup/popup.html') }));
 
 // An end time as the popup shows it (CookieJarStatus.clock), as a RegExp source: "HH:MM"
 // on this machine's clock, after the weekday when it falls on another day.

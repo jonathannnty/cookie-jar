@@ -46,9 +46,9 @@ const defaultPrefs = () => ctx.sw.evaluate(() => CookiePrefs.DEFAULT_PREFS);
 const resetPrefs = () => ctx.sw.evaluate(() => chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS }));
 
 // The sites paused outside incognito, as the worker lists them; a resume of each.
-const pausedSites = () => ctx.sw.evaluate(async () => (await CJMessages.handle({ type: 'GET_PAUSES', incognito: false }, {})).sites);
+const pausedSites = () => ctx.sw.evaluate(async () => (await CJMessages.handle({ type: 'GET_PAUSES', incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') })).sites);
 const resume = (sites) => ctx.sw.evaluate(
-  (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, {}))),
+  (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }))),
   sites,
 );
 
@@ -482,7 +482,7 @@ test('fullpage-stats: the panel reads the counters, websites for today only, and
 });
 
 test('fullpage-export: the full page exports Options\' format, the user\'s pauses included', { timeout: 60000 }, async (t) => {
-  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['exported.example'], mode: 'merge' }, {}));
+  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['exported.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
   t.after(() => resume(['exported.example']));
   const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html');
   await fullPage.click('#btnSettings');
@@ -708,7 +708,7 @@ test('options-reset: Reset says what it keeps, and keeps it', { timeout: 60000 }
   const defaults = await defaultPrefs();
   const customRules = { domains: [{ domain: 'kept.example', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['_ga*'] };
   await writeSync({ preferences: { ...defaults, mode: 'advanced', simple: { ...defaults.simple, functional: false } }, customRules });
-  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['kept.example'], mode: 'merge' }, {}));
+  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['kept.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
   const page = await openExtensionPage(t, 'options/options.html');
   await page.locator('#modeAdvancedCard.selected').waitFor();
   const asked = new Promise((resolve) => {
@@ -733,7 +733,7 @@ const readLocal = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.lo
 const writeLocal = (items) => ctx.sw.evaluate((i) => chrome.storage.local.set(i), items);
 const readSession = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.session.get(k))[k], key);
 // The person pauses the sites, as an import does.
-const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, {}), sites);
+const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
 // A site's record as the breakage rules keep it, with the cookie names kept for a report.
 const recordWith = (at, names) => ({
   at, standDown: { lastEnd: null, cool: { R1: null, R2: null } }, banners: { lastEnd: at - WEEK, cool: { R3: null, R4: null } }, names,

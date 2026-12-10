@@ -65,7 +65,7 @@ const setNotices = (notices) => ctx.sw.evaluate((n) => chrome.storage.local.set(
 const getNotices = () => ctx.sw.evaluate(async () => (await chrome.storage.local.get('notices')).notices);
 
 const pausedSites = () => ctx.sw.evaluate(async () => (await chrome.storage.sync.get('pausedSites')).pausedSites || []);
-const resume = (site) => ctx.sw.evaluate((s) => CJMessages.handle({ type: 'RESUME_SITE', site: s, incognito: false }, {}), site);
+const resume = (site) => ctx.sw.evaluate((s) => CJMessages.handle({ type: 'RESUME_SITE', site: s, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }), site);
 const prefs = () => ctx.sw.evaluate(async () => CookiePrefs.mergePrefs((await chrome.storage.sync.get('preferences')).preferences));
 const setPrefs = (over) => ctx.sw.evaluate(async (o) => {
   const { preferences } = await chrome.storage.sync.get('preferences');
@@ -495,7 +495,7 @@ test('popup-follows: preferences stored elsewhere show in the open popup within 
 });
 
 test('popup-follows: a pause or resume synced in from another device, and a snooze, show in the open popup\'s status', { timeout: 90000 }, async (t) => {
-  t.after(() => Promise.all([resume('follow.test'), ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, {}))]));
+  t.after(() => Promise.all([resume('follow.test'), ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, { url: chrome.runtime.getURL('popup/popup.html') }))]));
   const { page } = await openPage(t, 'follow.test', '/cwarn.html');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);
@@ -508,7 +508,7 @@ test('popup-follows: a pause or resume synced in from another device, and a snoo
   assert.equal(await pauseShown(popup), false);
 
   // A snooze from another popup, or another window: its end, in local storage.
-  assert.equal((await ctx.sw.evaluate((end) => CJMessages.handle({ type: 'SNOOZE', until: end }, {}), Date.now() + HOUR)).ok, true);
+  assert.equal((await ctx.sw.evaluate((end) => CJMessages.handle({ type: 'SNOOZE', until: end }, { url: chrome.runtime.getURL('popup/popup.html') }), Date.now() + HOUR)).ok, true);
   await waitForFirst(popup, /^Snoozed everywhere until \S+/);
   await popup.waitForFunction(() => /^Snoozed until \S+/.test(document.getElementById('btnSnooze').textContent));
 });
@@ -1177,10 +1177,10 @@ test('popup-fonts: the popup loads nothing from outside the extension, and its f
 // ── Phase 2's reasons, each with its actions (G1, G6) ─────────────────────
 
 test('popup-states: snoozed, [Resume now] ends the snooze in every tab and says so', { timeout: 90000 }, async (t) => {
-  t.after(() => ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, {})));
+  t.after(() => ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, { url: chrome.runtime.getURL('popup/popup.html') })));
   const { page } = await openPage(t, 'snoozed.test', '/cwarn.html');
   const end = Date.now() + HOUR;
-  assert.deepEqual(await ctx.sw.evaluate((e) => CJMessages.handle({ type: 'SNOOZE', until: e }, {}), end), { ok: true, until: end });
+  assert.deepEqual(await ctx.sw.evaluate((e) => CJMessages.handle({ type: 'SNOOZE', until: e }, { url: chrome.runtime.getURL('popup/popup.html') }), end), { ok: true, until: end });
   const popup = await openPopup(t, page);
   await waitForFirst(popup, /^Snoozed everywhere until \S+/);
   assert.deepEqual(await actionsOf(popup), ['Resume now']);

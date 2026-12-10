@@ -13,6 +13,9 @@ import { loadBackground } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 const TOP_URL = 'https://www.shop.example/cart';
 const SITE = 'shop.example';
 // A consent platform's frame (Sourcepoint's shape), where the engine runs.
@@ -78,7 +81,7 @@ function setup({ url = TOP_URL, incognito = false, sync = {} } = {}) {
     // The tab messages sent so far (with this type, and op).
     sent: (type, op) => sent.filter((s) => (type === undefined || s.msg.type === type) && (op === undefined || s.msg.op === op)),
     // A message through background.js's listener; resolves with its reply, if any.
-    async message(msg, from = {}) {
+    async message(msg, from = POPUP) {
       const reply = await chrome._.emit('runtime.onMessage', msg, from);
       await flush();
       return plain(reply);

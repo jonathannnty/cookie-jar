@@ -6,6 +6,9 @@ import { loadBackground } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 const TOP_URL = 'https://www.shop.example/cart';
 const TAB = { id: 1, incognito: false };
 const frame = (frameId, documentId, url) => ({ tab: TAB, frameId, documentId, url });
@@ -306,7 +309,7 @@ test('closing a tab deletes its record and nothing else', async () => {
 
 test('popup messages are answered through CJMessages; other messages get no reply', async () => {
   const h = setup();
-  const ask = async (msg) => plain(await h.chrome._.emit('runtime.onMessage', msg, {}));
+  const ask = async (msg) => plain(await h.chrome._.emit('runtime.onMessage', msg, POPUP));
   assert.deepEqual(await ask({ type: 'GET_PAUSES', incognito: false }), { sites: [], unsynced: [] });
   assert.deepEqual(await ask({ type: 'PAUSE_SITE', tabId: 1 }), { site: 'shop.example', synced: true });
   assert.deepEqual(await ask({ type: 'GET_PAUSES', incognito: false }), { sites: ['shop.example'], unsynced: [] });
@@ -322,6 +325,70 @@ test('popup messages are answered through CJMessages; other messages get no repl
     await flush();
     assert.equal(answered, false, JSON.stringify(msg));
   }
+});
+
+// CJMessages' one sender guard: every type it answers reveals what the person browses or
+// changes their records, so only Cookie Jar's own pages are answered. content.js sends none
+// of these types, so one from a content script comes from a page whose renderer is not to be
+// trusted: it gets no reply, and nothing runs (no write, and nothing asked of Chrome).
+test('every CJMessages type from a content script, or a sender that is no extension page, gets no reply and changes nothing', async () => {
+  const HOUR = 60 * 60 * 1000;
+  const h = setup({ sync: { pausedSites: ['paused.example'] } });
+  await h.bg.get('CJState').ready;
+  await flush();
+  const M = h.bg.get('CJMessages');
+  // One message of each type, as the popup, Options or the full page sends it.
+  const MESSAGES = {
+    GET_COOKIES: { url: TOP_URL, tabId: 1 },
+    GET_TAB: {},
+    APPLY_PREFS: { url: TOP_URL, tabId: 1 },
+    GET_TAB_BLOCKED_COUNT: { tabId: 1 },
+    GET_SITE_STATUS: { tabId: 1 },
+    RELOAD_TAB: { tabId: 1 },
+    PAUSE_SITE: { tabId: 1 },
+    RESUME_SITE: { site: 'paused.example', incognito: false },
+    TURN_BACK_ON: { tabId: 1, reason: 'signin-hold' },
+    RESET_SITE: { tabId: 1 },
+    CHOOSE_AGAIN: { tabId: 1, site: 'shop.example' },
+    BUILD_REPORT: { tabId: 1, includeSite: true, includeNames: true, whatHappened: '' },
+    OPEN_REPORT: { tabId: 1, route: 'github', fields: {} },
+    TAKE_REPORT_DRAFT: {},
+    GET_PAUSES: { incognito: false, detail: true },
+    FORGET_HISTORY: {},
+    IMPORT_PAUSES: { mode: 'replace', sites: [] },
+    SNOOZE: { until: h.clock.now() + HOUR },
+    UNSNOOZE: {},
+  };
+  assert.deepEqual(Object.keys(MESSAGES).sort(), [...M.TYPES].sort(), 'one message for every type answered');
+
+  const storage = () => plain(h.chrome._.storage);
+  const before = { storage: storage(), calls: h.chrome._.calls.length };
+  const [listener] = h.chrome._.listeners('runtime.onMessage');
+  // content.js in the tab's top frame and in a sub-frame, a page whose URL names the
+  // extension's origin, and a sender with no URL.
+  const senders = [TOP, WIDGET, { ...TOP, url: 'https://evil.example/chrome-extension://cookiejar-test/popup/popup.html' }, {}];
+  for (const sender of senders) {
+    for (const [type, fields] of Object.entries(MESSAGES)) {
+      const replies = [];
+      listener({ type, ...fields }, sender, (reply) => replies.push(reply));
+      await flush();
+      assert.deepEqual(replies, [undefined], `${type} from ${JSON.stringify(sender.url)}: no reply`);
+      assert.equal(await M.handle({ type, ...fields }, sender), undefined, `${type}: handle`);
+    }
+  }
+  assert.deepEqual(storage(), before.storage, 'nothing written');
+  const asked = h.chrome._.calls.slice(before.calls).map((c) => c.api).filter((api) => api !== 'runtime.getURL');
+  assert.deepEqual(asked, [], 'nothing asked of Chrome');
+
+  // The control: from the popup, the same messages are answered and act.
+  const ask = async (type) => plain(await M.handle({ type, ...MESSAGES[type] }, POPUP));
+  assert.deepEqual(await ask('GET_PAUSES'), { sites: [{ site: 'paused.example', you: true, synced: true, bannersOff: false, bannersSynced: true, auto: [], holds: [] }] });
+  assert.deepEqual(await ask('IMPORT_PAUSES'), { ok: true });
+  assert.deepEqual(h.chrome._.storage.sync.pausedSites, []);
+  assert.equal((await ask('SNOOZE')).ok, true);
+  assert.equal(h.chrome._.storage.local.snoozeUntil, MESSAGES.SNOOZE.until);
+  assert.deepEqual(await ask('RELOAD_TAB'), { ok: true });
+  assert.deepEqual(h.chrome._.calls.filter((c) => c.api === 'tabs.reload').map((c) => c.args[0]), [1]);
 });
 
 test('policy input: topUrl from the record, else the tab, else the frame; flags from the record', async () => {

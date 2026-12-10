@@ -196,10 +196,9 @@ const CJMessages = (() => {
 
   // Turn back on, for the person's banners-off on a site (CJBannersOff.turnBackOn): from the
   // popup, for the site its tab's status names (CJPolicy.pageUrlOf), in the tab's context;
-  // from the full page, for {site, incognito} (PC25). Only Cookie Jar's own pages may send
-  // it: else {ok: false}, as for a tab that is gone or shows no site.
-  async function bannersBackOn(msg, sender) {
-    if (!fromExtensionPage(sender)) return { ok: false };
+  // from the full page, for {site, incognito} (PC25). {ok: false} for a tab that is gone or
+  // shows no site.
+  async function bannersBackOn(msg) {
     if (!Number.isInteger(msg.tabId)) return CJBannersOff.turnBackOn(msg.site, Boolean(msg.incognito));
     let tab;
     try { tab = await chrome.tabs.get(msg.tabId); } catch (_) { return { ok: false }; } // gone
@@ -300,7 +299,7 @@ const CJMessages = (() => {
     return { ok: true, kept: [...KEPT] };
   }
 
-  // type -> async (msg, sender) => the reply
+  // type -> async (msg, sender) => the reply. Only Cookie Jar's own pages reach them (handle).
   const HANDLERS = {
     GET_COOKIES: async (msg) => ({ cookies: await pageCookies(msg.url, msg.tabId) }),
     // site: the tab's site (eTLD+1), or null; the popup needs no site code of its own.
@@ -345,8 +344,8 @@ const CJMessages = (() => {
     // (structural): Cookie Jar handles the tab's site again (CJHolds; never on a listed
     // provider's page). Its "Not in a call?" and "Turn back on now" for a live session and
     // presenting (CJLive). {ok: false} for any other reason.
-    TURN_BACK_ON: async (msg, sender) => {
-      if (msg.reason === 'site-banners-off-by-you') return bannersBackOn(msg, sender);
+    TURN_BACK_ON: async (msg) => {
+      if (msg.reason === 'site-banners-off-by-you') return bannersBackOn(msg);
       if (CJBreakage.AUTO_REASONS.has(msg.reason)) {
         await CJBreakage.turnBackOn(msg.tabId, msg.reason);
         return { ok: true };
@@ -359,49 +358,40 @@ const CJMessages = (() => {
     },
     // The popup's "Clear this site's cookies and reload" (clear-and-reload, PC13), the one
     // message that signs the person out: every cookie of the tab's site goes, in the tab's
-    // store, and the tab reloads; the pause stays (CJBreakage.reset). Only Cookie Jar's own
-    // pages may send it, and it acts only on a tab whose decision offers clear-and-reload
-    // (an automatic pause for a redirect loop): else {ok: false}, and nothing is deleted
-    // (task-16-additions item 8). {ok: false} too when no tab is named, or it is gone or not
-    // on a web page.
-    RESET_SITE: async (msg, sender) => {
-      if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId)) return { ok: false };
+    // store, and the tab reloads; the pause stays (CJBreakage.reset). It acts only on a tab
+    // whose decision offers clear-and-reload (an automatic pause for a redirect loop): else
+    // {ok: false}, and nothing is deleted (task-16-additions item 8). {ok: false} too when no
+    // tab is named, or it is gone or not on a web page.
+    RESET_SITE: async (msg) => {
+      if (!Number.isInteger(msg.tabId)) return { ok: false };
       const { actions } = await CJPolicy.forTab(msg.tabId);
       if (!actions.some((a) => a.action === 'clear-and-reload')) return { ok: false };
       return CJBreakage.reset(msg.tabId);
     },
     // The popup's "Choose again on this site" (D-28, story E5), and only ever that: the
     // site's banners are left to the person, and its consent cookies go, in the tab's store
-    // (CJBannersOff). Only Cookie Jar's own pages may send it, and only for the site the tab
-    // shows (PC25): else {ok: false}, and nothing is deleted or written. {ok: false} too when
-    // no tab is named, or it is gone or not on a web page.
-    CHOOSE_AGAIN: async (msg, sender) => {
-      if (!fromExtensionPage(sender) || !Number.isInteger(msg.tabId) || typeof msg.site !== 'string') return { ok: false };
+    // (CJBannersOff), only for the site the tab shows (PC25): else {ok: false}, and nothing is
+    // deleted or written. {ok: false} too when no tab is named, or it is gone or not on a web page.
+    CHOOSE_AGAIN: async (msg) => {
+      if (!Number.isInteger(msg.tabId) || typeof msg.site !== 'string') return { ok: false };
       return CJBannersOff.chooseAgain(msg.tabId, msg.site);
     },
-    // The broken-site report (CJReport; spec 5.10). Only Cookie Jar's own pages may ask: a
-    // tab's diagnostics name the cookies deleted there, and the draft may name its site
-    // (task-21-additions item 5). Else BUILD_REPORT and TAKE_REPORT_DRAFT get null and
-    // OPEN_REPORT {ok: false}, and nothing is opened, read out or taken.
+    // The broken-site report (CJReport; spec 5.10): a tab's diagnostics name the cookies
+    // deleted there, and the draft may name its site (task-21-additions item 5).
     // BUILD_REPORT {tabId, includeSite, includeNames, whatHappened}: the preview, {text,
-    // fields, site, isPublic}; nothing is opened or sent.
-    BUILD_REPORT: (msg, sender) => (fromExtensionPage(sender) && Number.isInteger(msg.tabId) ? CJReport.build(msg.tabId, msg) : null),
+    // fields, site, isPublic}; nothing is opened or sent. null when no tab is named.
+    BUILD_REPORT: (msg) => (Number.isInteger(msg.tabId) ? CJReport.build(msg.tabId, msg) : null),
     // OPEN_REPORT {tabId, route: 'github' | 'private', fields}, after the person's confirming
     // click: the issue form, or the full page's contact form with the draft.
-    OPEN_REPORT: (msg, sender) => (fromExtensionPage(sender) && Number.isInteger(msg.tabId)
-      ? CJReport.open(msg.tabId, msg.route, msg.fields) : { ok: false }),
+    OPEN_REPORT: (msg) => (Number.isInteger(msg.tabId) ? CJReport.open(msg.tabId, msg.route, msg.fields) : { ok: false }),
     // TAKE_REPORT_DRAFT: the full page's contact form takes the draft, {text}, once.
-    TAKE_REPORT_DRAFT: (msg, sender) => (fromExtensionPage(sender) ? CJReport.takeDraft() : null),
+    TAKE_REPORT_DRAFT: () => CJReport.takeDraft(),
     // GET_PAUSES {incognito}: the sites paused in that context, {sites, unsynced}. With
     // detail: true, the full page's list of every pause, hold and banners-off site there
-    // (pauseDetail); only Cookie Jar's own pages may ask for it, else null.
-    GET_PAUSES: (msg, sender) => {
-      if (msg.detail !== true) return CJPauses.list(Boolean(msg.incognito));
-      return fromExtensionPage(sender) ? pauseDetail(Boolean(msg.incognito)) : null;
-    },
-    // FORGET_HISTORY: "Forget Cookie Jar's history" (forgetHistory). Only Cookie Jar's own
-    // pages may ask: else {ok: false}, and nothing is cleared.
-    FORGET_HISTORY: (msg, sender) => (fromExtensionPage(sender) ? forgetHistory() : { ok: false }),
+    // (pauseDetail).
+    GET_PAUSES: (msg) => (msg.detail === true ? pauseDetail(Boolean(msg.incognito)) : CJPauses.list(Boolean(msg.incognito))),
+    // FORGET_HISTORY: "Forget Cookie Jar's history" (forgetHistory).
+    FORGET_HISTORY: () => forgetHistory(),
     // {ok: true}, or {ok: false, error} for a replace without a list of sites.
     IMPORT_PAUSES: (msg) => CJPauses.importSites(msg.sites, msg.mode),
     // The snooze, one record for every tab of the profile, from any window, incognito
@@ -414,9 +404,15 @@ const CJMessages = (() => {
   // The types answered here. Any other message (CONTENT_READY, PAGE_EVENT, ...) gets no reply.
   const TYPES = new Set(Object.keys(HANDLERS));
 
-  // Resolves with the reply to msg, or undefined when its type is not answered here.
+  // Resolves with the reply to msg; undefined when its type is not answered here, or when it
+  // does not come from one of Cookie Jar's own pages. These messages reveal what the person
+  // browses (any tab's status, cookies and URL, incognito too) or change their records, so
+  // only the extension's pages may send them: content.js sends none of these types, and the
+  // engine's messages go to CJEngine, so a content script sending one is a page whose
+  // renderer is not to be trusted, and it gets no reply and changes nothing.
   async function handle(msg, sender) {
-    return TYPES.has(msg && msg.type) ? HANDLERS[msg.type](msg, sender) : undefined;
+    if (!TYPES.has(msg && msg.type) || !fromExtensionPage(sender)) return undefined;
+    return HANDLERS[msg.type](msg, sender);
   }
 
   return { TYPES, handle };

@@ -14,6 +14,9 @@ import { loadBackground } from './helpers/load.js';
 import { createChrome } from './helpers/chrome-stub.js';
 import { createClock } from './helpers/clock.js';
 
+// Cookie Jar's popup page, as a message's sender: only the extension's own pages are answered (CJMessages.handle).
+const POPUP = { url: 'chrome-extension://cookiejar-test/popup/popup.html' };
+
 // Values from the vm are copied into this realm before deepEqual.
 const plain = (value) => (value === undefined ? undefined : structuredClone(value));
 // Lets every queued promise chain finish: nothing here waits on a timer.
@@ -66,7 +69,7 @@ function setup({ tabs = [{ id: 1, url: SHOP }], records = {}, sync = {}, local =
     clock,
     // A popup message through background.js's listener; resolves with its reply.
     async message(msg) {
-      const reply = await chrome._.emit('runtime.onMessage', msg, {});
+      const reply = await chrome._.emit('runtime.onMessage', msg, POPUP);
       await flush();
       return plain(reply);
     },

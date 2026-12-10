@@ -455,13 +455,14 @@ test('from a content script, BUILD_REPORT, OPEN_REPORT and TAKE_REPORT_DRAFT are
   const draft = h.draft();
   assert.ok(draft);
 
-  // content.js in the reported tab, a page in another tab, and a sender with no page at all.
+  // content.js in the reported tab, a page in another tab, and a sender with no page at all:
+  // no reply (CJMessages.handle).
   for (const sender of [h.sender(1), h.sender(2), {}]) {
     const label = JSON.stringify(sender.url);
-    assert.equal(await h.message({ type: 'BUILD_REPORT', tabId: 1, includeSite: true, includeNames: true, whatHappened: '' }, sender), null, label);
-    assert.deepEqual(await h.message({ type: 'OPEN_REPORT', tabId: 1, route: 'github', fields }, sender), { ok: false }, label);
-    assert.deepEqual(await h.message({ type: 'OPEN_REPORT', tabId: 2, route: 'private', fields: { ...fields, diagnostics: 'forged' } }, sender), { ok: false }, label);
-    assert.equal(await h.message({ type: 'TAKE_REPORT_DRAFT' }, sender), null, label);
+    assert.equal(await h.message({ type: 'BUILD_REPORT', tabId: 1, includeSite: true, includeNames: true, whatHappened: '' }, sender), undefined, label);
+    assert.equal(await h.message({ type: 'OPEN_REPORT', tabId: 1, route: 'github', fields }, sender), undefined, label);
+    assert.equal(await h.message({ type: 'OPEN_REPORT', tabId: 2, route: 'private', fields: { ...fields, diagnostics: 'forged' } }, sender), undefined, label);
+    assert.equal(await h.message({ type: 'TAKE_REPORT_DRAFT' }, sender), undefined, label);
   }
   assert.equal(h.created().length, opened, 'nothing opened');
   assert.deepEqual(h.draft(), draft, 'the draft is as it was');
