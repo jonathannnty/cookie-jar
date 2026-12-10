@@ -28,7 +28,9 @@ jobs:
       - run: git diff --exit-code -- vendor/ styles/fonts/
       - run: npm test
 
-  scenarios:
+  # The scenario suite runs in two halves (node's --test-shard splits the spec files), each on
+  # its own runner: it takes about 25 minutes in one.
+  scenarios-1:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -44,7 +46,25 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - run: npm run test:e2e
+      - run: node --test --test-concurrency=1 --test-shard=1/2 "test/e2e/*.spec.js"
+
+  scenarios-2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The update scenario builds the 1.1.2 release from git ref e589faf (git
+          # archive: local, so the token need not stay).
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: node --test --test-concurrency=1 --test-shard=2/2 "test/e2e/*.spec.js"
 
   package:
     runs-on: ubuntu-latest
