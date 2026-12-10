@@ -15,7 +15,8 @@
 // - With utils/live-detect.js, injected before this file:
 //   LIVE_STATE {active, kinds, display}: the frame's live session (fullscreen, pointer lock,
 //   a Document Picture-in-Picture window, a call's media, a frame granted a call's
-//   features), 500 ms after it changes, and every 10 s from a new scan while it is active.
+//   features), 500 ms after a scan finds it changed, and every 10 s from a new scan while it
+//   is active. A burst of live signals' events is scanned once, 100 ms after its first.
 // - GET_INPUT_STATE -> {inputSeen, focusInChildFrame}: has the person typed into a text
 //   field here, and is focus in a child frame?
 // - GET_PAGE_STATE {op} (top frame), with utils/page-check.js, injected before this file:
@@ -164,10 +165,10 @@
   }, true);
 
   // ── Live-session signals (CookieJarLive) ───────────────────────────────────
-  // The frame is scanned at start, at each live signal's event, 1, 5 and 15 s after a
-  // person's click, or their Enter or Space outside a field or an editor (PC11), and every
-  // 10 s while it is live: a call starts a moment after its "Join" button, and typing
-  // starts no scan. No observer runs.
+  // The frame is scanned at start, 100 ms after a burst of live signals' events, 1, 5 and
+  // 15 s after a person's click, or their Enter or Space outside a field or an editor (PC11),
+  // and every 10 s while it is live: a call starts a moment after its "Join" button, and
+  // typing starts no scan. No observer runs.
   const live = globalThis.CookieJarLive;
   // LIVE_STATE goes this long after the state last changed, then every 10 s while it is
   // active, each time from a new scan: a heartbeat that notices a signal ending with no
@@ -175,6 +176,10 @@
   const LIVE_DEBOUNCE_MS = 500;
   const LIVE_HEARTBEAT_MS = 10 * 1000;
   const RESCAN_AFTER_MS = [1000, 5000, 15000];
+  // Events come in bursts (a video's play and playing together, from every media element in
+  // the frame, an ad's too): their scan runs once, this long after the burst's first event,
+  // outside the page's own event dispatch. LIVE_STATE waits 500 ms after a change anyway.
+  const EVENT_SCAN_DELAY_MS = 100;
   const MEDIA_EVENTS = ['play', 'playing', 'pause', 'ended', 'emptied'];
   const NOT_LIVE = { active: false, kinds: [], display: false };
   let liveFound = NOT_LIVE; // what the last scan found
@@ -182,6 +187,7 @@
   let reportTimer = null;
   let heartbeatTimer = null;
   let rescanTimers = [];
+  let eventScanTimer = null;
   // The Document Picture-in-Picture window open from this frame, until its pagehide.
   let pipWindow = null;
 
@@ -206,8 +212,9 @@
   // The frame's live state now. A media element or a frame that throws (one it does not
   // expect) counts for nothing.
   function liveNow() {
-    const media = live.mediaIn(document).flatMap((el) => guarded(() => tracksOf(el)) || []);
-    const frameAllow = live.framesWithAllow(document).some((frame) => guarded(() => live.allowGrants(frame.getAttribute('allow'))) === true);
+    const found = live.liveElementsIn(document);
+    const media = found.media.flatMap((el) => guarded(() => tracksOf(el)) || []);
+    const frameAllow = found.frames.some((frame) => guarded(() => live.allowGrants(frame.getAttribute('allow'))) === true);
     return live.state({
       fullscreen: Boolean(document.fullscreenElement),
       pointerLock: Boolean(document.pointerLockElement),
@@ -250,6 +257,15 @@
     sendLive(liveFound);
   }
 
+  // The scan after a live signal's event: one for the burst it starts, unless one is waiting.
+  function scanAfterEvent() {
+    if (eventScanTimer !== null) return;
+    eventScanTimer = setTimeout(() => {
+      eventScanTimer = null;
+      liveScan();
+    }, EVENT_SCAN_DELAY_MS);
+  }
+
   // The rescans after a person's activation, in place of any still to come (PC11).
   function rescanSoon() {
     if (!live) return;
@@ -276,15 +292,16 @@
     win.addEventListener('pagehide', (event) => {
       if (!event.isTrusted || pipWindow !== win) return;
       pipWindow = null;
-      liveScan();
+      scanAfterEvent();
     });
   }
 
-  // Each signal's event rescans; media events are caught on their way down to the element.
-  // A person's Enter or Space starts the rescans from the sign-in signals' keydown listener.
+  // Each signal's event rescans, once per burst; media events are caught on their way down
+  // to the element. A person's Enter or Space starts the rescans from the sign-in signals'
+  // keydown listener.
   if (live) {
     const onSignal = (event) => {
-      if (event.isTrusted) liveScan();
+      if (event.isTrusted) scanAfterEvent();
     };
     document.addEventListener('fullscreenchange', onSignal, true);
     document.addEventListener('pointerlockchange', onSignal, true);
@@ -298,7 +315,7 @@
       pip.addEventListener('enter', (event) => {
         if (!event.isTrusted) return;
         followPip(event.window);
-        liveScan();
+        scanAfterEvent();
       });
     }
   }

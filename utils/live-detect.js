@@ -1,9 +1,9 @@
 // Cookie Jar's live-session signals, as content.js reads them from a page (spec 5.7, stories
 // A4, A5, A7 and A8): pure helpers that tell which tracks and states count as live, and DOM
-// readers that only read (test/lint-content.test.js holds the file to that). The readers find
-// every media element and allow-carrying frame of the light tree with querySelectorAll, and
-// those inside open shadow roots with a walk that searches at most 50,000 light elements for
-// shadow hosts and visits at most 2,000 elements inside shadow trees.
+// reader that only reads (test/lint-content.test.js holds the file to that). In one scan it
+// finds every media element and allow-carrying frame: those of the light tree with one
+// querySelectorAll, and those inside open shadow roots with one walk that searches at most
+// 50,000 light elements for shadow hosts and visits at most 2,000 elements inside shadow trees.
 // Injected after utils/login-signals.js and before content.js, into the same isolated world;
 // one IIFE that sets CookieJarLive once, so a second injection changes nothing.
 (() => {
@@ -31,8 +31,10 @@
   // How many light-tree elements a walk searches for shadow hosts at most.
   const HOST_SEARCH_LIMIT = 50000;
   const MEDIA = new Set(['video', 'audio']);
+  // What a scan finds in the light tree.
+  const LIGHT_SELECTOR = 'video, audio, iframe[allow]';
 
-  // How many scans this frame has run: mediaIn's calls, one in each of content.js's scans.
+  // How many scans this frame has run: liveElementsIn's calls, one in each of content.js's scans.
   let scans = 0;
 
   // ── Pure helpers ───────────────────────────────────────────────────────────
@@ -102,7 +104,7 @@
     return { active: kinds.length > 0, kinds, display: live.some((track) => track.kind === 'display') };
   }
 
-  // ── DOM readers ────────────────────────────────────────────────────────────
+  // ── DOM reader ─────────────────────────────────────────────────────────────
 
   // Walks root's tree in document order, each element's open shadow tree before its children,
   // and calls onShadowElement(el) for each element inside a shadow tree. Two bounds: it
@@ -133,29 +135,25 @@
     }
   }
 
-  // Every video and audio element in root's light tree (querySelectorAll, unbounded), then
-  // those in its open shadow trees, within the walk's two bounds (limit for the elements
-  // inside shadow trees).
-  function mediaIn(root, limit = MAX_ELEMENTS) {
+  // One scan's search: {media, frames}, every video and audio element (media) and every
+  // iframe with an allow attribute (frames). First those in root's light tree, from one
+  // querySelectorAll (unbounded), then those in its open shadow trees, from one walk within
+  // its two bounds (limit for the elements inside shadow trees); each list in that order.
+  function liveElementsIn(root, limit = MAX_ELEMENTS) {
     scans++;
-    const found = [...root.querySelectorAll('video, audio')];
-    walkShadowTrees(root, limit, (el) => {
-      if (MEDIA.has(el.localName)) found.push(el);
-    });
-    return found;
-  }
-
-  // Every iframe with an allow attribute, found as mediaIn finds media.
-  function framesWithAllow(root, limit = MAX_ELEMENTS) {
-    const found = [...root.querySelectorAll('iframe[allow]')];
-    walkShadowTrees(root, limit, (el) => {
-      if (el.localName === 'iframe' && el.getAttribute('allow') !== null) found.push(el);
-    });
-    return found;
+    const media = [];
+    const frames = [];
+    const sort = (el) => {
+      if (MEDIA.has(el.localName)) media.push(el);
+      else if (el.localName === 'iframe' && el.getAttribute('allow') !== null) frames.push(el);
+    };
+    for (const el of root.querySelectorAll(LIGHT_SELECTOR)) sort(el);
+    walkShadowTrees(root, limit, sort);
+    return { media, frames };
   }
 
   // How many scans this frame has run. Only perf-budget's typing variant reads it.
   const scanCount = () => scans;
 
-  globalThis.CookieJarLive = { trackKind, isLiveMedia, allowGrants, state, mediaIn, framesWithAllow, scanCount, HOST_SEARCH_LIMIT };
+  globalThis.CookieJarLive = { trackKind, isLiveMedia, allowGrants, state, liveElementsIn, scanCount, HOST_SEARCH_LIMIT };
 })();
