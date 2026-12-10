@@ -121,8 +121,8 @@ function legacySheetText(dir) {
 
 // R54: at an update, the new worker takes 1.1.2's USER-origin stylesheet out of open tabs
 // (CJLifecycle.removeLegacySheets), with no reload. removeCSS removes a sheet only when its
-// text matches the one inserted, and 1.1.2 inserted it twice per page load (tabs.onUpdated
-// and webNavigation.onCommitted), so each insertion takes a call. The control, in 1.1.2's
+// text matches the one inserted, and 1.1.2 inserted it at each page load (webNavigation.onCommitted
+// and tabs.onUpdated) and at each navigation in place, so each copy takes a call. The control, in 1.1.2's
 // own worker: a text one byte off removes nothing, and the exact text removes the sheet.
 // That makes the final check, that the sheet is gone from a tab nobody reloaded, a proof
 // that LEGACY_SHEET_CSS is 1.1.2's text. The '!' mark still shows: the person reloads
@@ -140,6 +140,15 @@ test('legacy-sheet-removal: an update takes 1.1.2\'s stylesheet out of open tabs
   const paused = await open(context, 'paused.test', ROOT_PAGE);
   const control = await open(context, 'paused.test', '/plain.html');
   await sleep(10000);
+  // Navigations in place (pushState, a fragment link, replaceState): Chrome sends the tab a
+  // 'complete' after each, and 1.1.2 inserts its sheet again at every one, so this tab holds
+  // many copies. Single-page apps are the long-lived tabs left open across an update.
+  await paused.evaluate(() => history.pushState({}, '', '?step=1'));
+  await sleep(1500);
+  await paused.evaluate(() => { location.hash = '#two'; });
+  await sleep(1500);
+  await paused.evaluate(() => history.replaceState({}, '', '?step=3#three'));
+  await sleep(1500);
   // Whether the sheet alone still hides a banner: 1.1.2's <style> elements go, and the probe
   // runs in the same task, before 1.1.2's leftover script can add them again.
   const sheetAlone = (page) => page.evaluate((block) => {
@@ -159,7 +168,7 @@ test('legacy-sheet-removal: an update takes 1.1.2\'s stylesheet out of open tabs
   for (let call = 0; call < 3; call++) await removeFrom(ctx.sw, controlTab, sheet + ' ');
   assert.equal(await sheetAlone(control), true, 'a text one byte off removes nothing');
   await removeFrom(ctx.sw, controlTab, sheet);
-  assert.equal(await sheetAlone(control), true, 'one call takes out one of the two insertions');
+  assert.equal(await sheetAlone(control), true, 'one call takes out one of the copies');
   await removeFrom(ctx.sw, controlTab, sheet);
   assert.equal(await sheetAlone(control), false, 'the exact text removes it');
   assert.equal(await sheetAlone(paused), true, 'the other tab still holds the sheet');

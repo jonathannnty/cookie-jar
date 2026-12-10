@@ -334,9 +334,13 @@ const CJLifecycle = (() => {
   const LEGACY_SHEET_CSS =
     LEGACY_BANNER_SELECTORS.join(',\n') + '{' + LEGACY_HIDE_PROPS + '}\n' +
     LEGACY_BANNER_SELECTORS.map((s) => ':root ' + s).join(',\n') + '{' + LEGACY_HIDE_PROPS + '}';
-  // 1.1.2 inserted it at two points of a page load (tabs.onUpdated 'complete' and
-  // webNavigation.onCommitted), and each insertion needs a removeCSS call of its own.
-  const LEGACY_SHEET_INSERTS = 2;
+  // 1.1.2 inserted the sheet at webNavigation.onCommitted and at every tabs.onUpdated
+  // 'complete', and each copy needs a removeCSS call of its own. A tab that navigated in
+  // place (pushState, a fragment link, a back/forward-cache restore) holds a copy more per
+  // navigation, and nothing says how many. This number is a CEILING on the calls made to
+  // one tab, not a count of insertions: calls past the last copy do nothing. A tab with
+  // more copies keeps the rest until its reload, and its '!' mark covers it.
+  const LEGACY_SHEET_REMOVALS = 32;
 
   // 1.1.2 added a stylesheet of its own (insertCSS, origin USER) to the open web pages
   // where its auto-reject was off: everywhere with auto-reject off, else on the
@@ -367,7 +371,7 @@ const CJLifecycle = (() => {
   async function removeLegacySheets(tabIds) {
     await Promise.all(tabIds.map(async (tabId) => {
       try {
-        for (let insert = 0; insert < LEGACY_SHEET_INSERTS; insert++) {
+        for (let call = 0; call < LEGACY_SHEET_REMOVALS; call++) { // one after another: calls on one frame do not overlap
           await chrome.scripting.removeCSS({ target: { tabId, allFrames: true }, css: LEGACY_SHEET_CSS, origin: 'USER' });
         }
       } catch (e) {
@@ -431,9 +435,12 @@ const CJLifecycle = (() => {
     }
     if (reason !== 'update') return;
     const prefs = await CJPolicy.getPrefs();
+    // The removal needs each page's main thread to answer: it runs behind, and the notices
+    // never wait on a page.
+    let removing = Promise.resolve();
     if (fromLegacy(previousVersion)) {
       try {
-        await removeLegacySheets(await markLegacySheets(prefs));
+        removing = removeLegacySheets(await markLegacySheets(prefs));
       } catch (e) {
         console.warn("Cookie Jar: could not mark the tabs that hold 1.1.2's stylesheet", e);
       }
@@ -448,6 +455,7 @@ const CJLifecycle = (() => {
     } catch (e) {
       console.warn("Cookie Jar: could not store the update's notices", e);
     }
+    await removing;
   }
 
   // windows.onRemoved. When no incognito window is left, the incognito session is
@@ -481,5 +489,5 @@ const CJLifecycle = (() => {
     }
   }
 
-  return { LEGACY_SHEET_CSS, start, copyLegacyLocal, reinjectTab, reinjectAll, onContentReady, onInstalled, onWindowRemoved };
+  return { LEGACY_SHEET_CSS, LEGACY_SHEET_REMOVALS, start, copyLegacyLocal, reinjectTab, reinjectAll, onContentReady, onInstalled, onWindowRemoved };
 })();
