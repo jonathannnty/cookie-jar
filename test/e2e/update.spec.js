@@ -2,8 +2,8 @@
 // in the background and writes nothing to sync; a page open while the worker first
 // starts is handled as any page is. Tabs open across an update keep their pages, and
 // what the old version did to them; Chrome gives them none of the new content
-// scripts. The new worker re-injects content.js, takes out 1.1.2's <style> elements,
-// and asks for a reload ('!') where 1.1.2's hiding remains. An update here is what
+// scripts. The new worker re-injects content.js, takes out 1.1.2's <style> elements and its
+// stylesheet, and asks for a reload ('!') where 1.1.2's hiding remains. An update here is what
 // Chrome does for one: the extension's files are replaced, then it reloads
 // (chrome.runtime.reload()), and the new worker gets onInstalled 'update'.
 import { test, before, after } from 'node:test';
@@ -87,11 +87,15 @@ test('update-cleanup: tabs open on 1.1.2 lose its styles, and ask for a reload w
   assert.equal(shopRecord.needsReload, false);
   assert.notEqual(await badgeOf(sw, shopTab), '!');
 
-  // Ruling 1's finding: the stylesheet outlives the update (no 1.1.2 <style> is left).
-  assert.deepEqual(
-    await Promise.all([root, paused, quiet].map(sheetHides)), [false, true, true],
-    'only the tabs on hosts paused in 1.1.2 still hold its stylesheet',
-  );
+  // R54: the update takes 1.1.2's stylesheet out of the tabs that held it (legacy-sheet-removal
+  // checks the 5 s and the byte-for-byte text); the '!' above still asks for a reload.
+  const sheetDeadline = Date.now() + 5000;
+  for (const page of [root, paused, quiet]) {
+    while (await sheetHides(page)) {
+      assert.ok(Date.now() < sheetDeadline, `${page.url()}: the update left 1.1.2's stylesheet in`);
+      await sleep(100);
+    }
+  }
 
   // A reload gives the page back, as the '!' says.
   for (const [page, tabId, before] of [[root, rootTab, rootRecord], [paused, pausedTab, null]]) {
