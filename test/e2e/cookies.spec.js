@@ -70,7 +70,9 @@ test('tracker-deleted: the trackers go after their grace, the sign-in and functi
   const page = await openTrackers(t, 'shop.test');
   await untilAfterSet(page, 3000);
   assert.deepEqual(await namesOf(page), ['_fbp', '_gcl_au', 'lang', 'sessionid'], 'nothing goes within the 5 s grace');
-  await untilAfterSet(page, 8000);
+  // Then the trackers go: polled until the grace plus 5 s, 10 s after the set (plan line 144).
+  const setAt = await page.evaluate(() => window.__setAt);
+  while (JSON.stringify(await namesOf(page)) !== '["lang","sessionid"]' && Date.now() < setAt + 10000) await sleep(100);
   assert.deepEqual(await namesOf(page), ['lang', 'sessionid']);
 });
 

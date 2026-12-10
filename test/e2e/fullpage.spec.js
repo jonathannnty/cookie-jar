@@ -963,7 +963,7 @@ test('forget-history: Forget asks first and says what it cleared and kept; all s
   assert.equal(await pausedRow(page, 'kept.test').count(), 1, 'the person\'s pause still shows');
 
   // Gone, and still gone once every write that was waiting would have come.
-  for (const wait of [0, 7000]) {
+  for (const wait of [0, 10000]) {
     await sleep(wait);
     assert.deepEqual({
       stats: await readLocal('stats'),

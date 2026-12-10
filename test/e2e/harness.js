@@ -275,11 +275,21 @@ export async function developerMode(context) {
 // Reloads the extension and resolves with its new worker. The extension's own pages (the
 // first-run tab) close first, and the worker calls chrome.runtime.reload() once this
 // evaluate has returned: else Chromium can start the new worker in the old one's renderer
-// process, and then refuses every extension API call from it ("No SW").
-export async function reloadExtension(context, sw) {
+// process, and then refuses every extension API call from it ("No SW"). With mark, the old
+// worker first stores Date.now() under that chrome.storage.local key, so that a spec can
+// time from the reload itself.
+export async function reloadExtension(context, sw, { mark = null } = {}) {
   for (const page of context.pages()) if (page.url().startsWith('chrome-extension://')) await page.close();
   const next = context.waitForEvent('serviceworker', { timeout: 20000 });
-  await sw.evaluate(() => { setTimeout(() => chrome.runtime.reload(), 100); });
+  await sw.evaluate((key) => {
+    setTimeout(async () => {
+      try {
+        if (key) await chrome.storage.local.set({ [key]: Date.now() });
+      } finally {
+        chrome.runtime.reload();
+      }
+    }, 100);
+  }, mark);
   return next;
 }
 

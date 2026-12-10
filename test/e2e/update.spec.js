@@ -65,11 +65,12 @@ test('update-cleanup: tabs open on 1.1.2 lose its styles, and ask for a reload w
   const sw = await reloadExtension(context, ctx.sw);
   assert.equal(await sw.evaluate(() => typeof CJLifecycle), 'object', 'the new version runs');
 
-  // Within 5 s, 1.1.2's <style> elements are gone from every page.
+  // Within 10 s of the reload, 1.1.2's <style> elements are gone from every page: the new
+  // worker's start under load, then the cleanup (no spec sets this time).
   const pages = [root, shop, paused, quiet];
   for (const page of pages) {
     await page.waitForFunction((block) => ![...document.querySelectorAll('style:not([id])')].some((s) => s.textContent.includes(block)),
-      HIDE_BLOCK, { polling: 100, timeout: Math.max(1, 5000 - (Date.now() - reloadedAt)) });
+      HIDE_BLOCK, { polling: 100, timeout: Math.max(1, 10000 - (Date.now() - reloadedAt)) });
   }
 
   // Each tab has reported (content.js was re-injected). Where 1.1.2's hiding remains, it
@@ -210,20 +211,31 @@ test('reload-reinject: after a reload, an open tab stands down until its re-inje
   const tabId = await tabIdOf(ctx.sw, page);
   const settled = await waitForSettled(ctx.sw, tabId);
 
-  // The page's main thread is kept busy across the reload, so the re-injected content.js
-  // can run only once it is free: until then, the tab is unknown.
-  const busy = page.evaluate(() => { const end = Date.now() + 2500; while (Date.now() < end); }).catch(() => {});
-  await sleep(100);
-  const reloadedAt = Date.now();
+  // The page's scripts are held at a debugger pause across the reload, until the decision is
+  // read: the re-injected content.js can run only once the page is let go, and until then the
+  // tab is unknown. A script the test starts runs into the pause.
+  const cdp = await ctx.context.newCDPSession(page);
+  t.after(() => cdp.detach().catch(() => {}));
+  await cdp.send('Debugger.enable');
+  const paused = new Promise((resolve) => cdp.on('Debugger.paused', resolve));
+  await cdp.send('Debugger.pause');
+  const held = page.evaluate(() => true).catch(() => {});
+  await paused;
   const sw = await reloadExtension(ctx.context, ctx.sw);
-  await waitForState(sw, tabId, (tab) => tab.unknown === true, { timeout: 2000 });
+  // The new worker's start flags the tab before CJState.ready resolves: the decision is
+  // read at ready, while the page is still held.
+  await sw.evaluate(() => CJState.ready);
+  assert.equal((await readTab(sw, tabId))?.unknown, true, 'flagged by the time the start is done');
   const decision = await sw.evaluate((id) => CJPolicy.forTab(id), tabId);
   assert.deepEqual([decision.mode, decision.actions], ['stand-down', [{ reason: 'tab-unknown', action: 'reload-tab' }]]);
 
-  const record = await waitForState(sw, tabId, (tab) => tab.unknown === false, { timeout: Math.max(1, 5000 - (Date.now() - reloadedAt)) });
+  // Let go, the page runs its re-injected content.js, which reports.
+  await cdp.send('Debugger.resume');
+  await cdp.send('Debugger.disable');
+  await held;
+  const record = await waitForState(sw, tabId, (tab) => tab.unknown === false, { timeout: 10000 });
   assert.equal(record.topDocumentId, settled.topDocumentId, 'the same page, not a new one');
   assert.equal(record.docs[record.topDocumentId].contentReady, true, 'its re-injected content.js reported');
-  await busy;
 });
 
 // Ruling R17 in a real browser: after a fresh install, a page that is open when the

@@ -317,7 +317,8 @@ async function loopAfterDeletion(page, site, other) {
   await page.goto(server.url(site, `/breakage/login-loop.html?other=${other}`));
   const tabId = await tabIdOf(ctx.sw, page);
   const trace = () => traceOf(since, { tabId, hosts: [site, other] }).then((list) => `trace: ${JSON.stringify(list)}`);
-  await waitFor(`_fbp to go on ${site}`, () => cookiesOf(site, '_fbp'), (list) => list.length === 0, 15 * SEC, trace);
+  // D-11 can defer a deletion by up to 30 s; the wait is that plus 5 s (plan line 144).
+  await waitFor(`_fbp to go on ${site}`, () => cookiesOf(site, '_fbp'), (list) => list.length === 0, 35 * SEC, trace);
   await page.click('#continue', { noWaitAfter: true });
   const errors = await waitFor(`the loop's error in tab ${tabId}`, () => traceOf(since, { tabId }),
     (list) => list.some(([, event]) => event === 'error'), 15 * SEC, trace);
