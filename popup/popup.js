@@ -31,6 +31,9 @@ const COOKIE_INFO = {
 let tabId = null;  // the active tab, resolved once
 let status = null; // the last GET_SITE_STATUS reply
 let renders = 0;   // render() calls so far: only the latest one draws
+// The rows' reads so far, and the row changes about to write: only the latest read draws the
+// switches, and a read begun before a change's write is dropped (renderRows).
+let rowReads = 0;
 let shownRows = ''; // what the status rows show now, so a render that changes nothing leaves them
 let shownNotes = ''; // the notes shown now (status.notes), so a render that changes none leaves them
 const inactiveRows = new Set(); // the rows that change nothing now (CookieJarRows.rowsActive)
@@ -133,9 +136,12 @@ function buildRows() {
 
 // Each switch shows on, off or mixed (CookieJarRows.stateOf). While "Apply automatically"
 // is off, the trackers and site-preference rows are inactive: aria-disabled, dimmed, and
-// they say why (PC21).
+// they say why (PC21). A read that a later read or a row change overtook draws nothing: it
+// holds what was stored before.
 async function renderRows() {
+  const read = ++rowReads;
   const prefs = await readPrefs();
+  if (read !== rowReads) return;
   const active = CookieJarRows.rowsActive(prefs);
   for (const { id } of CookieJarRows.ROWS) {
     const input = byId(`tog-${id}`);
@@ -185,6 +191,7 @@ async function changeRow(id, checked) {
       if (answer === 'pause') await pauseSite(tabId);
       if (answer !== 'all') return;
     }
+    rowReads++; // a read of the rows begun before this write is overtaken
     if (!await saved((prefs) => CookieJarRows.withChange(id, checked, prefs))) toast(NOT_SAVED);
     else if (id !== 'banners' && status && status.url) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
   } finally {

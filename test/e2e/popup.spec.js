@@ -659,7 +659,8 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   assert.equal(await popup.locator('#askSheet').isVisible(), false, 'nothing asked');
   await toggle('functional').click();
   await until('simple.functional is on', async () => (await prefs()).simple.functional === true);
-  assert.deepEqual(await checked(), [true, true, true]);
+  // The switch shows it once the popup has read it back.
+  await until('the switches show what is stored', async () => JSON.stringify(await checked()) === JSON.stringify([true, true, true]));
 });
 
 test('popup-rows: two quick row changes are both stored', { timeout: 90000 }, async (t) => {
@@ -677,6 +678,33 @@ test('popup-rows: two quick row changes are both stored', { timeout: 90000 }, as
     const stored = await prefs();
     return stored.autoConsent.enabled === false && stored.simple.functional === false;
   }, 6000);
+});
+
+test('popup-rows: a read of the rows that a row change overtook is dropped: the switch shows what is stored', { timeout: 90000 }, async (t) => {
+  t.after(() => setPrefs({ simple: SIMPLE_DEFAULTS }));
+  await setPrefs({ simple: SIMPLE_DEFAULTS });
+  const { page } = await openPage(t, 'overtaken.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await popup.waitForFunction(() => document.getElementById('tog-functional').checked === true);
+  // A render begins whose read of the preferences answers 1.5 s late, with what was stored
+  // when it began (only that read is slow).
+  await popup.evaluate(() => {
+    const area = chrome.storage.sync;
+    const get = area.get.bind(area);
+    area.get = (...args) => {
+      area.get = get;
+      return get(...args).then((items) => new Promise((resolve) => setTimeout(() => resolve(items), 1500)));
+    };
+    render();
+  });
+  // Meanwhile Keep site preferences goes off (at once, with no question), and is stored.
+  await toggleOf(popup, 'functional').click();
+  await until('simple.functional is off', async () => (await prefs()).simple.functional === false);
+  await popup.waitForFunction(() => document.getElementById('tog-functional').checked === false);
+  // Then the late read arrives: the switch still shows what is stored.
+  await sleep(2000);
+  assert.equal(await popup.evaluate(() => document.getElementById('tog-functional').checked), false, 'the overtaken read is dropped');
 });
 
 test('popup-rows: a row change that cannot be stored says so, and the switch shows what is stored', { timeout: 90000 }, async (t) => {
