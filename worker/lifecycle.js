@@ -366,8 +366,11 @@ const CJLifecycle = (() => {
   // Takes 1.1.2's stylesheet out of the tabs markLegacySheets marked, with no reload: its
   // removeCSS calls, one per insertion, in every frame. A tab where a call throws (the
   // page went, or cannot be scripted) is logged and skipped. No tab record changes: the
-  // mark stays until the tab's next page (PC31), since only the sheet's removal is
-  // certain to have worked for the person to see, never the page's state. Never rejects.
+  // '!' mark and needsReload stay until the tab's next page (PC31). removeCSS cannot say
+  // whether it took a sheet out, and the page may also hold 1.1.2's inline hides, which
+  // only a reload clears: a stale mark costs one reload, a wrongly cleared one leaves a
+  // page hidden. So nothing here clears the mark, even when every call succeeds. Never
+  // rejects.
   async function removeLegacySheets(tabIds) {
     await Promise.all(tabIds.map(async (tabId) => {
       try {
@@ -422,12 +425,14 @@ const CJLifecycle = (() => {
   }
 
   // runtime.onInstalled. An install writes nothing, and the welcome page may open 5 s
-  // later. After an update from 1.1.2 or before, the tabs that hold 1.1.2's stylesheet
-  // need a reload (versions after it add none): they are marked first. Then, in one
-  // write, an update marks the popup's first-open view as seen, since the person has
-  // used Cookie Jar before, and with auto-reject off it queues the popup's notice that
-  // banners now stay visible (once each: a notice already there is kept). Each step is
-  // done when the other fails: a failure is logged.
+  // later. After an update from 1.1.2 or before, the tabs that may hold 1.1.2's
+  // stylesheet need a reload (versions after it add none): they are marked first
+  // (markLegacySheets), then the sheet is taken out of them with no reload
+  // (removeLegacySheets), behind, and the mark stays until each tab's next page (PC31).
+  // Then, in one write, an update marks the popup's first-open view as seen, since the
+  // person has used Cookie Jar before, and with auto-reject off it queues the popup's
+  // notice that banners now stay visible (once each: a notice already there is kept).
+  // Each step is done when the other fails: a failure is logged.
   async function onInstalled({ reason, previousVersion } = {}) {
     if (reason === 'install') {
       setTimeout(welcome, WELCOME_DELAY_MS);

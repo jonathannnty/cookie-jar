@@ -119,10 +119,12 @@ test('package.mjs runs the guard before any output exists', (t) => {
 
 test('package.mjs writes the zip where --out and --out= say, and nowhere else', (t) => {
   const { dir, run } = inCopy(t);
+  // Named for the version in manifest.json, whichever it is.
+  const zip = `cookie-jar-v${JSON.parse(fs.readFileSync(path.join(dir, 'manifest.json'), 'utf8')).version}.zip`;
   for (const [name, args] of [['a', ['--out', path.join(dir, 'a')]], ['b', [`--out=${path.join(dir, 'b')}`]]]) {
     const result = run(...args);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(fs.existsSync(path.join(dir, name, 'cookie-jar-v1.1.2.zip')), true);
+    assert.equal(fs.existsSync(path.join(dir, name, zip)), true, zip);
   }
   assert.equal(fs.existsSync(path.join(dir, 'dist')), false);
 });
