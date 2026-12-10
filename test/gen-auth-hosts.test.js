@@ -140,6 +140,36 @@ test('admit: https only; a public suffix or a host outside entityDomains goes to
   assert.deepEqual(admit('https://login.x.test/authorize', x, psl, NONE, 'suffix'), { kind: 'review', why: 'not a hostname' });
 });
 
+test('admit: a bare domain goes to review unless the data file names it in staticHosts; a bare product host stays a path rule', async () => {
+  // Listed whole, a big site's bare domain would stop tracker deletion on all of it.
+  const linkedin = { id: 'linkedin', entityDomains: ['linkedin.com'] };
+  assert.deepEqual(admit('https://linkedin.com/oauth/v2/authorization', linkedin, realPsl, NONE), { kind: 'review', why: 'bare domain' });
+  assert.deepEqual(admit('linkedin.com', linkedin, realPsl, NONE, 'host'), { kind: 'review', why: 'bare domain' });
+  assert.deepEqual(admit('https://x.test/authorize', { id: 'x', entityDomains: ['x.test'] }, psl, NONE), { kind: 'review', why: 'bare domain' });
+  // A host under it is listed as before.
+  assert.deepEqual(admit('https://www.linkedin.com/oauth/v2/authorization', linkedin, realPsl, NONE), { kind: 'host', entry: 'www.linkedin.com' });
+  // The data file may name one.
+  const curated = { ...linkedin, staticHosts: ['linkedin.com'] };
+  assert.deepEqual(admit('linkedin.com', curated, realPsl, NONE, 'host'), { kind: 'host', entry: 'linkedin.com' });
+  assert.deepEqual(admit('https://linkedin.com/oauth/v2/authorization', curated, realPsl, NONE), { kind: 'host', entry: 'linkedin.com' });
+  // A bare product host stays a path rule, and a suffix the data file asks for stays a suffix.
+  const github = { id: 'github', entityDomains: ['github.com'], productHosts: ['github.com'], pathRules: [{ prefixes: ['/login'] }] };
+  assert.deepEqual(admit('github.com', github, realPsl, NONE), { kind: 'path', entry: { host: 'github.com', prefixes: ['/login'] } });
+  assert.deepEqual(admit('https://github.com/login/oauth/authorize', github, realPsl, NONE),
+    { kind: 'path', entry: { host: 'github.com', prefixes: ['/login/oauth/authorize'] } });
+  assert.deepEqual(admit('b2clogin.com', { id: 'microsoft', entityDomains: ['b2clogin.com'] }, realPsl, NONE, 'suffix'), { kind: 'suffix', entry: 'b2clogin.com' });
+
+  // In a run: a source that names the bare domain lists nothing, and the review says why.
+  const discovery = 'https://www.linkedin.com/oauth/.well-known/openid-configuration';
+  const fetchers = stubFetchers({
+    urls: { [discovery]: { status: 200, body: { authorization_endpoint: 'https://linkedin.com/oauth/v2/authorization', end_session_endpoint: 'https://www.linkedin.com/oauth/v2/logout' } } },
+  });
+  const { list, summary } = await run({ psl: realPsl, data: dataOf([{ ...linkedin, discovery: [discovery] }]), fetchers });
+  assert.deepEqual(hostsOf(list), ['www.linkedin.com']);
+  assert.deepEqual(summary.review.map((r) => [r.provider, r.candidate, r.why, r.source]),
+    [['linkedin', 'https://linkedin.com/oauth/v2/authorization', 'bare domain', 'discovery']]);
+});
+
 test('isHostname: *.evil.test, a.okta.com/*, okta.com:443, a name with a quote, upper case and raw Unicode are refused before anything is written', async () => {
   const refused = ['*.evil.test', 'a.okta.com/*', 'okta.com:443', 'x".alpha.test', 'Login.Alpha.test', 'bücher.test',
     '', 'a', '-a.test', 'a-.test', 'a..test', '.a.test', 'a.test.', 'a b.test', 'a`b.test',

@@ -157,6 +157,9 @@ export function admit(candidate, provider, psl, coveredSuffixes, form) {
     return { kind: 'path', entry: { host, prefixes: [urlPath] } };
   }
   if (covering) return { kind: 'dropped', why: `under suffix ${covering}` };
+  // A bare domain listed whole would stop tracker deletion on all of a site (linkedin.com):
+  // only the data file may name one (finding F13).
+  if (psl.registrable(host) === host && !(provider.staticHosts || []).includes(host)) return review('bare domain');
   return { kind: 'host', entry: host };
 }
 
