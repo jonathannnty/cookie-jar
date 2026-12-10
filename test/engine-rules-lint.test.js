@@ -7,6 +7,9 @@
 //  (d) a hide step whose selector hides a page's root or a direct child of it (blanks
 //      the page: R4 cannot see a display:none hide).
 // A rule listed in DISABLED_CMPS never runs, so it is not flagged.
+// It also pins the enabled rules whose optOut hides but never clicks and that are not
+// marked cosmetic: Cookie Jar counts their optOut as the site's answer, so an engine update
+// that adds one must be looked at (it may hide a "consent or pay" wall and call it answered).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -189,6 +192,17 @@ function hidesPageRoot(selector) {
 // selectors hides each of them.
 const hidesRoot = (value) => selectorParts(value).some(hidesPageRoot);
 
+// A hiding declaration in a style value or a stylesheet rule: display: none,
+// visibility: hidden or opacity: 0, with or without !important.
+const HIDING_DECLARATION = /(?:^|[;{\s])(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0*)?)\s*(?:!\s*important\s*)?(?=;|}|$)/i;
+const hidingStyle = (css) => typeof css === 'string' && HIDING_DECLARATION.test(css);
+
+// Whether an optOut step hides something: a hide step, or a style step or stylesheet with a
+// hiding declaration. And whether it clicks.
+const hidesSomething = (step) => step.hide !== undefined
+  || hidingStyle(step.addStyle) || hidingStyle(step.setStyle) || hidingStyle(step.stylesheet);
+const clicks = (step) => step.click !== undefined || step.waitForThenClick !== undefined;
+
 // Step walker: calls visit(node) for every object under steps, whatever it is nested in
 // (then, else, any, steps, if).
 function walk(steps, visit) {
@@ -231,6 +245,21 @@ function flaggedRules(disabled) {
     });
   }
   return [...flagged].sort();
+}
+
+// Names of the enabled rules, not marked cosmetic, whose optOut hides something but never
+// clicks, wherever its steps sit (then, else, any).
+function hideOnlyRules(disabled) {
+  return readRules().filter((rule) => {
+    if (disabled.includes(rule.name) || rule.cosmetic === true) return false;
+    let hides = false;
+    let clicked = false;
+    walk(rule.optOut, (step) => {
+      if (hidesSomething(step)) hides = true;
+      if (clicks(step)) clicked = true;
+    });
+    return hides && !clicked;
+  }).map((rule) => rule.name).sort();
 }
 
 test('selector helpers split and strip as the lint relies on', () => {
@@ -317,6 +346,26 @@ test('a hide step is read whether its selector is a string or a list of them', (
   assert.equal(hidesRoot(['#cmp', 'body > div']), true);
   assert.equal(hidesRoot(['#polaris-css-lockdown-container', '.polaris-consent-widget']), false);
   assert.equal(hidesRoot(undefined), false);
+});
+
+test('a hiding declaration is display: none, visibility: hidden or opacity: 0', () => {
+  for (const css of ['display: none', 'display:none!important', 'visibility: hidden !important;', 'opacity: 0', 'top: 0; opacity:0.0; left: 0',
+    'x { display: none }', 'a{visibility:hidden}', 'DISPLAY: NONE']) {
+    assert.equal(hidingStyle(css), true, css);
+  }
+  for (const css of ['display: block', 'opacity: 0.5', 'opacity: 0.05', 'visibility: visible', 'z-index: 0', 'overflow: hidden', 'display: none-ish', '', undefined]) {
+    assert.equal(hidingStyle(css), false, String(css));
+  }
+});
+
+// Cookie Jar counts an optOut as the site's answer unless the rule is marked cosmetic
+// (CJEngine's hidesOnly), so a rule that only hides must be one whose evals answer. Both
+// here do: cookie-law-info calls CLI.disableAllCookies and CLI.reject_close, Cookie
+// Information Banner calls CookieInformation.declineAllCategories. sourcepoint-top only
+// hides and unlocks scrolling, so it is disabled.
+test('the enabled rules that hide but never click, and are not marked cosmetic, are exactly the known two on 18.14.0', () => {
+  assert.deepEqual(hideOnlyRules(C.DISABLED_CMPS), ['Cookie Information Banner', 'cookie-law-info']);
+  assert.ok(hideOnlyRules([]).includes('sourcepoint-top'), 'the check sees a stylesheet hide');
 });
 
 test('with nothing disabled the lint flags exactly the known four on 18.14.0', () => {

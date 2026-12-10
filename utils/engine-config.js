@@ -8,11 +8,15 @@ const CookieJarEngineConfig = (() => {
   // Rules the engine never runs (spec 5.4). The engine-rules lint flags
   // aws.amazon.com and automattic-cmp-optout (generic clicks) and no-transit-consent
   // (detection by utility classes), and rosbalt.ru (it hides a direct child of the
-  // page's app root, #__next). 'cookie-notice' and 'notice-cookie' are not
-  // rules in 18.14.0, so they are not listed.
+  // page's app root, #__next). sourcepoint-top answers nothing: its optOut only hides
+  // the notice, which may be a "consent or pay" wall, and undoes the page's scroll lock,
+  // and Cookie Jar never unlocks scrolling (spec 5.4, story D2). With no cosmetic flag,
+  // Cookie Jar would count each hide as an answer. Sourcepoint-frame still answers
+  // ordinary notices inside their frame; a wall is left to the person.
+  // 'cookie-notice' and 'notice-cookie' are not rules in 18.14.0, so they are not listed.
   const DISABLED_CMPS = Object.freeze([
     'healthline-media', 'pornhub-compact-cookie-banner', 'no-transit-consent', 'automattic-cmp-optout', 'aws.amazon.com',
-    'rosbalt.ru',
+    'rosbalt.ru', 'sourcepoint-top',
   ]);
 
   // The Sourcepoint frame rule (sourcepoint-frame.ts detectCmp) recognises its
