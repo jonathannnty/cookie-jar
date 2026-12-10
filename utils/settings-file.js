@@ -66,8 +66,10 @@ const CookieJarSettingsFile = (() => {
 
   // Per-site rules as the full page keeps them: keyed by site (G8), with only the chips it
   // offers (CookieJarRules.migrateCustomRules); an age rule only as a whole number of days
-  // from 1 (the days field's minimum); the patterns a person could type; and a confirmed
-  // exact name only with its exact pattern (CookieJarRules.floorOverridesOf), when there is one.
+  // from 1 (the days field's minimum); and the patterns a person could type. The exact names
+  // the file would take off the floor are apart (floorNames): each only with its exact
+  // pattern (CookieJarRules.floorOverridesOf), and none in the rules. An import takes one off
+  // the floor only once the person confirms that name (toImport; task-23-round-1-findings F1).
   function readRules(raw, notes) {
     const entries = own(raw, 'domains');
     for (const entry of entries) {
@@ -98,7 +100,7 @@ const CookieJarSettingsFile = (() => {
         notes.push(`Not imported: deleting ${quote(value)} even though Cookie Jar keeps it. That takes an exact cookie name the file also blocks, 50 at most.`);
       }
     }
-    return floorOverrides.length ? { domains, maxAgeDays, blockedPatterns, floorOverrides } : { domains, maxAgeDays, blockedPatterns };
+    return { rules: { domains, maxAgeDays, blockedPatterns }, floorNames: floorOverrides };
   }
 
   // The paused sites of either format, as sites: 1.1.2's hostnames (H9) and typed text are
@@ -117,11 +119,13 @@ const CookieJarSettingsFile = (() => {
   const capped = (notes) => (notes.length > 20 ? [...notes.slice(0, 20), `And ${notes.length - 20} more not imported.`] : notes);
   const refused = (why) => ({ ok: false, settings: null, errors: [why] });
 
-  // A settings file's text, read: {ok, settings: {preferences, customRules, sites}, errors}.
-  // A part the file does not hold is null (sites too: its pauses are left as they are). Each
-  // value goes through the normaliser typed input goes through, and each one left out is
-  // named in errors. A file that is not JSON, holds no settings, or has a part that is not
-  // the shape Cookie Jar writes is refused whole: ok false, settings null, errors saying why.
+  // A settings file's text, read: {ok, settings: {preferences, customRules, sites,
+  // floorNames}, errors}. A part the file does not hold is null (sites too: its pauses are
+  // left as they are); floorNames, the exact names its rules would take off the floor, is a
+  // list, empty when there are none. Each value goes through the normaliser typed input goes
+  // through, and each one left out is named in errors. A file that is not JSON, holds no
+  // settings, or has a part that is not the shape Cookie Jar writes is refused whole: ok
+  // false, settings null, errors saying why.
   function read(text) {
     let file;
     try {
@@ -148,10 +152,12 @@ const CookieJarSettingsFile = (() => {
       return refused('The file\'s paused sites are not in Cookie Jar\'s format.');
     }
     const notes = [];
+    const rules = absent(customRules) ? null : readRules(customRules, notes);
     const settings = {
       preferences: absent(preferences) ? null : readPreferences(preferences),
-      customRules: absent(customRules) ? null : readRules(customRules, notes),
+      customRules: rules && rules.rules,
       sites: absent(pausedSites) && absent(pausedDomains) ? null : readSites([...(pausedSites ?? []), ...(pausedDomains ?? [])], notes),
+      floorNames: rules ? rules.floorNames : [],
     };
     return { ok: true, settings, errors: capped(notes) };
   }
@@ -180,6 +186,28 @@ const CookieJarSettingsFile = (() => {
     };
   }
 
+  // The names rules take off the floor now: each confirmed (floorOverrides) with its exact
+  // pattern (CookieJarRules.floorOverridden).
+  const inForce = (rules) => CookieJarRules.floorOverridesOf(rules).filter((name) => CookieJarRules.floorOverridden(rules, name));
+
+  // What an import stores (CookieJarSettings.importFile): the file's settings (read()'s), its
+  // rules with only these names off the floor: of the names the file would take off it
+  // (floorNames), those the person confirmed, each by its own Delete {name} (confirmed), and
+  // those already off it now (current: CookieJarSettings.forFile), which need no question
+  // again. Every other name's pattern is stored, and the floor keeps its cookies (story B11;
+  // task-23-round-1-findings F1). A name confirmed that the file does not list counts for
+  // nothing.
+  function toImport(settings, current, confirmed = []) {
+    const { preferences = null, customRules = null, sites = null, floorNames = [] } = settings;
+    if (!customRules) return { preferences, customRules: null, sites };
+    const already = inForce(current && current.customRules);
+    const yes = Array.isArray(confirmed) ? confirmed : [];
+    const names = floorNames.filter((name) => already.includes(name) || yes.includes(name));
+    const { domains, maxAgeDays, blockedPatterns } = customRules;
+    const rules = names.length ? { domains, maxAgeDays, blockedPatterns, floorOverrides: names } : { domains, maxAgeDays, blockedPatterns };
+    return { preferences, customRules: rules, sites };
+  }
+
   // A rule's chips, as words: "Tracking blocked, Functional allowed".
   const CHIP_LABELS = { tracking: 'Tracking', advertising: 'Advertising', analytics: 'Analytics', functional: 'Functional' };
   function chipsOf(overrides) {
@@ -191,24 +219,31 @@ const CookieJarSettingsFile = (() => {
   // carries its pattern), by area in AREAS' order: in each, what comes in or changes, in the
   // file's order, then what goes. current: what is in force ({preferences, customRules,
   // sites}: CookieJarSettings.forFile). incoming: read()'s settings, which replace the
-  // preferences and the per-site rules (patterns, age rule and confirmed names included) that
-  // the file holds. Its pauses are added to the person's (mode 'merge'), or become them
-  // ('replace'), so the two modes differ only in pauses. A part the file does not hold
-  // changes nothing. Given the stored cookies (values dropped), each pattern the file adds
-  // also carries matches: those it would delete once imported (patternMatches, with the
-  // preferences and rules the import leaves in force).
-  function preview(current, incoming, mode, cookies) {
+  // preferences and the per-site rules (patterns and age rule included) that the file holds.
+  // Its pauses are added to the person's (mode 'merge'), or become them ('replace'), so the
+  // two modes differ only in pauses. A part the file does not hold changes nothing. Each name
+  // the file would take off the floor that is not off it now asks its own question, in typed
+  // input's words, and carries name, question and confirmed (whether it is among confirmed,
+  // the names the person said Delete to): unconfirmed, its line says the name stays kept
+  // (toImport; task-23-round-1-findings F1). Given the stored cookies (values dropped), each
+  // pattern the file adds also carries matches: those it would delete once imported
+  // (patternMatches, with the preferences and rules the import leaves in force, confirmed
+  // names included).
+  function preview(current, incoming, mode, cookies, confirmed = []) {
     const entries = { floor: [], preferences: [], rules: [], patterns: [], pauses: [] };
     const note = (area, change, text, extra = {}) => entries[area].push({ area, change, text, ...extra });
     const comesIn = (before, after) => after.filter((item) => !before.includes(item));
+    const stored = toImport(incoming, current, confirmed).customRules;
 
     if (incoming.customRules) {
-      const before = rulesOf(current.customRules);
-      const after = rulesOf(incoming.customRules);
-      for (const name of comesIn(before.floorOverrides, after.floorOverrides)) {
-        note('floor', 'add', `Delete ${name} even though Cookie Jar keeps it to protect sign-ins and settings`);
+      const already = inForce(current.customRules);
+      const yes = Array.isArray(confirmed) ? confirmed : [];
+      for (const name of comesIn(already, incoming.floorNames || [])) {
+        const question = `Delete ${name} even though Cookie Jar keeps it to protect sign-ins and settings?`;
+        const sure = yes.includes(name);
+        note('floor', 'add', sure ? question.slice(0, -1) : `${name} stays kept to protect sign-ins and settings`, { name, confirmed: sure, question });
       }
-      for (const name of comesIn(after.floorOverrides, before.floorOverrides)) note('floor', 'remove', `Keep ${name} again to protect sign-ins and settings`);
+      for (const name of comesIn(inForce(stored), already)) note('floor', 'remove', `Keep ${name} again to protect sign-ins and settings`);
     }
 
     if (incoming.preferences) {
@@ -222,7 +257,7 @@ const CookieJarSettingsFile = (() => {
 
     if (incoming.customRules) {
       const before = rulesOf(current.customRules);
-      const after = rulesOf(incoming.customRules);
+      const after = rulesOf(stored);
       const ruleFor = (rules, domain) => rules.domains.find((rule) => rule.domain === domain);
       for (const rule of after.domains) {
         const was = ruleFor(before, rule.domain);
@@ -241,7 +276,7 @@ const CookieJarSettingsFile = (() => {
       }
       const prefs = incoming.preferences ?? current.preferences;
       for (const pattern of comesIn(before.blockedPatterns, after.blockedPatterns)) {
-        const matches = Array.isArray(cookies) ? { matches: patternMatches(pattern, cookies, prefs, incoming.customRules) } : {};
+        const matches = Array.isArray(cookies) ? { matches: patternMatches(pattern, cookies, prefs, stored) } : {};
         note('patterns', 'add', `Add the pattern ${pattern}`, { pattern, ...matches });
       }
       for (const pattern of comesIn(after.blockedPatterns, before.blockedPatterns)) note('patterns', 'remove', `Remove the pattern ${pattern}`, { pattern });
@@ -292,5 +327,5 @@ const CookieJarSettingsFile = (() => {
     return [{ name, domain: '' }, ...named].some((cookie) => CookieJarRules.onFloor(classify(cookie).category, name, cookie.domain));
   }
 
-  return { AREAS, read, build, preview, patternMatches, floorKeeps };
+  return { AREAS, read, build, toImport, preview, patternMatches, floorKeeps };
 })();

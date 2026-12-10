@@ -19,10 +19,11 @@ const ADVANCED_DEFS = [
 let loaded = CookiePrefs.mergePrefs(null);
 let edited = structuredClone(loaded);
 
-// What the page says when Save, Reset or an import could not store the change, and when
-// the settings to export or to compare an import with could not be read.
+// What the page says when Save, Reset or an import could not store the change, and, as the
+// full page says it (CookieJarSettingsFileUI), when the settings to export or to compare an
+// import with could not be read.
 const NOT_SAVED = 'The change was not saved. Try again.';
-const SETTINGS_UNREAD = 'The settings could not be read. Try again.';
+const { SETTINGS_UNREAD } = CookieJarSettingsFileUI;
 
 function setStatus(msg, timeout = 0) {
   const el = document.getElementById('saveStatus');
@@ -189,131 +190,44 @@ document.getElementById('btnExport')?.addEventListener('click', async () => {
 });
 
 // ── Import ─────────────────────────────────────────────
-// A file is read through the normalisers typed input goes through (CookieJarSettingsFile.read);
-// what it would change shows first, each new pattern with the stored cookies it would delete
-// (B11), and nothing is written until Import (H11). Its paused sites merge with the person's,
-// or replace them. "Invalid file" is said only of a file that cannot be read; a write that
-// cannot be stored says the change was not saved, and the preview stays to try again.
-const PAUSES_NOT_IMPORTED = 'Imported, but not the paused sites. Try again.';
-// The file waiting for Import: {settings, errors, current, cookies, mode}.
-let pendingImport = null;
+// The flow both settings pages share (CookieJarSettingsFileUI.wireImport): what a file would
+// change shows first, each name it would take off the floor with its own question, and
+// nothing is written until Import. This page says how it went in its status line, and once
+// the file is stored, shows the preferences in force.
 
-const el = (tag, className = '', text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
-
-// The stored cookies, every partition, as {name, domain}: each value is dropped as they are
-// read, before anything else sees them.
-async function storedCookies() {
-  try {
-    return (await chrome.cookies.getAll({ partitionKey: {} })).map(({ name, domain }) => ({ name, domain }));
-  } catch {
-    return [];
-  }
+// An element with the given properties (className, textContent, ...) and children: a
+// file's strings reach the page only this way, as text.
+function make(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
 }
 
-function closeImport() {
-  pendingImport = null;
-  document.getElementById('importPreview').hidden = true;
-}
-
-// The stored cookies a new pattern would delete: 50 at most shown, then how many more.
-function matchesOf(matches) {
-  const block = el('div', 'import-matches');
-  if (!matches.length) {
-    block.textContent = 'It deletes none of the cookies stored now.';
-    return block;
-  }
-  const list = el('ul');
-  list.append(...matches.slice(0, 50).map((m) => el('li', '', `${m.name} on ${m.domain}`)));
-  if (matches.length > 50) list.append(el('li', '', `and ${matches.length - 50} more`));
-  block.append(matches.length === 1 ? 'It would delete this stored cookie:' : `It would delete these ${matches.length} stored cookies:`, list);
-  return block;
-}
-
-// The changes by area, each new pattern with the cookies it would delete, then what the file
-// held that was not imported. Every string from the file is set as text.
-function renderImport() {
-  const { settings, errors, current, cookies, mode } = pendingImport;
-  const parts = [];
-  const section = (title) => {
-    const list = el('ul', 'import-list');
-    parts.push(el('h3', 'import-area', title), list);
-    return list;
-  };
-  let list = null;
-  let area = null;
-  for (const entry of CookieJarSettingsFile.preview(current, settings, mode, cookies)) {
-    if (entry.area !== area) list = section(CookieJarSettingsFile.AREAS[(area = entry.area)]);
-    const item = el('li', '', entry.text);
-    if (entry.matches) item.append(matchesOf(entry.matches));
-    list.append(item);
-  }
-  if (!parts.length) parts.push(el('p', 'import-intro', 'This file changes nothing.'));
-  if (errors.length) section('Not imported').append(...errors.map((note) => el('li', '', note)));
-  document.getElementById('importChanges').replaceChildren(...parts);
-  document.getElementById('importPauses').hidden = !Array.isArray(settings.sites);
-  document.getElementById('importMerge').setAttribute('aria-pressed', String(mode === 'merge'));
-  document.getElementById('importReplace').setAttribute('aria-pressed', String(mode === 'replace'));
-  document.getElementById('importPreview').hidden = false;
-}
-
-document.getElementById('btnImport')?.addEventListener('click', () => {
-  document.getElementById('importFile').click();
-});
-
-document.getElementById('importFile')?.addEventListener('change', async e => {
-  const file = e.target.files?.[0];
-  e.target.value = '';
-  if (!file) return;
-  const { ok, settings, errors } = CookieJarSettingsFile.read(await file.text().catch(() => null));
-  if (!ok) {
-    closeImport();
-    setStatus('Import failed — invalid file', 3000);
-    return;
-  }
-  let current;
-  try {
-    current = await CookieJarSettings.forFile();
-  } catch {
-    closeImport();
-    setStatus(SETTINGS_UNREAD);
-    return;
-  }
-  pendingImport = { settings, errors, current, cookies: await storedCookies(), mode: 'merge' };
-  renderImport();
-});
-
-for (const [id, mode] of [['importMerge', 'merge'], ['importReplace', 'replace']]) {
-  document.getElementById(id)?.addEventListener('click', () => {
-    if (!pendingImport) return;
-    pendingImport.mode = mode;
-    renderImport();
-  });
-}
-
-document.getElementById('importCancel')?.addEventListener('click', closeImport);
-
-// Its preferences and rules in one set, then its paused sites (CookieJarSettings.importFile).
-document.getElementById('importConfirm')?.addEventListener('click', async e => {
-  if (!pendingImport) return;
-  const button = e.currentTarget;
-  button.disabled = true;
-  let result = null;
-  try {
-    result = await CookieJarSettings.importFile(pendingImport.settings, pendingImport.mode);
-  } catch {
-    setStatus(NOT_SAVED);
-  } finally {
-    button.disabled = false;
-  }
-  if (!result) return;
-  closeImport();
-  try {
-    await load();
-  } catch {
-    // the follower shows it
-  }
-  if (result.pauses) setStatus('Imported ✓', 2500);
-  else setStatus(PAUSES_NOT_IMPORTED);
+CookieJarSettingsFileUI.wireImport({
+  ids: {
+    open: 'btnImport', input: 'importFile', preview: 'importPreview', changes: 'importChanges', pauses: 'importPauses',
+    merge: 'importMerge', replace: 'importReplace', confirm: 'importConfirm', cancel: 'importCancel',
+  },
+  make,
+  heading: 'h3',
+  classes: {
+    heading: 'import-area', list: 'import-list', matches: 'import-matches', matchesList: '',
+    question: 'import-question', toggle: 'btn btn-outline btn-sm', empty: 'import-intro',
+  },
+  on: {
+    invalid: () => setStatus('Import failed — invalid file', 3000),
+    unread: () => setStatus(SETTINGS_UNREAD),
+    notSaved: () => setStatus(NOT_SAVED),
+    imported: async ({ pauses }) => {
+      try {
+        await load();
+      } catch {
+        // the follower shows it
+      }
+      if (pauses) setStatus('Imported ✓', 2500);
+      else setStatus(CookieJarSettingsFileUI.PAUSES_NOT_IMPORTED);
+    },
+  },
 });
 
 // A change made elsewhere (the popup, the full page, another device by sync) shows at

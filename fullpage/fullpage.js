@@ -810,16 +810,6 @@ const custPatternPreview = document.getElementById('custPatternPreview');
 // Each question's token: a later one, or an edit of the input, drops an earlier one.
 let patternAsked = 0;
 
-// The stored cookies, every partition, as {name, domain}: each value is dropped as they are
-// read, before anything else sees them.
-async function storedCookies() {
-  try {
-    return (await chrome.cookies.getAll({ partitionKey: {} })).map(({ name, domain }) => ({ name, domain }));
-  } catch {
-    return [];
-  }
-}
-
 // The pattern and, when the person confirmed it, its name off the floor, out of rules.
 function withoutPattern(rules, p) {
   rules.blockedPatterns = rules.blockedPatterns.filter((pattern) => pattern !== p);
@@ -843,22 +833,16 @@ const panelButtons = (...buttons) => make('div', { className: 'fp-preview-row' }
   return button;
 }));
 
-// The stored cookies a pattern would delete: 50 at most shown, then how many more.
-function matchesOf(matches) {
-  if (!matches.length) return make('p', { className: 'fp-preview-matches', textContent: 'It deletes none of the cookies stored now.' });
-  const shown = matches.slice(0, 50).map((m) => make('li', { textContent: `${m.name} on ${m.domain}` }));
-  if (matches.length > 50) shown.push(make('li', { textContent: `and ${matches.length - 50} more` }));
-  return make('div', { className: 'fp-preview-matches' },
-    matches.length === 1 ? 'It would delete this stored cookie:' : `It would delete these ${matches.length} stored cookies:`,
-    make('ul', { className: 'fp-preview-list' }, ...shown));
-}
+// The stored cookies a pattern would delete, listed as an import's preview lists them.
+const MATCH_CLASSES = { matches: 'fp-preview-matches', matchesList: 'fp-preview-list' };
+const matchesOf = (matches) => CookieJarSettingsFileUI.matchesOf(make, MATCH_CLASSES, matches);
 
 // Pattern p, typed or a preset: the floor question for a typed exact name Cookie Jar keeps,
 // else the preview.
 async function askPattern(p, typed) {
   const asked = ++patternAsked;
   showPatternPanel();
-  const cookies = await storedCookies();
+  const cookies = await CookieJarSettings.storedCookies();
   if (asked !== patternAsked) return;
   if (!typed || !CookieJarSettingsFile.floorKeeps(p, cookies)) {
     previewPattern(p, cookies, false, asked);
@@ -1289,7 +1273,7 @@ document.getElementById('statsExportBtn')?.addEventListener('click', async () =>
 // ── Export / Import settings ───────────────────────────
 // The same file as Options' (CookieJarSettingsFile.build): the settings in force and the
 // person's paused sites (CookieJarSettings.forFile).
-const SETTINGS_UNREAD = 'The settings could not be read. Try again.';
+const { SETTINGS_UNREAD } = CookieJarSettingsFileUI;
 document.getElementById('fpExportSettings')?.addEventListener('click', async () => {
   let text;
   try {
@@ -1304,16 +1288,12 @@ document.getElementById('fpExportSettings')?.addEventListener('click', async () 
   URL.revokeObjectURL(url);
 });
 
-// A file is read through the normalisers typed input goes through (CookieJarSettingsFile.read);
-// what it would change shows first, each new pattern with the stored cookies it would delete
-// (B11), and nothing is written until Import (H11). Its paused sites merge with the person's,
-// or replace them. "Invalid file" is said only of a file that cannot be read; a write that
-// cannot be stored says the change was not saved, and the preview stays to try again.
+// The flow both settings pages share (CookieJarSettingsFileUI.wireImport): what a file would
+// change shows first, each name it would take off the floor with its own question, and
+// nothing is written until Import. The import button says how it went, and what could not be
+// done shows under it. Once the file is stored, the page shows what is stored: the rows, and
+// an open Customize view's rules, so its × and chips act on them.
 const IMPORT_LABEL = '↑ Import Settings';
-const PAUSES_NOT_IMPORTED = 'Imported, but not the paused sites. Try again.';
-const importPreview = document.getElementById('fpImportPreview');
-// The file waiting for Import: {settings, errors, current, cookies, mode}.
-let pendingImport = null;
 
 // The import button says how an import went, for 2 seconds.
 function flashImport(text) {
@@ -1323,95 +1303,30 @@ function flashImport(text) {
   setTimeout(() => { button.textContent = IMPORT_LABEL; }, 2000);
 }
 
-function closeImport() {
-  pendingImport = null;
-  if (importPreview) importPreview.hidden = true;
-}
-
-// The changes by area, each new pattern with the cookies it would delete, then what the file
-// held that was not imported. Every string from the file is set as text.
-function renderImport() {
-  const { settings, errors, current, cookies, mode } = pendingImport;
-  const parts = [];
-  const section = (title) => {
-    const list = make('ul', { className: 'fp-preview-list' });
-    parts.push(make('h4', { className: 'fp-preview-area', textContent: title }), list);
-    return list;
-  };
-  let list = null;
-  let area = null;
-  for (const entry of CookieJarSettingsFile.preview(current, settings, mode, cookies)) {
-    if (entry.area !== area) list = section(CookieJarSettingsFile.AREAS[(area = entry.area)]);
-    list.append(make('li', { textContent: entry.text }, ...(entry.matches ? [matchesOf(entry.matches)] : [])));
-  }
-  if (!parts.length) parts.push(make('p', { className: 'cust-section-desc', textContent: 'This file changes nothing.' }));
-  if (errors.length) section('Not imported').append(...errors.map((note) => make('li', { textContent: note })));
-  document.getElementById('fpImportChanges')?.replaceChildren(...parts);
-  const pauses = document.getElementById('fpImportPauses');
-  if (pauses) pauses.hidden = !Array.isArray(settings.sites);
-  document.getElementById('fpImportMerge')?.setAttribute('aria-pressed', String(mode === 'merge'));
-  document.getElementById('fpImportReplace')?.setAttribute('aria-pressed', String(mode === 'replace'));
-  if (importPreview) importPreview.hidden = false;
-}
-
-document.getElementById('fpImportSettings')?.addEventListener('click', () => {
-  document.getElementById('fpImportFile')?.click();
-});
-
-document.getElementById('fpImportFile')?.addEventListener('change', async function () {
-  const file = this.files?.[0];
-  this.value = '';
-  if (!file) return;
-  showMessage('fpImportError', '');
-  const { ok, settings, errors } = CookieJarSettingsFile.read(await file.text().catch(() => null));
-  if (!ok) {
-    closeImport();
-    flashImport('✗ Invalid file');
-    return;
-  }
-  let current;
-  try {
-    current = await CookieJarSettings.forFile();
-  } catch {
-    closeImport();
-    showMessage('fpImportError', SETTINGS_UNREAD);
-    return;
-  }
-  pendingImport = { settings, errors, current, cookies: await storedCookies(), mode: 'merge' };
-  renderImport();
-});
-
-for (const [id, mode] of [['fpImportMerge', 'merge'], ['fpImportReplace', 'replace']]) {
-  document.getElementById(id)?.addEventListener('click', () => {
-    if (!pendingImport) return;
-    pendingImport.mode = mode;
-    renderImport();
-  });
-}
-
-document.getElementById('fpImportCancel')?.addEventListener('click', closeImport);
-
-// Its preferences and rules in one set, then its paused sites (CookieJarSettings.importFile).
-// The page then shows what is stored: the rows, and an open Customize view's rules, so its ×
-// and chips act on them.
-document.getElementById('fpImportConfirm')?.addEventListener('click', async function () {
-  if (!pendingImport) return;
-  this.disabled = true;
-  let result = null;
-  try {
-    result = await CookieJarSettings.importFile(pendingImport.settings, pendingImport.mode);
-  } catch {
-    showMessage('fpImportError', NOT_SAVED);
-  } finally {
-    this.disabled = false;
-  }
-  if (!result) return;
-  closeImport();
-  showMessage('fpImportError', result.pauses ? '' : PAUSES_NOT_IMPORTED);
-  if (result.pauses) flashImport('✓ Imported');
-  await renderRows();
-  await loadCustomRules();
-  if (customizeVisible) renderCustomize();
+CookieJarSettingsFileUI.wireImport({
+  ids: {
+    open: 'fpImportSettings', input: 'fpImportFile', preview: 'fpImportPreview', changes: 'fpImportChanges', pauses: 'fpImportPauses',
+    merge: 'fpImportMerge', replace: 'fpImportReplace', confirm: 'fpImportConfirm', cancel: 'fpImportCancel',
+  },
+  make,
+  heading: 'h4',
+  classes: {
+    heading: 'fp-preview-area', list: 'fp-preview-list', ...MATCH_CLASSES,
+    question: 'cust-section-desc', toggle: 'fp-io-btn', empty: 'cust-section-desc',
+  },
+  on: {
+    chosen: () => showMessage('fpImportError', ''),
+    invalid: () => flashImport('✗ Invalid file'),
+    unread: () => showMessage('fpImportError', SETTINGS_UNREAD),
+    notSaved: () => showMessage('fpImportError', NOT_SAVED),
+    imported: async ({ pauses }) => {
+      showMessage('fpImportError', pauses ? '' : CookieJarSettingsFileUI.PAUSES_NOT_IMPORTED);
+      if (pauses) flashImport('✓ Imported');
+      await renderRows();
+      await loadCustomRules();
+      if (customizeVisible) renderCustomize();
+    },
+  },
 });
 
 // ── Donut tooltip hit-test ─────────────────────────────

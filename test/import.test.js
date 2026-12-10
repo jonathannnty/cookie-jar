@@ -1,10 +1,12 @@
 // Story H11 (unit `import`): a settings file is read through the normalisers typed input goes
 // through (CookieJarSettingsFile.read, utils/settings-file.js). Malformed and hostile files are
 // rejected or normalised, a version 1 file's paused hostnames become sites (H9), rules are
-// keyed by site (G8), and the floor holds for imported patterns (B11). preview lists every
-// change an import would make, and patternMatches the stored cookies a pattern would delete,
-// never a value. The export carries the settings in force: sync's, else an older install's
-// local copy (task 23 item 2). test/e2e/import.spec.js drives the pages.
+// keyed by site (G8), and the floor holds for imported patterns (B11): a cookie name the file
+// would take off the floor leaves it only once the person confirms that name (toImport;
+// task-23-round-1-findings F1). preview lists every change an import would make, and
+// patternMatches the stored cookies a pattern would delete, never a value. The export carries
+// the settings in force: sync's, else an older install's local copy (task 23 item 2).
+// test/settings-file-ui.test.js drives the shared import flow; test/e2e/import.spec.js the pages.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -82,14 +84,19 @@ test('malformed and hostile files are rejected or normalised', () => {
     categories: { tracking: false, analytics: true }, simple: { optional: true }, autoConsent: { enabled: false },
   })));
   // Rules: keyed by site, with only the chips Cookie Jar offers (G8); the patterns a person can
-  // type; an age rule only as a whole number of days from 1; and a confirmed exact name only
-  // with its exact pattern, wildcards never.
+  // type; and an age rule only as a whole number of days from 1. The names the file would take
+  // off the floor are apart (floorNames): exact names with their exact pattern, wildcards
+  // never, and none in the rules until the person confirms it (F1).
   assert.deepEqual(plain(settings.customRules), {
     domains: [{ domain: 'hostile.example', overrides: { tracking: false } }],
     maxAgeDays: null,
     blockedPatterns: ['*session*', '*token*', '*sid*', '*_id', '<img src=x onerror=alert(1)>', 'remember_me'],
-    floorOverrides: ['remember_me'],
   });
+  assert.deepEqual(plain(settings.floorNames), ['remember_me']);
+  // Imported with no name confirmed, remember_me (a sign-in cookie) stays kept.
+  const imported = F.toImport(settings, { preferences: defaults, customRules: undefined, sites: [] }, []);
+  assert.equal(Object.hasOwn(imported.customRules, 'floorOverrides'), false, 'no name off the floor');
+  assert.equal(reason('remember_me', 'app.example', defaults, imported.customRules), null, 'remember_me stays kept');
   assert.deepEqual(plain(settings.sites), ['legacy.example', 'paused.example']);
   // Each value left out is named in a note.
   for (const dropped of ['co.uk', '*.wild.example', '<img src=x onerror=alert(1)>', 'not a rule', '-5', 'ab*', '42', 'PHPSESSID', '7']) {
@@ -113,11 +120,11 @@ test('B11: a *session* pattern still leaves floor cookies kept', () => {
   const { ok, settings } = F.read(fixture('session-pattern.json'));
   assert.equal(ok, true);
   assert.deepEqual(plain(settings.customRules), { domains: [], maxAgeDays: null, blockedPatterns: ['*session*'] });
-  // hostile.json's patterns too: *session*, *token*, *sid* and *_id. Its confirmed exact name
-  // (remember_me) has its own exact pattern; PHPSESSID, confirmed without one, is not taken off
-  // the floor.
+  // hostile.json's patterns too: *session*, *token*, *sid* and *_id, as imported with no name
+  // confirmed (F1). PHPSESSID, which its file would take off the floor with no pattern of its
+  // own, is not even asked about.
   for (const file of ['session-pattern.json', 'hostile.json']) {
-    const rules = F.read(fixture(file)).settings.customRules;
+    const rules = F.toImport(F.read(fixture(file)).settings, { preferences: defaults, customRules: undefined, sites: [] }, []).customRules;
     for (const prefs of [defaults, simpleStrict, advancedAllOff]) {
       for (const [name, domain] of [['PHPSESSID', 'app.example'], ['sessionid', '.app.example'], ['XSRF-TOKEN', 'app.example'],
         ['SID', '.google.com'], ['session_id', '.app.example'], ['my_session_pref', 'app.example']]) {
@@ -193,9 +200,11 @@ test('preview lists every change; merge and replace differ only in pauses', () =
     pausedSites: ['kept.example', 'new.example'],
   })).settings;
 
+  // SID, which the file would take off the floor, asks its question, unconfirmed: it stays kept.
+  const question = 'Delete SID even though Cookie Jar keeps it to protect sign-ins and settings?';
   const merge = plain(F.preview(current, incoming, 'merge'));
   assert.deepEqual(merge, [
-    { area: 'floor', change: 'add', text: 'Delete SID even though Cookie Jar keeps it to protect sign-ins and settings' },
+    { area: 'floor', change: 'add', name: 'SID', confirmed: false, question, text: 'SID stays kept to protect sign-ins and settings' },
     { area: 'floor', change: 'remove', text: 'Keep PHPSESSID again to protect sign-ins and settings' },
     { area: 'preferences', change: 'change', text: 'Mode: Simple → Advanced' },
     { area: 'preferences', change: 'change', text: 'Automatically reject cookie consent banners: on → off' },
@@ -209,6 +218,10 @@ test('preview lists every change; merge and replace differ only in pauses', () =
     { area: 'patterns', change: 'remove', text: 'Remove the pattern gone*', pattern: 'gone*' },
     { area: 'pauses', change: 'add', text: 'Pause new.example' },
   ]);
+  // Confirmed (its [Delete SID]), it says so; nothing else changes.
+  const confirmed = plain(F.preview(current, incoming, 'merge', undefined, ['SID']));
+  assert.deepEqual(confirmed[0], { area: 'floor', change: 'add', name: 'SID', confirmed: true, question, text: 'Delete SID even though Cookie Jar keeps it to protect sign-ins and settings' });
+  assert.deepEqual(confirmed.slice(1), merge.slice(1));
   const replace = plain(F.preview(current, incoming, 'replace'));
   const notPauses = (entries) => entries.filter((e) => e.area !== 'pauses');
   assert.deepEqual(notPauses(replace), notPauses(merge), 'the same, but for the pauses');
@@ -218,16 +231,65 @@ test('preview lists every change; merge and replace differ only in pauses', () =
   ]);
 
   // A part the file does not hold changes nothing, in either mode; the age rule's other
-  // changes, and a file that changes nothing, read as they should.
-  assert.deepEqual(plain(F.preview(current, { preferences: null, customRules: null, sites: null }, 'replace')), []);
-  assert.deepEqual(plain(F.preview(current, { preferences: current.preferences, customRules: current.customRules, sites: current.sites }, 'replace')), []);
+  // changes, and a file that changes nothing, read as they should. The person's own export,
+  // imported again, changes nothing: a name already off the floor (PHPSESSID, with its
+  // pattern) is not asked about again, and stays off.
+  assert.deepEqual(plain(F.preview(current, { preferences: null, customRules: null, sites: null, floorNames: [] }, 'replace')), []);
+  const again = F.read(F.build(current)).settings;
+  assert.deepEqual(plain(F.preview(current, again, 'replace')), []);
+  assert.deepEqual(plain(F.toImport(again, current, []).customRules), current.customRules);
   const ageOnly = (from, to) => plain(F.preview({ ...current, customRules: { ...current.customRules, maxAgeDays: from } },
-    { preferences: null, customRules: { ...current.customRules, maxAgeDays: to }, sites: null }, 'merge'));
+    { preferences: null, customRules: { ...current.customRules, maxAgeDays: to }, sites: null, floorNames: ['PHPSESSID'] }, 'merge'));
   assert.deepEqual(ageOnly(null, 1), [{ area: 'rules', change: 'add', text: 'Delete cookies that last longer than 1 day' }]);
   assert.deepEqual(ageOnly(30, null), [{ area: 'rules', change: 'remove', text: 'Stop deleting cookies that last longer than 30 days' }]);
   // With nothing stored yet: no rules, no pauses, the default preferences.
   assert.deepEqual(plain(F.preview({ preferences: defaults, customRules: undefined, sites: [] }, F.read(fixture('session-pattern.json')).settings, 'replace')),
     [{ area: 'patterns', change: 'add', text: 'Add the pattern *session*', pattern: '*session*' }]);
+});
+
+// task-23-round-1-findings F1: an import takes a cookie name off the floor only once the person
+// confirms that name, as typed input does; a name already off the floor stays off.
+test('F1: an import with three floor names and one confirmed stores only that one; the floor keeps the other two', async () => {
+  const file = JSON.stringify({
+    version: 1,
+    customRules: {
+      domains: [], maxAgeDays: null,
+      blockedPatterns: ['PHPSESSID', 'sessionid', 'remember_me', '_ga'],
+      floorOverrides: ['PHPSESSID', 'sessionid', 'remember_me'],
+    },
+  });
+  const { ok, settings } = F.read(file);
+  assert.equal(ok, true);
+  assert.deepEqual(plain(settings.floorNames), ['PHPSESSID', 'sessionid', 'remember_me']);
+  const nothing = { preferences: defaults, customRules: undefined, sites: [] };
+  // The preview asks about each, unconfirmed; [Delete sessionid] confirms sessionid alone.
+  assert.deepEqual(plain(F.preview(nothing, settings, 'merge', [], ['sessionid'])).filter((e) => e.area === 'floor').map((e) => [e.name, e.confirmed]),
+    [['PHPSESSID', false], ['sessionid', true], ['remember_me', false]]);
+  // A name the file does not list is never confirmed by the page's answer.
+  assert.deepEqual(plain(F.toImport(settings, nothing, ['sessionid', 'SID']).customRules.floorOverrides), ['sessionid']);
+
+  // Stored as Import stores it (CookieJarSettings.importFile): every pattern, one name off the floor.
+  const chrome = createChrome();
+  const page = loadScripts([...SCRIPTS, 'utils/settings.js'], { chrome, structuredClone }, ['CookieJarSettings']);
+  await page.CookieJarSettings.importFile(F.toImport(settings, nothing, ['sessionid']), 'merge');
+  const stored = chrome._.storage.sync.customRules;
+  assert.deepEqual(plain(stored), {
+    domains: [], maxAgeDays: null,
+    blockedPatterns: ['PHPSESSID', 'sessionid', 'remember_me', '_ga'],
+    floorOverrides: ['sessionid'],
+  });
+  for (const prefs of [defaults, simpleStrict, advancedAllOff]) {
+    assert.equal(reason('PHPSESSID', 'app.example', prefs, stored), null, 'PHPSESSID stays kept');
+    assert.equal(reason('remember_me', '.app.example', prefs, stored), null, 'remember_me stays kept');
+    assert.equal(reason('sessionid', '.app.example', prefs, stored), 'pattern', 'sessionid, confirmed, is deleted');
+  }
+  // With none confirmed, no name leaves the floor.
+  assert.equal(Object.hasOwn(F.toImport(settings, nothing, []).customRules, 'floorOverrides'), false);
+  // A name already off the floor (stored, with its pattern) stays off without a question; one
+  // stored without its pattern (no effect) is asked about like a new one.
+  const inForce = { preferences: defaults, customRules: { domains: [], maxAgeDays: null, blockedPatterns: ['PHPSESSID'], floorOverrides: ['PHPSESSID', 'remember_me'] }, sites: [] };
+  assert.deepEqual(plain(F.preview(inForce, settings, 'merge', [])).filter((e) => e.area === 'floor').map((e) => e.name), ['sessionid', 'remember_me']);
+  assert.deepEqual(plain(F.toImport(settings, inForce, []).customRules.floorOverrides), ['PHPSESSID']);
 });
 
 test('patternMatches lists only cookies the rule would delete after the floor, with no values', () => {
@@ -307,5 +369,5 @@ test('item 2: with sync empty and legacy local values, the export carries the lo
   // And it reads back as it was written.
   const back = page.CookieJarSettingsFile.read(text);
   assert.equal(back.ok, true);
-  assert.deepEqual(plain(back.settings), { preferences: file.preferences, customRules: RULES, sites: ['old.example', 'paused.example'] });
+  assert.deepEqual(plain(back.settings), { preferences: file.preferences, customRules: RULES, sites: ['old.example', 'paused.example'], floorNames: [] });
 });

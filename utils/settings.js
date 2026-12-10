@@ -8,7 +8,8 @@
 // (findings M3, M8). A page's writes run one after another, in call order. Also the diff
 // Options saves (only what the person changed), the follower a page renders again from
 // when a setting changes, and the storage side of a settings file (spec 5.9): what an
-// export carries, and an import's writes. Needs utils/prefs.js (CookiePrefs) loaded first.
+// export carries, an import's writes, and the stored cookies a preview lists, their values
+// dropped. Needs utils/prefs.js (CookiePrefs) loaded first.
 const CookieJarSettings = (() => {
   // The page's writes: each starts once the one before it has ended, stored or failed.
   let writes = Promise.resolve();
@@ -101,7 +102,18 @@ const CookieJarSettings = (() => {
     return { preferences, customRules: customRules ?? null, sites, pausedDomains };
   }
 
-  // An import the person confirmed (settings as CookieJarSettingsFile.read gives them): its
+  // The stored cookies a preview lists (story B11): every partition of the page's store
+  // (partitionKey {}), each as {name, domain}, its value dropped as it is read, before
+  // anything else sees it. None when they cannot be read.
+  async function storedCookies() {
+    try {
+      return (await chrome.cookies.getAll({ partitionKey: {} })).map(({ name, domain }) => ({ name, domain }));
+    } catch {
+      return [];
+    }
+  }
+
+  // An import the person confirmed (settings as CookieJarSettingsFile.toImport gives them): its
   // preferences and customRules, those the file holds, are stored in one set (writeKeys), so
   // a failure stores neither; then, only once they are stored, its paused sites go to the
   // worker (IMPORT_PAUSES), to merge with the person's pauses or replace them (mode). A file
@@ -169,5 +181,5 @@ const CookieJarSettings = (() => {
     });
   }
 
-  return { read, write, writeKeys, diff, applyDiff, follow, forFile, importFile };
+  return { read, write, writeKeys, diff, applyDiff, follow, forFile, storedCookies, importFile };
 })();

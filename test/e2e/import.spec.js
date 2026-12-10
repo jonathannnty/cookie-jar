@@ -3,8 +3,10 @@
 // its __proto__ and constructor keys reach no prototype, and its pauses merge or replace
 // the person's. A pattern, typed or in a file, first lists the stored cookies it would
 // delete, by name and site and never by value, and is written only once confirmed; an
-// exact name Cookie Jar keeps to protect sign-ins and settings asks first. Files load
-// from test/fixtures/import/. Pages open as tabs.
+// exact name Cookie Jar keeps to protect sign-ins and settings asks first, and leaves the
+// floor only after its own Delete {name} (task-23-round-1-findings F1). An import's one set
+// stores all of its keys or none, in Chrome itself (F4). Files load from
+// test/fixtures/import/. Pages open as tabs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -125,8 +127,9 @@ for (const which of ['options', 'fullpage']) {
     };
 
     await choose(page, which, 'hostile.json');
+    const kept = ['Cookies kept to protect sign-ins and settings', 'remember_me stays kept to protect sign-ins and settings'];
     const merged = [
-      ['Cookies kept to protect sign-ins and settings', 'Delete remember_me even though Cookie Jar keeps it to protect sign-ins and settings'],
+      kept,
       ['Preferences', 'Automatically reject cookie consent banners: on → off'],
       ['Preferences', 'Optional cookies (Simple): off → on'],
       ['Preferences', 'Analytics (Advanced): off → on'],
@@ -138,6 +141,12 @@ for (const which of ['options', 'fullpage']) {
       ['Paused sites', 'Pause paused.example'],
     ];
     assert.deepEqual(await linesOf(page, which), merged);
+    // remember_me, which the file would take off the floor, asks its own question in typed
+    // input's words, and starts unconfirmed (F1).
+    const deleteName = page.locator(changes).getByRole('button', { name: 'Delete remember_me', exact: true });
+    const question = 'Delete remember_me even though Cookie Jar keeps it to protect sign-ins and settings?';
+    assert.equal(await page.locator(changes).getByText(question, { exact: true }).count(), 1);
+    assert.equal(await deleteName.getAttribute('aria-pressed'), 'false');
     // What the file held that is not imported shows too, as text.
     const notImported = (await previewOf(page, which)).filter((e) => e.area === 'Not imported').map((e) => e.text);
     assert.ok(notImported.includes(`Not imported: the rule for “${HTML}”, which names no site.`), JSON.stringify(notImported));
@@ -161,17 +170,18 @@ for (const which of ['options', 'fullpage']) {
     await page.locator(preview).waitFor({ state: 'hidden' });
     await nothingWritten('Cancel');
 
-    // Import stores what the preview showed.
+    // Import stores what the preview showed: with remember_me unconfirmed, its pattern, and
+    // the floor keeps the cookie (F1).
     await choose(page, which, 'hostile.json');
     await nothingWritten('the second preview');
     await page.click(confirm);
     await page.waitForFunction(({ sel, text }) => document.querySelector(sel).textContent === text, { sel: status, text: ok });
-    assert.deepEqual(await readSync('customRules'), {
+    const imported = {
       domains: [{ domain: 'hostile.example', overrides: { tracking: false } }],
       maxAgeDays: null,
       blockedPatterns: ['*session*', '*token*', '*sid*', '*_id', HTML, 'remember_me'],
-      floorOverrides: ['remember_me'],
-    });
+    };
+    assert.deepEqual(await readSync('customRules'), imported, 'Import alone takes no name off the floor');
     assert.deepEqual(await readSync('preferences'), await ctx.sw.evaluate(() => CookiePrefs.mergePrefs({
       categories: { tracking: false, analytics: true }, simple: { optional: true }, autoConsent: { enabled: false },
     })));
@@ -181,6 +191,22 @@ for (const which of ['options', 'fullpage']) {
     const polluted = () => ({}).polluted ?? Object.prototype.polluted ?? Object.getPrototypeOf([]).polluted ?? null;
     assert.equal(await page.evaluate(polluted), null, 'the page');
     assert.equal(await ctx.sw.evaluate(polluted), null, 'the worker');
+
+    // The same file again: remember_me asks again, alone. Its Delete confirms it, and a second
+    // press withdraws it; pressed once before Import, the name leaves the floor.
+    await choose(page, which, 'hostile.json');
+    assert.deepEqual(await linesOf(page, which), [kept]);
+    await deleteName.click();
+    assert.equal(await deleteName.getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await linesOf(page, which), [[kept[0], question.slice(0, -1)]]);
+    await deleteName.click();
+    assert.deepEqual(await linesOf(page, which), [kept], 'withdrawn');
+    await deleteName.click();
+    const before = await readAllSync();
+    assert.equal(before.customRules.floorOverrides, undefined, 'nothing written at Delete remember_me');
+    await page.click(confirm);
+    await until('remember_me is off the floor', async () => (await readSync('customRules')).floorOverrides !== undefined);
+    assert.deepEqual(await readSync('customRules'), { ...imported, floorOverrides: ['remember_me'] });
 
     // The full page's Customize view shows the imported pattern as text.
     if (which === 'fullpage') {
@@ -194,6 +220,50 @@ for (const which of ['options', 'fullpage']) {
     assert.deepEqual(page.dialogs, [], 'no script from the file ran');
   });
 }
+
+// task-23-round-1-findings F4: an import stores its preferences and rules in one
+// chrome.storage.sync.set (CookieJarSettings.writeKeys), so that a failure stores neither.
+// In Chrome itself, nothing stubbed: a set of two keys, one over QUOTA_BYTES_PER_ITEM, in
+// either order, stores neither key; and so does writeKeys, called as an import calls it.
+test('sync-quota: a two-key set with one key over the item quota stores neither key, in Chrome itself', { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([resetPrefs(), removeSync(['customRules', 'quotaSmall', 'quotaBig'])]));
+  await resetPrefs();
+  await removeSync(['customRules', 'quotaSmall', 'quotaBig']);
+  const page = await openExtensionPage(t, 'options/options.html');
+  const result = await page.evaluate(async () => {
+    const quota = chrome.storage.sync.QUOTA_BYTES_PER_ITEM;
+    const big = 'x'.repeat(quota);
+    const sets = [];
+    for (const items of [{ quotaSmall: 'small', quotaBig: big }, { quotaBig: big, quotaSmall: 'small' }]) {
+      let error = null;
+      try {
+        await chrome.storage.sync.set(items);
+      } catch (e) {
+        error = e.message;
+      }
+      sets.push({ keys: Object.keys(items), error, stored: await chrome.storage.sync.get(['quotaSmall', 'quotaBig']) });
+    }
+    const before = await chrome.storage.sync.get(['preferences', 'customRules']);
+    let error = null;
+    try {
+      await CookieJarSettings.writeKeys('sync', {
+        preferences: (prefs) => ({ ...prefs, mode: 'advanced' }),
+        customRules: () => ({ domains: [], maxAgeDays: null, blockedPatterns: Array.from({ length: 1000 }, (_, i) => `pattern_${i}`) }),
+      });
+    } catch (e) {
+      error = e.message;
+    }
+    return { quota, sets, writeKeys: { error, before, after: await chrome.storage.sync.get(['preferences', 'customRules']) } };
+  });
+  t.diagnostic(JSON.stringify({ quota: result.quota, sets: result.sets, writeKeysError: result.writeKeys.error }));
+  assert.equal(result.quota, 8192);
+  for (const set of result.sets) {
+    assert.match(String(set.error), /quota/i, `${set.keys.join(', ')}: the set fails`);
+    assert.deepEqual(set.stored, {}, `${set.keys.join(', ')}: neither key is stored`);
+  }
+  assert.match(String(result.writeKeys.error), /quota/i, 'writeKeys rejects');
+  assert.deepEqual(result.writeKeys.after, result.writeKeys.before, 'writeKeys stores neither key');
+});
 
 // Cookies of each kind, stored as a site would set them: two a *session* pattern would
 // delete (a support chat's, which the defaults keep), five Cookie Jar keeps to protect

@@ -184,10 +184,11 @@
     .import-intro { color: var(--c-muted); }
     .import-area  { font-size: 14px; font-weight: 600; color: var(--c-fg); margin: 12px 0 4px; }
     .import-list  { margin: 0; padding-left: 20px; }
-    .import-matches { color: var(--c-muted); font-size: 12px; }
+    .import-matches { color: var(--c-muted); font-size: 12px; margin: 0; }
     .import-matches ul { margin: 0; padding-left: 18px; }
     .import-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
-    .import-row .btn[aria-pressed="true"] { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+    .import-row .btn[aria-pressed="true"], .import-list .btn[aria-pressed="true"] { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+    .import-question { margin: 4px 0; }
   </style>
 </head>
 <body>
@@ -387,6 +388,7 @@
   <script src="../utils/site.js"></script>
   <script src="../utils/cookie-rules.js"></script>
   <script src="../utils/settings-file.js"></script>
+  <script src="../utils/settings-file-ui.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

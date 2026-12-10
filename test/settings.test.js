@@ -375,3 +375,22 @@ test('item 1: an import stores its settings in one set and then imports its paus
   assert.deepEqual([plain(chrome._.storage.sync.preferences), plain(chrome._.storage.sync.customRules)], before, 'both keys as they were');
   assert.deepEqual(asked, [], 'no pauses imported');
 });
+
+// task-23-round-1-findings F2: the one read of the stored cookies a preview lists (B11): every
+// partition of the regular store, each cookie's value dropped as it is read.
+test('storedCookies reads every partition and keeps only each cookie\'s name and domain; none when it cannot read them', async () => {
+  const h = setup();
+  h.chrome._.setCookies([
+    { name: 'a', domain: '.x.example', value: 'SECRET-1', path: '/', expirationDate: 2e9 },
+    { name: 'b', domain: 'y.example', value: 'SECRET-2', path: '/', partitionKey: { topLevelSite: 'https://top.example' } },
+  ]);
+  const cookies = plain(await h.S.storedCookies());
+  assert.deepEqual(cookies, [{ name: 'a', domain: '.x.example' }, { name: 'b', domain: 'y.example' }]);
+  assert.ok(!JSON.stringify(cookies).includes('SECRET'), 'no value');
+  assert.deepEqual(h.chrome._.calls.filter((c) => c.api === 'cookies.getAll').map((c) => plain(c.args[0])), [{ partitionKey: {} }]);
+
+  const failing = loadScripts(['utils/prefs.js', 'utils/settings.js'], {
+    chrome: { cookies: { getAll: () => Promise.reject(new Error('test: no access')) } }, structuredClone,
+  }, ['CookieJarSettings']).CookieJarSettings;
+  assert.deepEqual(plain(await failing.storedCookies()), []);
+});
