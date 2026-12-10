@@ -877,6 +877,51 @@ test('paused-list: a site paused by the person and one paused automatically show
   await trackerGoes(t, 'auto.test');
 });
 
+test('paused-list: a read that changes nothing redraws nothing; a redraw keeps keyboard focus on the same site\'s same button, or puts it on the list\'s heading', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume(['focus-a.test', 'focus-b.test', 'focus-c.test']), removeSync('customRules')]));
+  await pause(['focus-b.test']);
+  await writeSync({ customRules: { domains: [{ domain: 'focus-c.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openRules(t);
+  const b = pausedRow(page, 'focus-b.test');
+  await b.waitFor();
+  const rule = page.locator('.cust-domain-item', { hasText: 'focus-c.test' });
+  await rule.waitFor();
+  // Where focus is: a button's site and label, or an element's id.
+  const focused = () => page.evaluate(() => {
+    const el = document.activeElement;
+    if (el?.tagName !== 'BUTTON') return el?.id || el?.tagName;
+    return [el.closest('.cust-paused-item, .cust-domain-item')?.querySelector('.cust-domain-name')?.textContent, el.textContent];
+  });
+
+  // Reads that change nothing, as a call's writes to session storage bring every 20 s
+  // (renderPaused is what the page runs for each): the button keeps focus, and stays the
+  // same element.
+  const resumeB = b.getByRole('button', { name: 'Resume' });
+  await resumeB.focus();
+  const element = await resumeB.elementHandle();
+  for (let i = 0; i < 3; i++) await page.evaluate(() => renderPaused());
+  assert.equal(await page.evaluate((el) => el.isConnected && document.activeElement === el, element), true, 'nothing redrawn, focus kept');
+
+  // The list changes (a site paused elsewhere): focus is on the same site's same button.
+  await pause(['focus-a.test']);
+  await pausedRow(page, 'focus-a.test').waitFor();
+  await page.waitForFunction((el) => !el.isConnected, element);
+  assert.deepEqual(await focused(), ['focus-b.test', 'Resume']);
+
+  // A per-site rule's ×, while its site is paused and the rule redrawn.
+  await rule.getByRole('button', { name: '×' }).focus();
+  await pause(['focus-c.test']);
+  await rule.locator('.cust-domain-paused').waitFor();
+  await pausedRow(page, 'focus-c.test').waitFor();
+  assert.deepEqual(await focused(), ['focus-c.test', '×']);
+
+  // The button's site leaves the list: focus goes to the list's heading.
+  await resumeB.focus();
+  await page.keyboard.press('Enter');
+  await b.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.activeElement?.id === 'custPausedHeading');
+});
+
 test('forget-history: Forget asks first and says what it cleared and kept; all stats, diagnostics and automatic pauses are gone, and the person\'s own pause remains', { timeout: 90000 }, async (t) => {
   t.after(() => resume(['kept.test', 'forgot.test']));
   // Cookie Jar deletes the trackers of a page: its stats, category counts included, and the

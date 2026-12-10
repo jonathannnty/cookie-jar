@@ -8,6 +8,18 @@ function make(tag, props = {}, ...children) {
   return node;
 }
 
+// Redraws a list, then puts keyboard focus back where it was in it: on the same site's same
+// button (data-site and data-action), or, when that button has gone, on the list's heading.
+// Focus outside the list is left alone.
+function redrawKeepingFocus(list, heading, redraw) {
+  const focused = document.activeElement;
+  const was = list && focused && list.contains(focused) ? { site: focused.dataset?.site, action: focused.dataset?.action } : null;
+  redraw();
+  if (!was || list.contains(document.activeElement)) return;
+  const same = [...list.querySelectorAll('button[data-action]')].find((b) => b.dataset.site === was.site && b.dataset.action === was.action);
+  (same || heading)?.focus();
+}
+
 // The inline message with this id (an alert under its input or switches); '' hides it.
 function showMessage(id, message) {
   const el = document.getElementById(id);
@@ -755,12 +767,14 @@ function renderCustomPatterns() {
 }
 
 // Each rule: its site, as text, and a chip per category it can decide; on a paused site,
-// that it is not applied while paused (G8).
+// that it is not applied while paused (G8). Focus on a rule's × stays on it through a redraw.
 function renderDomainList() {
   const container = document.getElementById('custDomainList');
   if (!container) return;
-  container.replaceChildren(...customRules.domains.map((rule) => {
+  redrawKeepingFocus(container, document.getElementById('custDomainHeading'), () => container.replaceChildren(...customRules.domains.map((rule) => {
     const remove = make('button', { className: 'cust-remove-btn', textContent: '×' });
+    remove.dataset.site = rule.domain;
+    remove.dataset.action = 'remove-rule';
     remove.addEventListener('click', () => editRules((rules) => {
       rules.domains = rules.domains.filter((d) => d.domain !== rule.domain);
     }));
@@ -785,7 +799,7 @@ function renderDomainList() {
       make('div', { className: 'cust-domain-header' }, make('span', { className: 'cust-domain-name', textContent: rule.domain }), ...paused, remove),
       make('div', { className: 'cust-domain-cats' }, ...chips),
       make('p', { className: 'cust-domain-hint', textContent: 'Tap a category to cycle: allow (green) → block (red) → inherit global' }));
-  }));
+  })));
 }
 
 // The days field shows the age rule's days. With the rule off it keeps what it held (30 at
@@ -975,6 +989,10 @@ const custPausedList = document.getElementById('custPausedList');
 // the next end shown.
 let pausedRead = 0;
 let pausedTimer = null;
+// What the list shows: the last reply drawn, with the day it was drawn on (an end shows its
+// weekday once it is not today). A read that gives the same redraws nothing: during a call,
+// the worker's writes to session storage bring a read about every 20 s.
+let pausedShown = null;
 
 // A reason: who or what (You, Automatic, Hold), its words, then its marks.
 const reasonLine = (source, text, ...marks) => make('li', { className: 'cust-paused-reason' },
@@ -1020,16 +1038,18 @@ async function copyReport(entry, button) {
 
 function pausedRow(entry, now) {
   const buttons = [];
-  const button = (label, onClick) => {
+  const button = (label, action, onClick) => {
     const b = make('button', { className: 'cust-add-btn cust-paused-btn', textContent: label });
+    b.dataset.site = entry.site;
+    b.dataset.action = action;
     b.addEventListener('click', () => onClick(b));
     buttons.push(b);
   };
-  if (entry.you || entry.auto.length) button('Resume', () => pausedAction({ type: 'RESUME_SITE', site: entry.site, incognito: false }));
+  if (entry.you || entry.auto.length) button('Resume', 'resume', () => pausedAction({ type: 'RESUME_SITE', site: entry.site, incognito: false }));
   if (entry.bannersOff) {
-    button('Turn back on', () => pausedAction({ type: 'TURN_BACK_ON', site: entry.site, incognito: false, reason: 'site-banners-off-by-you' }));
+    button('Turn back on', 'turn-back-on', () => pausedAction({ type: 'TURN_BACK_ON', site: entry.site, incognito: false, reason: 'site-banners-off-by-you' }));
   }
-  if (Array.isArray(entry.names)) button('Copy report', (b) => copyReport(entry, b));
+  if (Array.isArray(entry.names)) button('Copy report', 'copy-report', (b) => copyReport(entry, b));
   const parts = [
     make('div', { className: 'cust-domain-header' },
       make('span', { className: 'cust-domain-name', textContent: entry.site }), make('span', { className: 'cust-paused-actions' }, ...buttons)),
@@ -1042,7 +1062,9 @@ function pausedRow(entry, now) {
 }
 
 // Reads the list, shows it, and marks the per-site rules of the paused sites (G8). A read
-// that works takes away the message of one that did not.
+// that works takes away the message of one that did not. A reply the list shows already
+// redraws nothing; a redraw keeps focus on the same site's same button, or puts it on the
+// list's heading.
 const PAUSED_UNREAD = 'The paused sites could not be read. Try again.';
 async function renderPaused() {
   const read = ++pausedRead;
@@ -1055,10 +1077,14 @@ async function renderPaused() {
   }
   if (document.getElementById('custPausedError')?.textContent === PAUSED_UNREAD) showMessage('custPausedError', '');
   const now = Date.now();
-  pausedNow = new Set(reply.sites.filter((e) => e.you || e.auto.some((p) => p.kind === 'standDown')).map((e) => e.site));
-  custPausedList.replaceChildren(...(reply.sites.length ? reply.sites.map((entry) => pausedRow(entry, now))
-    : [make('p', { className: 'cust-domain-hint', textContent: 'No paused sites.' })]));
-  renderDomainList();
+  const shown = JSON.stringify([new Date(now).toDateString(), reply.sites]);
+  if (shown !== pausedShown) {
+    pausedShown = shown;
+    pausedNow = new Set(reply.sites.filter((e) => e.you || e.auto.some((p) => p.kind === 'standDown')).map((e) => e.site));
+    redrawKeepingFocus(custPausedList, document.getElementById('custPausedHeading'), () => custPausedList.replaceChildren(
+      ...(reply.sites.length ? reply.sites.map((entry) => pausedRow(entry, now)) : [make('p', { className: 'cust-domain-hint', textContent: 'No paused sites.' })])));
+    renderDomainList();
+  }
   clearTimeout(pausedTimer);
   const ends = reply.sites.flatMap((e) => [...e.auto, ...e.holds].map((p) => p.until)).filter((t) => typeof t === 'number' && t > now);
   if (ends.length) pausedTimer = setTimeout(() => { if (customizeVisible) renderPaused(); }, Math.min(Math.min(...ends) - now + 1000, 2 ** 31 - 1));
