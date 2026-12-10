@@ -225,6 +225,24 @@ for (const which of ['options', 'fullpage']) {
 // chrome.storage.sync.set (CookieJarSettings.writeKeys), so that a failure stores neither.
 // In Chrome itself, nothing stubbed: a set of two keys, one over QUOTA_BYTES_PER_ITEM, in
 // either order, stores neither key; and so does writeKeys, called as an import calls it.
+for (const which of ['options', 'fullpage']) {
+  test(`import-size (${which}): a file over 256 KB is refused before it is read: the page says so, shows no preview and writes nothing`, { timeout: 60000 }, async (t) => {
+    const page = await openExtensionPage(t, PAGES[which].path);
+    const { input, preview } = PAGES[which];
+    await PAGES[which].open(page);
+    const stored = await readAllSync();
+    const tooBig = 'Import failed: this file is too big to be a Cookie Jar settings file.';
+    const message = which === 'options' ? '#saveStatus' : '#fpImportError';
+    // A valid settings file, padded past the limit.
+    const big = JSON.stringify({ preferences: { mode: 'simple' }, padding: ' '.repeat(256 * 1024) });
+    await page.setInputFiles(input, { name: 'big.json', mimeType: 'application/json', buffer: Buffer.from(big) });
+    await page.waitForFunction(({ selector, text }) => document.querySelector(selector).textContent === text, { selector: message, text: tooBig });
+    assert.equal(await page.locator(message).isVisible(), true, 'the message shows');
+    assert.equal(await page.evaluate((box) => document.querySelector(box).hidden, preview), true, 'no preview');
+    assert.deepEqual(await readAllSync(), stored, 'nothing written');
+  });
+}
+
 test('sync-quota: a two-key set with one key over the item quota stores neither key, in Chrome itself', { timeout: 60000 }, async (t) => {
   t.after(() => Promise.all([resetPrefs(), removeSync(['customRules', 'quotaSmall', 'quotaBig'])]));
   await resetPrefs();

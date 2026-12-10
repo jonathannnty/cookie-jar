@@ -12,14 +12,18 @@
 // the floor (CookieJarSettingsFile.toImport; finding F1). The file's paused sites merge with
 // the person's, or replace them. "Invalid file" is said only of a file that cannot be read;
 // a write that cannot be stored says the change was not saved, and the preview stays to try
-// again. Every string from the file reaches the page as text, through the page's element
-// factory. Needs CookieJarSettings (utils/settings.js) and CookieJarSettingsFile
+// again. A file over 256 KB is refused before it is read: a file Cookie Jar exports is far
+// smaller (finding F12). Every string from the file reaches the page as text, through the
+// page's element factory. Needs CookieJarSettings (utils/settings.js) and CookieJarSettingsFile
 // (utils/settings-file.js) loaded first.
 const CookieJarSettingsFileUI = (() => {
   // What a page says when the settings to export, or to compare an import with, cannot be
   // read; and when an import stored the settings but the worker took none of its pauses.
   const SETTINGS_UNREAD = 'The settings could not be read. Try again.';
   const PAUSES_NOT_IMPORTED = 'Imported, but not the paused sites. Try again.';
+  // The largest file an import reads, and what a page says of a bigger one.
+  const MAX_FILE_BYTES = 256 * 1024;
+  const FILE_TOO_BIG = 'Import failed: this file is too big to be a Cookie Jar settings file.';
   // The most stored cookies listed under a pattern.
   const SHOWN = 50;
 
@@ -47,9 +51,9 @@ const CookieJarSettingsFileUI = (() => {
   //   and toggle (a floor name's question, and its Delete {name}); empty (the line for a file
   //   that changes nothing).
   // - on, what the page says: chosen() once a file is chosen, then invalid() when it cannot
-  //   be read, unread() when the settings in force cannot be read, notSaved() when Import
-  //   could not store the file, and imported(result) once stored (result.pauses: the worker
-  //   took the file's pauses).
+  //   be read, tooBig() when it is over MAX_FILE_BYTES (it is not read), unread() when the
+  //   settings in force cannot be read, notSaved() when Import could not store the file, and
+  //   imported(result) once stored (result.pauses: the worker took the file's pauses).
   function wireImport({ ids, make, heading = 'h3', classes, on }) {
     const element = (key) => document.getElementById(ids[key]);
     // The file waiting for Import: {settings, errors, current, cookies, mode, confirmed}, where
@@ -120,6 +124,11 @@ const CookieJarSettingsFileUI = (() => {
       input.value = '';
       if (!file) return;
       on.chosen?.();
+      if (file.size > MAX_FILE_BYTES) {
+        close();
+        on.tooBig();
+        return;
+      }
       const { ok, settings, errors } = CookieJarSettingsFile.read(await file.text().catch(() => null));
       if (!ok) {
         close();
@@ -169,5 +178,5 @@ const CookieJarSettingsFileUI = (() => {
     });
   }
 
-  return { SETTINGS_UNREAD, PAUSES_NOT_IMPORTED, matchesOf, wireImport };
+  return { SETTINGS_UNREAD, PAUSES_NOT_IMPORTED, MAX_FILE_BYTES, FILE_TOO_BIG, matchesOf, wireImport };
 })();

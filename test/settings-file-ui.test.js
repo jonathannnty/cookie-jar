@@ -95,19 +95,22 @@ function page({ sync = {}, cookies = [], answer = () => ({ ok: true }) } = {}) {
       invalid: () => said.push('invalid'),
       unread: () => said.push('unread'),
       notSaved: () => said.push('not saved'),
+      tooBig: () => said.push('too big'),
       imported: (result) => said.push(result.pauses ? 'imported' : 'pauses not imported'),
     },
   });
   // Chooses a file with this text, as the file input does, and waits until the page is done.
-  const choose = async (text) => {
-    byId.file.files = [{ text: async () => text }];
+  // size: the file's size in bytes, when it matters; reads: how often its text was read.
+  const reads = { count: 0 };
+  const choose = async (text, size = undefined) => {
+    byId.file.files = [{ size, text: async () => { reads.count++; return text; } }];
     await byId.file.fire('change');
   };
   // Every item listed, nested ones too, as its text.
   const lines = () => byId.changes.all().filter((el) => el.tagName === 'LI').map((li) => li.textContent);
   const toggle = (name) => byId.changes.all().find((el) => el.tagName === 'BUTTON' && el.textContent === `Delete ${name}`);
   const sets = () => chrome._.calls.filter((c) => c.api === 'storage.sync.set').map((c) => plain(c.args[0]));
-  return { chrome, byId, doc, said, messages, choose, lines, toggle, sets };
+  return { chrome, byId, doc, said, messages, choose, reads, lines, toggle, sets, ui: loaded.CookieJarSettingsFileUI };
 }
 
 const NO_RULES_YET = { preferences: { mode: 'simple' } };
@@ -151,6 +154,27 @@ test('a chosen file shows its preview and writes nothing; its floor name asks it
   assert.deepEqual(p.messages.filter((m) => m.type === 'IMPORT_PAUSES'), [{ type: 'IMPORT_PAUSES', sites: ['legacy.example', 'paused.example'], mode: 'merge' }]);
   assert.equal(p.byId.preview.hidden, true, 'the preview closes');
   assert.deepEqual(p.said, ['chosen', 'imported']);
+});
+
+test('a file over 256 KB is refused before it is read: it says so, shows no preview and stores nothing', async () => {
+  const p = page({ sync: NO_RULES_YET });
+  // A preview that shows closes.
+  await p.choose(fixture('hostile.json'));
+  assert.equal(p.byId.preview.hidden, false);
+  assert.equal(p.reads.count, 1);
+  await p.choose(fixture('hostile.json'), 256 * 1024 + 1);
+  assert.deepEqual(p.said, ['chosen', 'chosen', 'too big']);
+  assert.equal(p.reads.count, 1, 'its text is never read');
+  assert.equal(p.byId.preview.hidden, true, 'no preview');
+  await p.byId.confirm.click();
+  assert.deepEqual(p.sets(), [], 'nothing written');
+  // A file of 256 KB is read.
+  await p.choose(fixture('hostile.json'), 256 * 1024);
+  assert.equal(p.reads.count, 2);
+  assert.equal(p.byId.preview.hidden, false);
+  // What the pages say.
+  assert.equal(p.ui.MAX_FILE_BYTES, 256 * 1024);
+  assert.equal(p.ui.FILE_TOO_BIG, 'Import failed: this file is too big to be a Cookie Jar settings file.');
 });
 
 test('only [Delete {name}] takes the name off the floor; a file that cannot be read, or a set that fails, stores nothing and says so', async () => {

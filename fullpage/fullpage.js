@@ -1383,6 +1383,7 @@ CookieJarSettingsFileUI.wireImport({
   on: {
     chosen: () => showMessage('fpImportError', ''),
     invalid: () => flashImport('✗ Invalid file'),
+    tooBig: () => showMessage('fpImportError', CookieJarSettingsFileUI.FILE_TOO_BIG),
     unread: () => showMessage('fpImportError', SETTINGS_UNREAD),
     notSaved: () => showMessage('fpImportError', NOT_SAVED),
     imported: async ({ pauses }) => {

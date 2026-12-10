@@ -216,6 +216,7 @@ CookieJarSettingsFileUI.wireImport({
   },
   on: {
     invalid: () => setStatus('Import failed — invalid file', 3000),
+    tooBig: () => setStatus(CookieJarSettingsFileUI.FILE_TOO_BIG),
     unread: () => setStatus(SETTINGS_UNREAD),
     notSaved: () => setStatus(NOT_SAVED),
     imported: async ({ pauses }) => {
