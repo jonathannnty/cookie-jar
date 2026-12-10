@@ -119,24 +119,39 @@ overlay?.addEventListener('click', (e) => {
   if (e.target === overlay) overlay.classList.add('fp-hidden');
 });
 
+// The rows that change nothing now (CookieJarRows.rowsActive), and what each row's switch
+// shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf), as the popup keeps them.
+const fpInactiveRows = new Set();
+const fpRowStates = {};
+
 // The popup's three rows, which act on all sites (CookieJarRows), each a cookie switch
-// named by its label. Per-category switches are in Options' Advanced mode.
+// named by its label, with the popup's note while the row is inactive. Per-category
+// switches are in Options' Advanced mode.
 function buildRows() {
   document.getElementById('fpRows')?.replaceChildren(...CookieJarRows.ROWS.map(({ id, flavour, label }) => {
     const input = make('input', { type: 'checkbox', id: `fp-tog-${id}` });
     input.setAttribute('aria-labelledby', `fp-label-${id}`);
+    // An inactive row changes nothing: its click is undone before the switch changes.
+    input.addEventListener('click', (event) => {
+      if (fpInactiveRows.has(id)) event.preventDefault();
+    });
     input.addEventListener('change', () => changeRow(id, input.checked));
     const toggle = make('label', { className: 'fp-toggle' }, input,
       make('div', { className: 'fp-track' },
         make('div', { className: 'fp-thumb' }, make('img', { src: `../icons/cookie-${flavour}.svg`, alt: '', loading: 'lazy' }))));
     toggle.dataset.flavor = flavour;
-    return make('div', { className: 'fp-toggle-row' }, toggle,
-      make('span', { className: 'fp-toggle-label', id: `fp-label-${id}`, textContent: label }));
+    return make('div', { className: 'fp-toggle-row', id: `fp-row-${id}` }, toggle,
+      make('span', { className: 'fp-toggle-text' },
+        make('span', { className: 'fp-toggle-label', id: `fp-label-${id}`, textContent: label }),
+        make('span', { className: 'fp-toggle-note', id: `fp-note-${id}`, textContent: 'Apply automatically is off in Options', hidden: true })));
   }));
 }
 
 // Each row's switch shows the preferences in force (CookieJarSettings.read: sync's, else an
-// older install's local copy; finding F2); the defaults when they cannot be read.
+// older install's local copy; finding F2), or the defaults when they cannot be read: on, off
+// or mixed (CookieJarRows.stateOf), as in the popup (G2, G5). While "Apply automatically" is
+// off, the trackers and site-preference rows are inactive: aria-disabled, dimmed, and they
+// say why (PC21).
 async function renderRows() {
   let prefs;
   try {
@@ -144,20 +159,45 @@ async function renderRows() {
   } catch {
     prefs = CookiePrefs.mergePrefs(null);
   }
+  const active = CookieJarRows.rowsActive(prefs);
   for (const { id } of CookieJarRows.ROWS) {
     const input = document.getElementById(`fp-tog-${id}`);
-    if (input) input.checked = CookieJarRows.isChecked(id, prefs);
+    if (!input) continue;
+    const state = CookieJarRows.stateOf(id, prefs);
+    fpRowStates[id] = state;
+    input.checked = state === 'on';
+    input.indeterminate = state === 'mixed';
+    const inactive = id !== 'banners' && !active[id];
+    if (inactive) {
+      fpInactiveRows.add(id);
+      input.setAttribute('aria-disabled', 'true');
+      input.setAttribute('aria-describedby', `fp-note-${id}`);
+    } else {
+      fpInactiveRows.delete(id);
+      input.removeAttribute('aria-disabled');
+      input.removeAttribute('aria-describedby');
+    }
+    document.getElementById(`fp-row-${id}`)?.classList.toggle('inactive', inactive);
+    const note = document.getElementById(`fp-note-${id}`);
+    if (note) note.hidden = !inactive;
   }
 }
 
 // What the page says when a change could not be stored.
 const NOT_SAVED = 'The change was not saved. Try again.';
 
-// A row changed: after the page's earlier writes, the stored preferences are read again
-// and written with this one change (CookieJarSettings.write, which runs the page's
-// writes one after another, so a quick second change reads the first one's result); a
-// failed read or write says so. The switches then show what is stored.
+// A row changed; checked is what its switch shows now. A row that showed mixed first asks
+// to set every category under it, as the popup does (G2); Cancel writes nothing. Then, after
+// the page's earlier writes, the stored preferences are read again and written with this
+// one change (CookieJarSettings.write, which runs the page's writes one after another, so a
+// quick second change reads the first one's result); a failed read or write says so. The
+// switches then show what is stored.
 async function changeRow(id, checked) {
+  const { label } = CookieJarRows.ROWS.find((row) => row.id === id);
+  if (fpRowStates[id] === 'mixed' && !confirm(`Set every category under ${label} to ${checked ? 'on' : 'off'}?`)) {
+    await renderRows();
+    return;
+  }
   try {
     await CookieJarSettings.write('sync', 'preferences', (prefs) => CookieJarRows.withChange(id, checked, prefs));
     showMessage('fpRowsError', '');

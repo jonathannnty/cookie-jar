@@ -326,6 +326,83 @@ test('fullpage-settings: a row change that cannot be stored says so, and the swi
   assert.equal((await readSync('preferences')).simple.functional, true, 'nothing stored');
 });
 
+test('fullpage-settings: a row whose categories disagree shows mixed, and asks before it sets every category under it; nothing is written before OK', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  const defaults = await defaultPrefs();
+  // Advanced: tracking and advertising are deleted, analytics kept.
+  await writeSync({ preferences: { ...defaults, mode: 'advanced', categories: { ...defaults.categories, tracking: false, advertising: false, analytics: true } } });
+  const mixed = await readSync('preferences');
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.click('#btnSettings');
+  const shown = () => page.evaluate(() => {
+    const input = document.getElementById('fp-tog-trackers');
+    return { checked: input.checked, mixed: input.indeterminate };
+  });
+  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate);
+  assert.deepEqual(await shown(), { checked: false, mixed: true });
+
+  // The question, what is stored while it is open, and the answer given.
+  const ask = (accept) => new Promise((resolve) => {
+    page.once('dialog', async (dialog) => {
+      const whileAsked = await readSync('preferences');
+      await (accept ? dialog.accept() : dialog.dismiss());
+      resolve({ message: dialog.message(), whileAsked });
+    });
+  });
+  const trackers = page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)');
+  let asked = ask(false);
+  await trackers.click();
+  const { message, whileAsked } = await asked;
+  assert.equal(message, 'Set every category under Block trackers & ads to on?');
+  assert.deepEqual(whileAsked, mixed, 'nothing written while it asks');
+  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate);
+  await sleep(500);
+  assert.deepEqual(await readSync('preferences'), mixed, 'nothing written after Cancel');
+
+  asked = ask(true);
+  await trackers.click();
+  await asked;
+  await until('every tracker category is deleted', async () => {
+    const { categories } = await readSync('preferences');
+    return [categories.tracking, categories.advertising, categories.analytics].every((kept) => kept === false);
+  });
+  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked && !document.getElementById('fp-tog-trackers').indeterminate);
+});
+
+test('fullpage-settings: with Apply automatically off, the tracker and site-preference rows are inactive, say why, and a click on one changes nothing', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  const defaults = await defaultPrefs();
+  await writeSync({ preferences: { ...defaults, autoApply: false } });
+  const stored = await readSync('preferences');
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.click('#btnSettings');
+  // Each row: [aria-disabled, its note shows, the ids that describe its switch].
+  const rowsShown = () => page.evaluate(() => ['banners', 'trackers', 'functional'].map((id) => [
+    document.getElementById(`fp-tog-${id}`).getAttribute('aria-disabled'),
+    !document.getElementById(`fp-note-${id}`).hidden,
+    document.getElementById(`fp-tog-${id}`).getAttribute('aria-describedby'),
+  ]));
+  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === 'true');
+  assert.deepEqual(await rowsShown(), [[null, false, null], ['true', true, 'fp-note-trackers'], ['true', true, 'fp-note-functional']]);
+  assert.equal(await page.locator('#fp-note-trackers').textContent(), 'Apply automatically is off in Options', "the popup's note");
+  assert.equal(await page.locator('#fp-note-trackers').isVisible(), true);
+
+  // A click on an inactive row changes nothing. (Playwright clicks a control marked
+  // aria-disabled only when forced; a person's click reaches it.)
+  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click({ force: true });
+  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click({ force: true });
+  await sleep(500);
+  assert.deepEqual(await readSync('preferences'), stored, 'nothing written');
+  assert.deepEqual(await page.evaluate(() => ['trackers', 'functional'].map((id) => document.getElementById(`fp-tog-${id}`).checked)), [true, true]);
+
+  // Once Apply automatically is on again, the rows act.
+  await writeSync({ preferences: { ...stored, autoApply: true } });
+  await page.click('#btnSettingsClose');
+  await page.click('#btnSettings');
+  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === null);
+  assert.deepEqual(await rowsShown(), [[null, false, null], [null, false, null], [null, false, null]]);
+});
+
 test('fullpage-settings: opening the settings shows the rows as stored, changed since the page loaded', { timeout: 60000 }, async (t) => {
   t.after(resetPrefs);
   await resetPrefs();

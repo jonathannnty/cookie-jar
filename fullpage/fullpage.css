@@ -397,6 +397,24 @@ body {
 
 }
 
+/* The row's label and, while the row is inactive, why. */
+.fp-toggle-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fp-toggle-text .fp-toggle-label { flex: none; }
+.fp-toggle-note {
+  font-size: clamp(10px, 1vw, 12px);
+  color: #8e725a;
+}
+/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
+.fp-toggle-row.inactive .fp-toggle,
+.fp-toggle-row.inactive .fp-toggle-label { opacity: 0.55; }
+.fp-toggle-row.inactive .fp-toggle { cursor: not-allowed; }
+
 /* ── Cookie toggle (67×38px) ── */
 .fp-toggle {
   position: relative;
@@ -482,6 +500,12 @@ body {
   transform: translateX(29px) translateY(-50%);
 }
 .fp-toggle input:checked ~ .fp-track .fp-thumb img { transform: rotate(18deg); }
+
+/* Mixed: the categories behind the row disagree (G2). The thumb stands in the middle. */
+.fp-toggle input:indeterminate ~ .fp-track::before { opacity: 0.5; }
+.fp-toggle input:indeterminate ~ .fp-track .fp-thumb {
+  transform: translateX(14.5px) translateY(-50%);
+}
 
 .fp-io-row {
   display: flex;
