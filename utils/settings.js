@@ -6,8 +6,9 @@
 // write reads the stored value again, applies the page's change to it and writes that
 // key alone, so what another page, the popup or sync stored since the page loaded is kept
 // (findings M3, M8). A page's writes run one after another, in call order. Also the diff
-// Options saves (only what the person changed), and the follower a page renders again
-// from when a setting changes. Needs utils/prefs.js (CookiePrefs) loaded first.
+// Options saves (only what the person changed), the follower a page renders again from
+// when a setting changes, and the storage side of a settings file (spec 5.9): what an
+// export carries, and an import's writes. Needs utils/prefs.js (CookiePrefs) loaded first.
 const CookieJarSettings = (() => {
   // The page's writes: each starts once the one before it has ended, stored or failed.
   let writes = Promise.resolve();
@@ -48,29 +49,80 @@ const CookieJarSettings = (() => {
   // reads.
   const read = (area, key) => current(area, key, true);
 
-  // After the page's earlier writes: change(area[key] as stored then) is written to
-  // area[key], and no other key. For preferences and customRules, change gets the value in
-  // force then: with none in sync, the local copy or the defaults, so the write finishes
-  // the worker's copy to sync. Resolves with the value written, once it is stored. Rejects
-  // when the read fails (sync cannot be read: a write never guesses what it holds), when
-  // the change throws, or when the write fails (sync is full, say): nothing is written
-  // then, and the caller says the change was not saved.
-  function write(area, key, change) {
-    const run = writes.then(async () => {
-      const value = change(await current(area, key, false));
-      await chrome.storage[area].set({ [key]: value });
-      return value;
-    });
-    writes = run.catch(() => {});
-    return run;
-  }
-
   const isPlainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
   const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
   // Sets an own data property, even for a key such as __proto__ (never the prototype).
   const setOwn = (obj, key, value) => {
     Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
   };
+
+  // After the page's earlier writes: for each key of changes, changes[key](area[key] as
+  // stored then) is written to area[key], all in one set, and no other key. For preferences
+  // and customRules, a change gets the value in force then: with none in sync, the local
+  // copy or the defaults, so the write finishes the worker's copy to sync. Resolves with the
+  // values written, by key, once they are stored. Rejects when a read fails (sync cannot be
+  // read: a write never guesses what it holds), when a change throws, or when the set fails
+  // (sync is full, say): no key is written then, and the caller says the change was not saved.
+  function writeKeys(area, changes) {
+    const run = writes.then(async () => {
+      const keys = Object.keys(changes);
+      const stored = await Promise.all(keys.map((key) => current(area, key, false)));
+      const items = {};
+      keys.forEach((key, i) => setOwn(items, key, changes[key](stored[i])));
+      if (keys.length) await chrome.storage[area].set(items);
+      return items;
+    });
+    writes = run.catch(() => {});
+    return run;
+  }
+
+  // writeKeys for one key: resolves with the value written.
+  const write = (area, key, change) => writeKeys(area, { [key]: change }).then((items) => items[key]);
+
+  // What a settings file carries (spec 5.9, Export), as in force now (task 23 item 2):
+  // preferences and customRules as read() gives them, sync's else an older install's local
+  // copy (R58); the sites the person paused outside incognito, this device's unsynced ones
+  // included, as the worker lists them (GET_PAUSES), or sync's list when it does not answer;
+  // and 1.1.2's paused hostnames (pausedDomains), for 1.1.2 to read. Rejects when the
+  // settings cannot be read.
+  async function forFile() {
+    const [preferences, customRules, synced] = await Promise.all([
+      read('sync', 'preferences'), read('sync', 'customRules'),
+      chrome.storage.sync.get(['pausedSites', 'pausedDomains']).catch(() => ({})),
+    ]);
+    let sites = Array.isArray(synced.pausedSites) ? synced.pausedSites : [];
+    try {
+      const pauses = await chrome.runtime.sendMessage({ type: 'GET_PAUSES', incognito: false });
+      if (Array.isArray(pauses?.sites)) sites = pauses.sites;
+    } catch {
+      // the synced list
+    }
+    const pausedDomains = Array.isArray(synced.pausedDomains) ? synced.pausedDomains : [];
+    return { preferences, customRules: customRules ?? null, sites, pausedDomains };
+  }
+
+  // An import the person confirmed (settings as CookieJarSettingsFile.read gives them): its
+  // preferences and customRules, those the file holds, are stored in one set (writeKeys), so
+  // a failure stores neither; then, only once they are stored, its paused sites go to the
+  // worker (IMPORT_PAUSES), to merge with the person's pauses or replace them (mode). A file
+  // with no pauses sends none, and an empty list is sent only to replace. Rejects when the
+  // set fails: nothing is written and no pause is sent. Resolves {pauses: true}, or {pauses:
+  // false} when the worker refused the pauses or did not answer.
+  async function importFile(settings, mode) {
+    const changes = {};
+    if (settings.preferences) changes.preferences = () => settings.preferences;
+    if (settings.customRules) changes.customRules = () => settings.customRules;
+    await writeKeys('sync', changes);
+    const sites = settings.sites;
+    if (!Array.isArray(sites) || (!sites.length && mode !== 'replace')) return { pauses: true };
+    let reply;
+    try {
+      reply = await chrome.runtime.sendMessage({ type: 'IMPORT_PAUSES', sites, mode });
+    } catch {
+      // no answer
+    }
+    return { pauses: reply?.ok === true };
+  }
 
   // The leaves where after differs from before, as [{path, value}]: path is the keys down
   // to the leaf, value is after's there (undefined where after lacks the key). Plain
@@ -117,5 +169,5 @@ const CookieJarSettings = (() => {
     });
   }
 
-  return { read, write, diff, applyDiff, follow };
+  return { read, write, writeKeys, diff, applyDiff, follow, forFile, importFile };
 })();

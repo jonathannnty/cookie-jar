@@ -288,3 +288,90 @@ test('follow calls onChange with only the keys it follows, from any area', async
     [{ pausedSites: { oldValue: ['a.com'] } }, 'sync'],
   ]);
 });
+
+// Task 23, item 1: an import stores its settings in one storage call. writeKeys is write for
+// several keys of one area: each is read again, changed, and all are stored in one set, so a
+// failure stores none of them.
+test('writeKeys reads each key again, after the page\'s earlier writes, and stores them all in one set; a set that fails stores none', async () => {
+  const h = setup({ sync: { preferences: { mode: 'simple' }, customRules: RULES, pausedSites: ['a.com'] } });
+  // Called together with a write, without waiting: it runs on that write's result.
+  const first = h.S.write('sync', 'customRules', (fresh) => ({ ...fresh, maxAgeDays: 7 }));
+  const both = h.S.writeKeys('sync', {
+    preferences: (fresh) => ({ ...fresh, runOnLocalSites: true }),
+    customRules: (fresh) => ({ ...fresh, blockedPatterns: [...fresh.blockedPatterns, 'one'] }),
+  });
+  // Before it runs, sync gets another change: it is read, not overwritten.
+  h.chrome._.storage.sync.preferences = { mode: 'advanced' };
+  await first;
+  const written = plain(await both);
+  const prefs = { ...plain(h.CookiePrefs.mergePrefs({ mode: 'advanced' })), runOnLocalSites: true };
+  const rules = { ...RULES, maxAgeDays: 7, blockedPatterns: ['_ga*', 'one'] };
+  assert.deepEqual(written, { preferences: prefs, customRules: rules }, 'resolves with what it stored');
+  assert.deepEqual([h.stored('preferences'), h.stored('customRules'), h.stored('pausedSites')], [prefs, rules, ['a.com']]);
+  assert.deepEqual(h.sets().map((items) => Object.keys(items)), [['customRules'], ['preferences', 'customRules']], 'one set, with only its keys');
+
+  // Over the sync item quota (customRules), or a set that fails: neither key is stored.
+  const huge = (fresh) => ({ ...fresh, blockedPatterns: Array.from({ length: 1000 }, (_, i) => `pattern_${i}`) });
+  const toSimple = (fresh) => ({ ...fresh, mode: 'simple' });
+  await assert.rejects(h.S.writeKeys('sync', { preferences: toSimple, customRules: huge }), /quota/i);
+  h.chrome._.failNextSet('sync', new Error('test: the set failed'));
+  await assert.rejects(h.S.writeKeys('sync', { preferences: toSimple, customRules: (fresh) => fresh }), /the set failed/);
+  // A change that throws, or sync that cannot be read: no set at all.
+  const sets = h.sets().length;
+  await assert.rejects(h.S.writeKeys('sync', { preferences: toSimple, customRules: () => { throw new Error('test: a broken change'); } }), /a broken change/);
+  h.chrome._.failNextGet('sync', syncUnreadable());
+  await assert.rejects(h.S.writeKeys('sync', { preferences: toSimple, customRules: (fresh) => fresh }), /sync cannot be read/);
+  assert.equal(h.sets().length, sets, 'no set');
+  assert.deepEqual([h.stored('preferences'), h.stored('customRules')], [prefs, rules], 'both as they were');
+  // The page's next write still runs.
+  await h.S.write('sync', 'preferences', toSimple);
+  assert.equal(h.stored('preferences').mode, 'simple');
+});
+
+test('item 1: an import stores its settings in one set and then imports its pauses; a set that fails stores neither key, and imports no pauses', async () => {
+  const synced = { preferences: { mode: 'simple' }, customRules: RULES, pausedSites: ['mine.example'] };
+  const chrome = createChrome();
+  Object.assign(chrome._.storage.sync, structuredClone(synced));
+  // The worker's answer to IMPORT_PAUSES, and what sync held when it was asked.
+  let answer = () => ({ ok: true });
+  const asked = [];
+  const page = {
+    storage: chrome.storage,
+    runtime: { sendMessage: async (msg) => { asked.push({ msg: plain(msg), customRules: plain(chrome._.storage.sync.customRules) }); return answer(); } },
+  };
+  const S = loadScripts(['utils/prefs.js', 'utils/settings.js'], { chrome: page, structuredClone }, ['CookieJarSettings']).CookieJarSettings;
+  const sets = () => chrome._.calls.filter((c) => c.api === 'storage.sync.set').map((c) => Object.keys(c.args[0]));
+  const preferences = plain(setup().CookiePrefs.mergePrefs({ mode: 'advanced' }));
+  const customRules = { domains: [{ domain: 'b.example', overrides: {} }], maxAgeDays: null, blockedPatterns: ['__utm*'] };
+
+  assert.deepEqual(plain(await S.importFile({ preferences, customRules, sites: ['b.example'] }, 'replace')), { pauses: true });
+  assert.deepEqual(sets(), [['preferences', 'customRules']], 'one set');
+  assert.deepEqual(asked, [{ msg: { type: 'IMPORT_PAUSES', sites: ['b.example'], mode: 'replace' }, customRules }], 'the pauses after the set');
+  assert.deepEqual([plain(chrome._.storage.sync.preferences), plain(chrome._.storage.sync.customRules)], [preferences, customRules]);
+
+  // The worker refuses the pauses, or does not answer: the settings are stored, and the page
+  // is told the pauses were not imported.
+  for (const refuse of [() => ({ ok: false, error: 'test: refused' }), () => { throw new Error('test: no answer'); }, () => undefined]) {
+    answer = refuse;
+    assert.deepEqual(plain(await S.importFile({ preferences, customRules, sites: ['c.example'] }, 'merge')), { pauses: false });
+  }
+  answer = () => ({ ok: true });
+
+  // A file with no pauses sends none; an empty list is sent only to replace.
+  asked.length = 0;
+  await S.importFile({ preferences, customRules: null, sites: null }, 'replace');
+  await S.importFile({ preferences, customRules: null, sites: [] }, 'merge');
+  assert.deepEqual(asked, []);
+  await S.importFile({ preferences: null, customRules: null, sites: [] }, 'replace');
+  assert.deepEqual(asked.map((a) => a.msg), [{ type: 'IMPORT_PAUSES', sites: [], mode: 'replace' }]);
+
+  // A set that fails (over the sync item quota, say) stores neither key, and no pause is sent.
+  asked.length = 0;
+  const before = [plain(chrome._.storage.sync.preferences), plain(chrome._.storage.sync.customRules)];
+  const huge = { ...customRules, blockedPatterns: Array.from({ length: 1000 }, (_, i) => `pattern_${i}`) };
+  await assert.rejects(S.importFile({ preferences: { ...preferences, mode: 'simple' }, customRules: huge, sites: ['d.example'] }, 'merge'), /quota/i);
+  chrome._.failNextSet('sync', new Error('test: the set failed'));
+  await assert.rejects(S.importFile({ preferences: { ...preferences, mode: 'simple' }, customRules, sites: ['d.example'] }, 'merge'), /the set failed/);
+  assert.deepEqual([plain(chrome._.storage.sync.preferences), plain(chrome._.storage.sync.customRules)], before, 'both keys as they were');
+  assert.deepEqual(asked, [], 'no pauses imported');
+});

@@ -1,8 +1,9 @@
 'use strict';
 
 // One decision for "should this cookie be deleted?", used by every cookie path.
-// The floor (necessary, session, authentication) and the keep list can never be
-// deleted, whatever the patterns, age rule, per-site chips, imports or mode say.
+// The floor (necessary, session, authentication) and the keep list are never deleted,
+// whatever the patterns, age rule, per-site chips, imports or mode say, but for one
+// exact cookie name the person confirmed (customRules.floorOverrides, PC20).
 // Needs CookieJarSite (utils/site.js) and CookiePrefs (utils/prefs.js); it does not call chrome.* itself.
 const CookieJarRules = (() => {
   const FLOOR = new Set(['necessary', 'session', 'authentication']);
@@ -10,6 +11,8 @@ const CookieJarRules = (() => {
   const CHIP_CATEGORIES = ['tracking', 'advertising', 'analytics', 'functional'];
   const MICROSOFT_SITES = new Set(['office.com', 'cloud.microsoft']);
   const MICROSOFT_KEPT = new Set(['MUID', 'MC1', 'MUIDB']);
+  // The most exact names the person can take off the floor (PC20).
+  const MAX_FLOOR_OVERRIDES = 50;
 
   // Cookies that look like tracking by name but a site needs. test_cookie is
   // doubleclick.net's ad probe, but other sites use the name to check cookies work.
@@ -18,6 +21,31 @@ const CookieJarRules = (() => {
     if (name === 'test_cookie') return site !== 'doubleclick.net';
     if (MICROSOFT_KEPT.has(name)) return MICROSOFT_SITES.has(site);
     return false;
+  }
+
+  // Whether the floor keeps a cookie: its category is necessary, session or authentication,
+  // or it is on the keep list.
+  function onFloor(category, name, domain) {
+    return FLOOR.has(category) || isKept(name, domain);
+  }
+
+  // customRules.floorOverrides as the rule honours them: exact cookie names (no * or ?),
+  // each once, the first 50. Anything else in the list is skipped.
+  function floorOverridesOf(customRules) {
+    const list = customRules && Array.isArray(customRules.floorOverrides) ? customRules.floorOverrides : [];
+    const names = [];
+    for (const name of list) {
+      if (names.length === MAX_FLOOR_OVERRIDES) break;
+      if (typeof name === 'string' && name !== '' && !/[*?]/.test(name) && !names.includes(name)) names.push(name);
+    }
+    return names;
+  }
+
+  // Whether the person confirmed deleting the floor cookies named name (story B11): the
+  // name is among floorOverridesOf and an exact-name pattern, that very name, is blocked.
+  function floorOverridden(customRules, name) {
+    const patterns = customRules && Array.isArray(customRules.blockedPatterns) ? customRules.blockedPatterns : [];
+    return typeof name === 'string' && patterns.includes(name) && floorOverridesOf(customRules).includes(name);
   }
 
   // Glob patterns: `*` any run, `?` one character; whole name, case-insensitive.
@@ -45,17 +73,19 @@ const CookieJarRules = (() => {
 
   // Why the rule deletes a cookie: the step of spec 5.5's order that decided, 'chip' (the
   // site's chip for its category is off), 'pattern', 'age' or 'mode' (Simple or Advanced);
-  // null when it keeps the cookie. Visit scoping (CJVisits, PC16) defers only what the mode
-  // decided. ctx: {name, domain, site, expirationDate, now}, and optionally compiledPatterns
-  // (compilePatterns(customRules)), used in place of customRules.blockedPatterns.
+  // null when it keeps the cookie. The floor comes first: a floor cookie is kept unless its
+  // exact name is confirmed (floorOverridden), and then goes through the steps after it.
+  // Visit scoping (CJVisits, PC16) defers only what the mode decided. ctx: {name, domain,
+  // site, expirationDate, now}, and optionally compiledPatterns (compilePatterns(customRules)),
+  // used in place of customRules.blockedPatterns.
   function deleteReason(classification, prefs, customRules, ctx) {
     if (!ctx) return null;
     prefs = CookiePrefs.mergePrefs(prefs || {});
     if (prefs.autoApply === false) return null;
     const category = classification && classification.category;
-    if (FLOOR.has(category) || isKept(ctx.name, ctx.domain)) return null;
-
     const rules = customRules || {};
+    if (onFloor(category, ctx.name, ctx.domain) && !floorOverridden(rules, ctx.name)) return null;
+
     const domains = Array.isArray(rules.domains) ? rules.domains : [];
     const rule = ctx.site ? domains.find((r) => r && r.domain === ctx.site) : undefined;
     const chip = rule && rule.overrides && CHIP_CATEGORIES.includes(category) ? rule.overrides[category] : undefined;
@@ -102,5 +132,8 @@ const CookieJarRules = (() => {
     return { rules: { ...rules, domains }, changed: JSON.stringify(domains) !== JSON.stringify(rules.domains) };
   }
 
-  return { FLOOR, TRACKERS, isKept, patternToRegex, isAcceptablePattern, compilePatterns, deleteReason, shouldDelete, migrateCustomRules };
+  return {
+    FLOOR, TRACKERS, CHIP_CATEGORIES, MAX_FLOOR_OVERRIDES, isKept, onFloor, floorOverridesOf, floorOverridden,
+    patternToRegex, isAcceptablePattern, compilePatterns, deleteReason, shouldDelete, migrateCustomRules,
+  };
 })();

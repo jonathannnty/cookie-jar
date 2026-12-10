@@ -333,3 +333,59 @@ test('deleteReason names the step that decided; shouldDelete gives the same resu
   }
   assert.equal(checked, allPrefs.length * allRules.length * cookies.length * 5);
 });
+
+// PC20, story B11: one exact cookie name, confirmed by the person, can leave the floor. It is
+// stored in customRules.floorOverrides and deleted by an exact-name pattern of the same name.
+test('an exact name in floorOverrides is deleted by its exact pattern; every other floor cookie is kept', () => {
+  // PHPSESSID and sessionid confirmed with their exact patterns; SID confirmed, but only a
+  // wildcard names it; XSRF-TOKEN has an exact pattern, but is not confirmed.
+  const rules = {
+    domains: [], maxAgeDays: null,
+    blockedPatterns: ['PHPSESSID', 'sessionid', 'XSRF-TOKEN', '*SID*'],
+    floorOverrides: ['PHPSESSID', 'sessionid', 'SID'],
+  };
+  const reason = (name, domain, prefs, extra) => R.deleteReason(classify(name, domain), prefs, rules, ctx(name, domain, extra));
+  for (const prefs of [simpleStrict, advancedAllOff, CookiePrefs.mergePrefs(null)]) {
+    assert.equal(reason('PHPSESSID', 'app.com', prefs), 'pattern');
+    assert.equal(reason('sessionid', '.app.com', prefs), 'pattern');
+    assert.equal(reason('PHPSESSID', 'app.com', prefs, { compiledPatterns: R.compilePatterns(rules) }), 'pattern', 'with the patterns compiled once');
+    // The exact name only: SESSIONID is another cookie, and stays kept.
+    for (const [name, domain] of [['SESSIONID', 'app.com'], ['SID', '.google.com'], ['XSRF-TOKEN', 'app.com'], ['JSESSIONID', 'app.com'],
+      ['__Secure-3PSID', '.google.com'], ...MUST_KEEP]) {
+      assert.equal(reason(name, domain, prefs), null, `${name} on ${domain} is kept`);
+    }
+  }
+  // A keep-list cookie the same way; a site's chip still decides first (G8's order).
+  const testCookie = { domains: [], maxAgeDays: null, blockedPatterns: ['test_cookie', 'MUID'], floorOverrides: ['test_cookie'] };
+  assert.equal(R.deleteReason(classify('test_cookie', '.example.com'), simpleStrict, testCookie, ctx('test_cookie', '.example.com')), 'pattern');
+  assert.equal(R.deleteReason(classify('MUID', '.office.com'), simpleStrict, testCookie, ctx('MUID', '.office.com')), null, 'MUID is not confirmed');
+  const allowed = { ...testCookie, domains: [{ domain: 'example.com', overrides: { advertising: true } }] };
+  assert.equal(R.deleteReason(classify('test_cookie', '.example.com'), simpleStrict, allowed, ctx('test_cookie', '.example.com')), null);
+  // With "Apply automatically" off, nothing.
+  assert.equal(reason('PHPSESSID', 'app.com', CookiePrefs.mergePrefs({ autoApply: false })), null);
+});
+
+test('floorOverrides keeps at most 50 exact names and refuses wildcards', () => {
+  assert.equal(R.MAX_FLOOR_OVERRIDES, 50);
+  // A site's own cookies with names the classifier does not know: the floor keeps them (session).
+  const own = (name, domain) => CookieClassifier.classifyCookie({ name, domain, expirationDate: FAR }, domain.replace(/^\./, ''));
+  const names = Array.from({ length: 60 }, (_, i) => `login_${i}`);
+  const rules = {
+    domains: [], maxAgeDays: null,
+    blockedPatterns: [...names, '*session*', 'PHPSESS?D'],
+    floorOverrides: ['*session*', 'PHPSESS?D', '', 42, null, ...names, names[0]],
+  };
+  assert.deepEqual(plain(R.floorOverridesOf(rules)), names.slice(0, 50), 'the first 50 exact names, each once');
+  for (const [i, name] of names.entries()) {
+    assert.equal(R.deleteReason(own(name, 'app.com'), simpleStrict, rules, ctx(name, 'app.com')), i < 50 ? 'pattern' : null, name);
+  }
+  // A wildcard is never confirmed, even with the same pattern stored.
+  for (const name of ['my_session', 'PHPSESSID']) {
+    assert.equal(R.deleteReason(own(name, 'app.com'), simpleStrict, rules, ctx(name, 'app.com')), null, name);
+  }
+  // No list: no name.
+  for (const floorOverrides of [undefined, null, 'login_0', { 0: 'login_0' }]) {
+    assert.deepEqual(plain(R.floorOverridesOf({ ...rules, floorOverrides })), [], JSON.stringify(floorOverrides));
+  }
+  assert.deepEqual(plain(R.floorOverridesOf(undefined)), []);
+});
