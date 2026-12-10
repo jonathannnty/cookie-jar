@@ -200,11 +200,5 @@
       "all_frames": true,
       "match_about_blank": false
     }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": ["icons/*", "styles/*", "fullpage/*", "utils/*"],
-      "matches": ["<all_urls>"]
-    }
   ]
 }
