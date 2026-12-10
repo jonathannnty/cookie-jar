@@ -343,14 +343,18 @@ const CJHolds = (() => {
   }
 
   // A signal from content.js in the top frame of a page that is shown (documentLifecycle
-  // 'active', or none in an older Chrome), in a tab Chrome still has; one from a sub-frame
-  // (PC23), a prerendering or cached page, or a tab already closed holds nothing and records
-  // nothing. Its half is the store of the sender's tab.
+  // 'active', or none in an older Chrome), in a tab Chrome still has as the signal arrives;
+  // one from a sub-frame (PC23), a prerendering or cached page, or a tab already closed holds
+  // nothing and records nothing. Its half is the store of the sender's tab. As for a new tab
+  // (onCreatedNavigationTarget), the judgement starts here and its change is queued here,
+  // before any await: so a popup that closes right after the person's click, its evidence
+  // sent, still has that evidence counted however busy the writer is, and the change still
+  // runs ahead of the tab's removal, which is queued after it.
   function fromTopFrame(sender, apply) {
     if (!sender || !sender.tab) return Promise.resolve();
     if (sender.documentLifecycle !== undefined && sender.documentLifecycle !== 'active') return Promise.resolve();
-    const halves = async () => (await CJTabs.isTopFrame(sender) ? halfOfTab(sender.tab.id) : []);
-    return change(halves, apply);
+    const judging = CJTabs.isTopFrame(sender).then((top) => (top ? halfOfTab(sender.tab.id) : []), () => []);
+    return change(() => judging, apply);
   }
 
   // LOGIN_SUBMIT {activated, authFields}: a login submitted in the tab's top page.

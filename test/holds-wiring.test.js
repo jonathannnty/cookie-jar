@@ -991,6 +991,77 @@ test('POPUP_EVIDENCE from a popup Chrome no longer has, or from its page not sho
   assert.equal(warn.mock.callCount(), 0);
 });
 
+// A sign-in signal's tab is judged as the signal arrives (fromTopFrame), not when the writer
+// reaches its change: a slow change ahead of it stands for a busy worker. busyWriter() queues
+// one, which holds the writer until release().
+function busyWriter(h) {
+  let release;
+  const done = h.bg.get('CJState').writer.run(() => new Promise((resolve) => { release = resolve; }));
+  return { done, release: () => release() };
+}
+
+test("a popup that closes before the busy writer reaches its click's POPUP_EVIDENCE still has it counted: the popup and its opener are held 15 minutes", async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup();
+  await h.navigate(1, APP);
+  const openedAt = h.clock.now();
+  await h.open(5);
+  await h.navigate(5, IDP_PAGE);
+  assert.deepEqual(Object.keys(h.holds().regular.holds), ['idp.test'], 'the 2 minutes, before the click');
+  await h.clock.advance(20 * SEC);
+  const click = h.clock.now();
+
+  // "Continue as ...": the person's click is the popup's last, and it closes at once.
+  const writer = busyWriter(h);
+  await h.message({ type: 'POPUP_EVIDENCE', kind: 'activation' }, h.sender(5));
+  h.chrome._.tabs.delete(5);
+  h.chrome._.frames.delete(5);
+  h.chrome._.removeWindow(105);
+  const removing = h.emit('tabs.onRemoved', 5, { windowId: 105, isWindowClosing: true });
+  await flush();
+  writer.release();
+  await Promise.all([writer.done, removing]);
+  await flush();
+
+  assert.deepEqual(h.holds().regular.holds, {
+    'idp.test': { kind: 'popup', since: openedAt, until: click + 15 * MIN, cap: openedAt + 30 * MIN },
+    'app.test': { kind: 'popup', since: click, until: click + 15 * MIN, cap: openedAt + 30 * MIN },
+  });
+  assert.deepEqual(h.holds().regular.popups, {}, "the popup's record went with its tab, after its evidence counted");
+  assert.deepEqual(await h.held('0'), ['app.test', 'idp.test']);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test('a sign-in signal from a tab already gone as it arrives creates nothing, however long the writer takes to reach it', async (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const h = setup();
+  await h.navigate(1, APP);
+  await h.open(5);
+  await h.navigate(5, IDP_PAGE);
+  const before = h.holds();
+  const sender = h.sender(5);
+
+  // The popup closes; its page's last signals arrive after, while the writer is busy, and
+  // Chrome's removal comes last.
+  h.chrome._.tabs.delete(5);
+  h.chrome._.frames.delete(5);
+  h.chrome._.removeWindow(105);
+  const writer = busyWriter(h);
+  for (const kind of ['auth-field', 'activation']) await h.message({ type: 'POPUP_EVIDENCE', kind }, sender);
+  await h.message({ type: 'LOGIN_SUBMIT', activated: true, authFields: ['SAMLResponse'] }, sender);
+  await h.message({ type: 'AUTH_FORM', fields: ['SAMLResponse'], actionSite: 'sp.test' }, sender);
+  const removing = h.emit('tabs.onRemoved', 5, { windowId: 105, isWindowClosing: true });
+  await flush();
+  writer.release();
+  await Promise.all([writer.done, removing]);
+  await flush();
+
+  assert.deepEqual(h.holds().regular.holds, before.regular.holds, 'the 2 minutes it had, and not the opener');
+  assert.deepEqual(h.holds().regular.popups, {});
+  assert.deepEqual(Object.keys(h.holds().regular.tabs), ['1']);
+  assert.equal(warn.mock.callCount(), 0);
+});
+
 test('a popup hold ends at its 30-minute cap even with the popup still open', async () => {
   const h = setup();
   await h.navigate(1, APP);
