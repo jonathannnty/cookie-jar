@@ -11,8 +11,11 @@ import { startServer } from './server.js';
 import { prepareExtension, launch, tabIdOf, waitForState, waitForSettled, openPopup } from './harness.js';
 
 const SEC = 1000;
-// The fixtures' own hosts (*.test, mapped to 127.0.0.1) and the machine itself.
-const LOCAL_HOST = /(^|\.)test$|^127\.0\.0\.1$|^localhost$/;
+// The fixtures' own hosts (*.test, mapped to 127.0.0.1). Loopback itself is not exempt: a
+// request to a service on the person's machine is recorded and failed like any other.
+const LOCAL_HOST = /(^|\.)test$/;
+// The probes the scenario makes itself.
+const PROBE = /probe\.invalid|127\.0\.0\.1:9\//;
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 // Everything that leaves the machine, by the browser's own interception.
 const NETWORK = ['http://*', 'https://*', 'ws://*', 'wss://*'];
@@ -54,7 +57,7 @@ async function recordOutside(context) {
   });
 }
 // What was recorded that is not one of the probes.
-const unexpected = () => outside.filter(({ url }) => !url.includes('probe.invalid'));
+const unexpected = () => outside.filter(({ url }) => !PROBE.test(url));
 
 // The browser's own log of every request since it started (--log-net-log), as {initiator, url}
 // for each request to a host outside the machine. It reaches back to the worker's first start,
@@ -109,23 +112,37 @@ async function openExtensionPage(t, file) {
 }
 
 test('no-network: the worker, a fresh install, the fixtures and the three pages make no request outside the machine', { timeout: 180000 }, async (t) => {
-  // The recording sees what it must: a worker's fetch, a tab the extension opens, and a page's fetch.
-  const probes = ctx.context.waitForEvent('page', { predicate: (p) => p.url().startsWith('https://probe.invalid/tab') });
+  // The recording sees what it must: a worker's fetch (to a remote host, and to loopback), a tab
+  // the extension opens, and a page's fetch.
   const worker = await ctx.sw.evaluate(() => fetch('https://probe.invalid/worker').then(() => 'resolved', () => 'failed'));
-  await ctx.sw.evaluate(() => chrome.tabs.create({ url: 'https://probe.invalid/tab', active: false }));
-  const tab = await probes.catch(() => null);
-  await tab?.close();
+  const loopback = await ctx.sw.evaluate(() => fetch('http://127.0.0.1:9/').then(() => 'resolved', () => 'failed'));
+  // The tab's page is Chromium's error page once the request fails (Playwright reports it as
+  // chrome-error://chromewebdata/), so it is followed by its id, in the worker.
+  const probeTab = await ctx.sw.evaluate(async () => (await chrome.tabs.create({ url: 'https://probe.invalid/tab', active: false })).id);
+  for (const start = Date.now(); !outside.some(({ url }) => url === 'https://probe.invalid/tab'); await sleep(100)) {
+    assert.ok(Date.now() - start < 5000, "the extension's tab was never recorded");
+  }
+  let frame;
+  for (const start = Date.now(); !frame?.errorOccurred; await sleep(100)) {
+    assert.ok(Date.now() - start < 5000, `the extension's tab was recorded but its load did not fail: ${JSON.stringify(frame)}`);
+    frame = await ctx.sw.evaluate((tabId) => chrome.webNavigation.getFrame({ tabId, frameId: 0 }), probeTab);
+  }
+  await ctx.sw.evaluate((tabId) => chrome.tabs.remove(tabId), probeTab);
   const page = await ctx.context.newPage();
   t.after(() => page.close());
   await page.goto(server.url('probe.test', '/plain.html'));
   const fromPage = await page.evaluate(() => fetch('https://probe.invalid/page').then(() => 'resolved', () => 'failed'));
-  assert.deepEqual([worker, fromPage], ['failed', 'failed']);
-  const seen = outside.filter(({ url }) => url.includes('probe.invalid')).map(({ url }) => url).sort();
-  assert.deepEqual(seen, ['https://probe.invalid/page', 'https://probe.invalid/tab', 'https://probe.invalid/worker'],
-    'the worker fetch, the tab the extension opened and the page fetch are all recorded');
+  assert.deepEqual([worker, loopback, fromPage], ['failed', 'failed', 'failed']);
+  const seen = outside.filter(({ url }) => PROBE.test(url)).map(({ url }) => url).sort();
+  assert.deepEqual(seen, ['http://127.0.0.1:9/', 'https://probe.invalid/page', 'https://probe.invalid/tab', 'https://probe.invalid/worker'],
+    'the worker fetches (remote and loopback), the tab the extension opened and the page fetch are all recorded');
 
   // The first install's own work (the welcome page opens 5 s after it).
   await sleep(7 * SEC);
+  // The first install opened no remote tab: each open tab is an extension page, about:blank or a
+  // fixture (the recorders and the net log were not on yet when it started).
+  const tabs = await ctx.sw.evaluate(async () => (await chrome.tabs.query({})).map((tab) => tab.pendingUrl || tab.url));
+  assert.deepEqual(tabs.filter((url) => !(url === 'about:blank' || url.startsWith(`chrome-extension://${ctx.extensionId}/`) || LOCAL_HOST.test(new URL(url).hostname))), []);
 
   // Fixtures: a plain page, trackers, a consent banner (the engine answers it), a page with frames.
   for (const [host, file, settled] of [['plain.test', '/plain.html', false], ['ads.test', '/trackers.html', false], ['legit.test', '/consent/legit.html', true], ['frames.test', '/frames.html', true]]) {

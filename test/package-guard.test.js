@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { listShipped } from '../scripts/ship-list.mjs';
 import { checkPackage } from '../scripts/package-guard.mjs';
 import { ROOT } from './helpers/load.js';
@@ -77,4 +78,51 @@ test('remote, data, mail, tel and fragment references name no file', async () =>
 
 test('finding M9: manifest.json has no web_accessible_resources', () => {
   assert.equal('web_accessible_resources' in JSON.parse(readRoot('manifest.json')), false);
+});
+
+// package.mjs run in a copy of the tree (scripts, the shipped files, node_modules by junction),
+// so nothing here can touch the repository's dist/.
+function inCopy(t, { remove = [] } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cj-pkg-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  for (const file of [...shipped, 'scripts/package.mjs', 'scripts/package-guard.mjs', 'scripts/ship-list.mjs']) {
+    if (remove.includes(file)) continue;
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, file), path.join(dir, file));
+  }
+  fs.symlinkSync(path.join(ROOT, 'node_modules'), path.join(dir, 'node_modules'), 'junction');
+  const run = (...args) => spawnSync(process.execPath, [path.join(dir, 'scripts/package.mjs'), ...args], { cwd: dir, encoding: 'utf8' });
+  return { dir, run };
+}
+
+test('package.mjs refuses an argument it does not know before it creates anything', (t) => {
+  const { dir, run } = inCopy(t);
+  const out = path.join(dir, 'out');
+  for (const args of [['--ou', out], [`--out-dir=${out}`], ['--out'], ['--out='], ['stray']]) {
+    const result = run(...args);
+    assert.equal(result.status, 1, `${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stderr, /Usage: node scripts\/package\.mjs/);
+  }
+  assert.equal(fs.existsSync(out), false);
+  assert.equal(fs.existsSync(path.join(dir, 'dist')), false);
+});
+
+test('package.mjs runs the guard before any output exists', (t) => {
+  const { dir, run } = inCopy(t, { remove: ['utils/prefs.js'] });
+  const out = path.join(dir, 'out');
+  const result = run('--out', out);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /utils\/prefs\.js/);
+  assert.equal(fs.existsSync(out), false);
+  assert.equal(fs.existsSync(path.join(dir, 'dist')), false);
+});
+
+test('package.mjs writes the zip where --out and --out= say, and nowhere else', (t) => {
+  const { dir, run } = inCopy(t);
+  for (const [name, args] of [['a', ['--out', path.join(dir, 'a')]], ['b', [`--out=${path.join(dir, 'b')}`]]]) {
+    const result = run(...args);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(fs.existsSync(path.join(dir, name, 'cookie-jar-v1.1.2.zip')), true);
+  }
+  assert.equal(fs.existsSync(path.join(dir, 'dist')), false);
 });

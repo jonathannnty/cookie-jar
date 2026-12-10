@@ -17,17 +17,22 @@ if (!existsSync(path.join(root, 'vendor/autoconsent/content.bundle.js'))) {
   process.exit(1);
 }
 
-// --out <dir> writes the zip there instead of dist/ (a rehearsal, or a build that must not
-// touch the release zips).
-const outArg = process.argv.indexOf('--out');
-if (outArg !== -1 && !process.argv[outArg + 1]) {
-  console.error('--out needs a directory.');
-  process.exit(1);
+// Arguments: only --out <dir> (or --out=<dir>), which writes the zip there instead of dist/.
+// Anything else is refused before anything is touched, so a mistyped --out cannot put a zip
+// in dist/.
+const USAGE = 'Usage: node scripts/package.mjs [--out <dir>]';
+let outOption = null;
+const args = process.argv.slice(2);
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--out' && args[i + 1]) outOption = args[++i];
+  else if (args[i].startsWith('--out=') && args[i].length > 6) outOption = args[i].slice(6);
+  else {
+    console.error(`Unknown or incomplete argument: ${args[i]}\n${USAGE}`);
+    process.exit(1);
+  }
 }
-const outDir = outArg === -1 ? path.join(root, 'dist') : path.resolve(process.argv[outArg + 1]);
-mkdirSync(outDir, { recursive: true });
+const outDir = outOption === null ? path.join(root, 'dist') : path.resolve(outOption);
 const outFile = path.join(outDir, `cookie-jar-v${version}.zip`);
-rmSync(outFile, { force: true });
 
 // --- The exact set of files that will ship (root-relative, posix): scripts/ship-list.mjs. ---
 const shipped = new Set(listShipped(root));
@@ -41,6 +46,9 @@ if (missing.length) {
   for (const line of missing) console.error(`  ${line}`);
   process.exit(1);
 }
+
+mkdirSync(outDir, { recursive: true });
+rmSync(outFile, { force: true });
 
 // --- Build the zip. ---
 const output = createWriteStream(outFile);
