@@ -707,6 +707,48 @@ test('popup-rows: a read of the rows that a row change overtook is dropped: the 
   assert.equal(await popup.evaluate(() => document.getElementById('tog-functional').checked), false, 'the overtaken read is dropped');
 });
 
+test('popup-status: when the status rows change by themselves, "Something broken?" stays in place and keeps focus, and a row\'s button keeps it while its row stays', { timeout: 90000 }, async (t) => {
+  const asPopup = { url: 'chrome-extension://' + ctx.extensionId + '/popup/popup.html' };
+  const handle = (msg) => ctx.sw.evaluate(({ m, sender }) => CJMessages.handle(m, sender), { m: msg, sender: asPopup });
+  const { page, tabId } = await openPage(t, 'keepfocus.test', '/cwarn.html');
+  t.after(() => Promise.all([handle({ type: 'UNSNOOZE' }), resume('keepfocus.test')]));
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  // How often "Something broken?" left the status line, and where focus is.
+  await popup.evaluate(() => {
+    window.__brokenRemoved = 0;
+    new MutationObserver((records) => {
+      for (const record of records) for (const node of record.removedNodes) if (node.id === 'btnBroken') window.__brokenRemoved++;
+    }).observe(document.getElementById('statusRows'), { childList: true });
+  });
+  const focusIn = () => popup.evaluate(() => {
+    const el = document.activeElement;
+    if (el?.classList.contains('status-action')) return [el.closest('.status-row')?.dataset.reason, el.textContent];
+    return el?.id || el?.tagName;
+  });
+  const reasonsShown = (expected) => popup.waitForFunction((want) => JSON.stringify([...document.querySelectorAll('#statusRows .status-row')]
+    .map((row) => row.dataset.reason)) === JSON.stringify(want), expected);
+
+  // The site is paused from elsewhere while focus is on "Something broken?".
+  await popup.focus('#btnBroken');
+  await handle({ type: 'PAUSE_SITE', tabId });
+  await waitForStatus(popup, ['Paused on keepfocus.test']);
+  assert.equal(await focusIn(), 'btnBroken');
+
+  // Cookie Jar is snoozed from elsewhere while focus is on the paused row's Resume: a row
+  // comes before it, and focus stays on its Resume.
+  await action(popup, 'Resume').focus();
+  await handle({ type: 'SNOOZE', until: Date.now() + 60 * 60 * 1000 });
+  await reasonsShown(['snoozed', 'paused-by-you']);
+  assert.deepEqual(await focusIn(), ['paused-by-you', 'Resume']);
+
+  // The pause ends from elsewhere: its row goes, and focus goes to "Something broken?".
+  await resume('keepfocus.test');
+  await reasonsShown(['snoozed']);
+  assert.equal(await focusIn(), 'btnBroken');
+  assert.equal(await popup.evaluate(() => window.__brokenRemoved), 0, '"Something broken?" never left the status line');
+});
+
 test('popup-rows: a row change that cannot be stored says so, and the switch shows what is stored', { timeout: 90000 }, async (t) => {
   t.after(() => setPrefs({ simple: SIMPLE_DEFAULTS }));
   await setPrefs({ simple: SIMPLE_DEFAULTS });

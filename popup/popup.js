@@ -336,7 +336,10 @@ const mainFirst = (names) => [...names].sort((a, b) => Number(MAIN_ACTIONS.has(b
 // knows whether other reasons show beside it, and the reason's end, if it has one. The
 // rows are in a live region, so they are replaced only when what they show changes.
 // "Something broken?" is the one link on the right, in every state: it follows the first
-// row, beside which it shows, so focus meets it there.
+// row, beside which it shows, so focus meets it there. It stays in place while the rows
+// around it are replaced, so focus on it stays and it is not announced again; focus on a
+// row's button goes back to the same reason's same button, else to that reason's first
+// button, else to "Something broken?".
 function renderStatus() {
   const { mode, reasons, actions, site, incognito } = status;
   const shown = reasons.length ? reasons : [{ reason: 'active', until: null }];
@@ -354,14 +357,22 @@ function renderStatus() {
     };
   });
   const rowsKey = JSON.stringify([mode, rows]);
+  const list = byId('statusRows');
+  const broken = byId('btnBroken');
+  let focusWas = null;
   if (rowsKey !== shownRows) {
     shownRows = rowsKey;
+    const focused = document.activeElement;
+    if (focused && focused !== broken && list.contains(focused) && focused.dataset.action) {
+      focusWas = { reason: focused.closest('.status-row')?.dataset.reason, action: focused.dataset.action };
+    }
     const made = rows.map(({ reason, text, actions: names }, i) => {
       // Each button is described by its row's text: the row says what it turns back on.
       const textId = `status-text-${i}`;
       const buttons = names.map((action) => {
         const className = MAIN_ACTIONS.has(action) ? 'status-action status-action--main' : 'status-action';
         const button = make('button', { type: 'button', className, textContent: CookieJarStatus.actionLabel(action) });
+        button.dataset.action = action;
         button.setAttribute('aria-describedby', textId);
         button.addEventListener('click', () => runAction(action, reason));
         return button;
@@ -373,9 +384,16 @@ function renderStatus() {
       row.dataset.reason = reason;
       return row;
     });
-    byId('statusRows').replaceChildren(made[0], byId('btnBroken'), ...made.slice(1));
+    for (const child of [...list.children]) if (child !== broken) child.remove();
+    broken.before(made[0]);
+    broken.after(...made.slice(1));
   }
-  byId('btnBroken').classList.remove('hidden');
+  broken.classList.remove('hidden');
+  if (focusWas) {
+    const row = [...list.querySelectorAll('.status-row')].find((el) => el.dataset.reason === focusWas.reason);
+    const buttons = row ? [...row.querySelectorAll('.status-action')] : [];
+    (buttons.find((b) => b.dataset.action === focusWas.action) || buttons[0] || broken).focus();
+  }
   // The notes under the line, replaced only when they change, as the rows are. The
   // "Something broken?" sheet shows the answered note too, with its Choose again.
   const notesKey = JSON.stringify(status.notes);
