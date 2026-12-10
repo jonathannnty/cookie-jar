@@ -350,8 +350,9 @@ the recommended option.
   and 3-D Secure chains never trip. E2e `redirect-loop-302`: a server 302-loops between two hosts when a tracker-named
   cookie set at login is missing; after Cookie Jar deletes it, a pause is recorded and the next attempt loads signed
   in. E2e `slow-loop`: a page sends the tab to its login on another site whenever a polled tracker-named cookie
-  disappears; the site is paused within 2 minutes. E2e `hostile-bounce`: a page bounces through `victim.test` by
-  script; `victim.test` is never paused.
+  disappears; the site is paused within 2 minutes. E2e `hostile-bounce`: a page drives its tab through `victim.test`
+  from a popup of its own, paced to Cookie Jar's deletions there. That can pause `victim.test` alone, with the
+  standard automatic pause, and `hostile.test` is never paused: an accepted limit (spec 5.8).
 
 ### B11. Advanced settings must not sign people out everywhere
 - **Who:** Priya, exploring the Advanced mode toggles.
@@ -870,7 +871,9 @@ the recommended option.
 - **Check:** unit `site` (eTLD+1, including private suffixes such as `github.io`); unit `policy` (framed sites come and
   go with `getAllFrames`); e2e `pause-whole-site` (parent, sibling and third-party frame cookies all kept); e2e
   `pause-frame-spread`: the paused tab embeds `tracker.test`; while the frame is there, a `tracker.test` cookie is kept
-  and the popup lists the site; after the frame is removed, `tracker.test` tracking cookies are deleted within 10 s.
+  and the popup lists the site; once the frame is removed, `tracker.test` tracking cookies set from then on are
+  deleted within 10 s. A cookie kept while the frame showed is judged again at its next write, with no sweep (spec
+  5.3).
   An advertising cookie on an `ads.test` frame in the paused tab is kept the same way.
 
 ### G5. Usable by keyboard and screen reader

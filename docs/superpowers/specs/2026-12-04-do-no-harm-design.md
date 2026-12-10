@@ -299,8 +299,9 @@ their platform's scroll-lock class or set styles on their own banner. Cookie Jar
 { enabled, autoAction: null,           // detect-only: the background sends optOut itself (below)
   disabledCmps: ['healthline-media','pornhub-compact-cookie-banner',
                  'no-transit-consent','automattic-cmp-optout','aws.amazon.com',
-                 'sourcepoint-top'],
+                 'rosbalt.ru','sourcepoint-top'],
                  // builder's call: 'cookie-notice' and 'notice-cookie' are not rules in 18.14.0
+                 // rosbalt.ru: it hides a direct child of the page's app root (#__next)
                  // sourcepoint-top: its optOut only hides the notice, which may be a "consent or pay" wall,
                  // and unlocks scrolling; sourcepoint-frame still answers notices inside their frame
   enablePrehide: false,              // page-wide speculative hide of ~740 selectors; can stick forever on update (dom-audit F12, F13)
@@ -600,14 +601,17 @@ and "Real-time blocking" (`store-listing.md` lines 14 and 53) and "removed immed
 - It listens, in capture phase, for `submit` and for Enter or button activation inside a form or container that holds a
   non-empty `input[type=password]`, or an input with `autocomplete` `one-time-code` or `webauthn`. It also finds these
   fields inside open shadow roots, through composed events and `composedPath()` (B6).
-- It sends `LOGIN_SUBMIT` on two clocks per frame, kept apart: with transient user activation at most once per 1 s,
-  and without it (auth fields only) at most once per 10 s.
+- It sends `LOGIN_SUBMIT` on two clocks, kept apart: with transient user activation at most once per 1 s, and
+  without it (auth fields only) at most once per 10 s.
 - It reports whether the frame had transient user activation (`navigator.userActivation.isActive`). A scripted
   `requestSubmit()` gives a trusted `submit` event without activation, so it counts only through auth fields.
 - For a submitted form that carries auth fields (`SAMLResponse`, `wresult`, `code` and `state`, `id_token`), it reports
   their names, never their values. This is how an auto-posted SAML or WS-Federation response is recognised when it
   fires a `submit` event. `form.submit()` fires none, so `AUTH_FORM` (below) covers it.
-- The background knows the sending frame, so it can tell top frame from sub-frame.
+- Only the top frame sends it. A sub-frame's sign-in signal would hold nothing, so `content.js` in a sub-frame sends
+  neither `LOGIN_SUBMIT` nor `AUTH_FORM`, and skips the forms scan. The background, which knows the sending frame,
+  still takes a sign-in signal only from the tab's top frame. It judges the signal's tab as the signal arrives, so
+  evidence that a sign-in popup sent just before it closed still counts, however busy the worker is.
 - It never reads field values beyond "is it non-empty".
 
 **Auth forms in `content.js` (`AUTH_FORM`, story B3)**
@@ -616,14 +620,16 @@ and "Real-time blocking" (`store-listing.md` lines 14 and 53) and "removed immed
   - capture-phase `submit` and `formdata` listeners on the document. `formdata` also fires for `form.submit()`, and a
     capture listener receives it even though it does not bubble.
 
-  It reports whenever the page has a form containing an input named:
+  From the top frame only, it reports each form, once, that contains an input named:
   - `SAMLResponse`, `SAMLRequest`, `wresult` or `id_token`;
   - or `code` together with `state`.
 - The report carries the field names and the site of the form's action URL only, never values.
 - The background treats the tab's next top-frame `form_submit` commit that lands on that action site as sign-in
   evidence (table above).
 - **Bound.** This covers `form.submit()`, which fires no `submit` event. Abuse stays bounded: the hold covers the site
-  the person lands on, under the rules above.
+  the person lands on, under the rules above. A document reports at most 8 forms: each report takes a turn on the
+  worker's one writer, and the worker keeps only a tab's latest, so a page that makes form after form cannot hold up
+  cookie deletion, and a real page loses nothing.
 
 **Learned sign-in cookies: considered and dropped (D-6).** An earlier draft added cookies first created during a sign-in
 to the floor. It was dropped. It would have been a page-writable store that survives clearing cookies. Cookie Jar's own
@@ -637,7 +643,7 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
 | File | Role |
 |---|---|
 | `data/auth-providers.json` | Curated once per provider: entity domains, discovery URLs, FedCM files, Microsoft endpoint set, canaries, static hosts, suffixes, product hosts. Seeded from the prototype's 28 providers. |
-| `scripts/gen-auth-hosts.mjs` | Ported from the prototype. Applies the guardrails of auth-discovery section 4.1: https only, never a public suffix, registrable domain inside the provider's `entityDomains` (otherwise "needs review"), product hosts become (host, path-prefix) rules, suffix-covered hosts dropped, size cap. Writes the three files below and rewrites both content scripts' `exclude_matches` in `manifest.json`. Has an offline mode with fixture inputs for tests. |
+| `scripts/gen-auth-hosts.mjs` | Ported from the prototype. Applies the guardrails of auth-discovery section 4.1: https only, never a public suffix, registrable domain inside the provider's `entityDomains` (otherwise "needs review"), product hosts become (host, path-prefix) rules, suffix-covered hosts dropped, a fetched host that is its own registrable domain goes to review unless the data file's `staticHosts` names it (listed whole, a bare domain would stop tracker deletion on all of a site), size cap. Writes the three files below and rewrites both content scripts' `exclude_matches` in `manifest.json`. Has an offline mode with fixture inputs for tests. |
 | `data/auth-hosts.generated.json` | The generated list. |
 | `utils/auth-hosts.generated.js` | `CookieJarAuthHosts.match(url)`, used at runtime. |
 
@@ -723,8 +729,9 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
   - Cookie deletion continues in other tabs. Cookies are not held browser-wide.
   - Every tab's status line shows `presenting`: "Presenting or full screen: holding still in every tab".
   - Its action, "Turn back on now", ignores the signal until it changes.
-- **Reporting.** `content.js` sends `LIVE_STATE { active }` to the background on change, debounced by 500 ms, and
-  repeats it as a heartbeat while active. A frame's report expires without the heartbeat, so a removed frame, a
+- **Reporting.** `content.js` scans the frame once for a burst of these events, 100 ms after the burst's first. It
+  sends `LIVE_STATE { active }` to the background when a scan finds a change, debounced by 500 ms, and repeats it as
+  a heartbeat while active. A frame's report expires without the heartbeat, so a removed frame, a
   discarded tab or a crashed renderer cannot hold forever.
 - **Effect.** Page changes stop in every frame of the tab. Cookies of the tab's top-level site, and cookies partitioned
   under it, are held (section 5.3). The hold lasts while any frame reports active, plus 60 s. A call SDK in a
@@ -885,6 +892,9 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
 - `action.setTitle` gives each tab a toolbar title that names its top reason (G6).
 - In incognito the text adds "(this incognito session)".
 - The line is an `aria-live="polite"` region, and every action is a labelled button (G5).
+- When the rows change by themselves (a snooze from another window, a hold that starts or ends), "Something broken?"
+  stays in place, so focus on it stays and it is not announced again. Focus on a row's button goes back to the same
+  reason's same button, else to that reason's first button, else to "Something broken?".
 
 **"Something broken?" (F1).** A sheet reuses the dead settings-overlay styles:
 1. "Pause Cookie Jar on {site}? It stops changing this site right away." with [Pause on this site] [Cancel].
@@ -941,13 +951,20 @@ Third-party rows are removed: Session and Auth are always kept, and third-party 
   (you, automatic, "breaks repeatedly"), the expiry, "not synced" when the sync write failed, and one Resume that clears
   everything the person can clear. Active holds are listed too (G1). So are the sites where the person turned banner
   handling off, each with "Turn back on" and the same "not synced" mark (section 5.11).
+  - The list is redrawn only when what it shows changes. A redraw of it, or of the per-site rules, keeps keyboard
+    focus on the same site's same button, or puts it on the list's heading (G5).
+- **Rows (G2).** The full page's three rows show what the popup's show. A row whose categories disagree shows
+  "mixed", and changing it first asks to set every category under it; nothing is written before OK. While "Apply
+  automatically" is off, the trackers and site-preference rows are inactive, say why, and a click on one changes
+  nothing.
 - **Strings.** Every stored string renders with `textContent`, on every page (H11).
 - **Per-site rules (G8).** Input is normalised to a site, chips cover only tracking, advertising, analytics and
   functional, and rules on paused sites are marked "not applied while paused". The age-rule copy loses "regardless of
   its category" (`fullpage.html:261`), because the age rule never deletes functional or floor cookies (D5).
 - **Import (D-25, story H11).** Imports run through the same normalisers as manual input and convert v1 files,
   including the old `pausedDomains`. Pauses offer merge or replace. A preview lists the changes, and nothing is written
-  before the person confirms. Reset says what it keeps: "Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept."
+  before the person confirms. In both places, the full page and Options, a file over 256 KB is refused before it is
+  read: "Import failed: this file is too big to be a Cookie Jar settings file." Reset says what it keeps: "Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept."
 - **Export.** Export and import include user pauses in both places, the full page and Options.
 - **Back (D-17, story H8).** The full page gets the origin tab's id in its URL (`?from=<tabId>`). Back focuses that
   window and tab and closes the full page. If the tab is gone, it just closes. Back never navigates, so nothing from an
@@ -1053,6 +1070,9 @@ The owner chose all three routes (Q2, section 8): Open on GitHub, Send privately
     it is scroll-locked now, and the snapshot taken at `popupFound` with its comparison to now. It is read-only.
 - **Kept:** `GET_COOKIES` (values stripped; reads use the tab's `storeId` and `partitionKey: {}`), `GET_TAB`,
   `APPLY_PREFS` and `GET_TAB_BLOCKED_COUNT`.
+- **Senders.** The messages of Cookie Jar's own pages (the popup, Options and the full page), kept and added alike,
+  are answered only when they come from one of those pages. They reveal what the person browses or change their
+  records, so a content script that sends one gets no reply and changes nothing. `content.js` sends none of them.
 - **The engine's own messages** (`init`, `popupFound`, `optOut`, `eval`, `optOutResult`, `autoconsentDone` and the
   rest) are unchanged. What changes is that the background now sends `optOut` itself (section 5.4).
 
