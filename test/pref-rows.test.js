@@ -38,11 +38,11 @@ function change(id, checked, input) {
   return plain(out);
 }
 
-test('three rows: banners, trackers and site preferences, in the old flavours; the first two are protections', () => {
+test('three rows: banners, trackers and site preferences, each with its cookie; the first two are protections', () => {
   assert.deepEqual(plain(R.ROWS), [
-    { id: 'banners', flavour: 'choc', label: 'Auto-reject banners', protection: true },
-    { id: 'trackers', flavour: 'mm', label: 'Block trackers & ads', protection: true },
-    { id: 'functional', flavour: 'matcha', label: 'Keep site preferences', protection: false },
+    { id: 'banners', flavour: 'choc', thumb: 'cookie-choc.svg', label: 'Auto-reject banners', protection: true },
+    { id: 'trackers', flavour: 'redvelvet', thumb: 'cookie-redvelvet.png', label: 'Block trackers & ads', protection: true },
+    { id: 'functional', flavour: 'matcha', thumb: 'cookie-matcha.svg', label: 'Keep site preferences', protection: false },
   ]);
 });
 

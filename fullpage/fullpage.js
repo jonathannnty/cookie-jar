@@ -140,7 +140,7 @@ const fpRowStates = {};
 // named by its label, with the popup's note while the row is inactive. Per-category
 // switches are in Options' Advanced mode.
 function buildRows() {
-  document.getElementById('fpRows')?.replaceChildren(...CookieJarRows.ROWS.map(({ id, flavour, label }) => {
+  document.getElementById('fpRows')?.replaceChildren(...CookieJarRows.ROWS.map(({ id, flavour, thumb, label }) => {
     const input = make('input', { type: 'checkbox', id: `fp-tog-${id}` });
     input.setAttribute('aria-labelledby', `fp-label-${id}`);
     // An inactive row changes nothing: its click is undone before the switch changes.
@@ -150,7 +150,7 @@ function buildRows() {
     input.addEventListener('change', () => changeRow(id, input.checked));
     const toggle = make('label', { className: 'fp-toggle' }, input,
       make('div', { className: 'fp-track' },
-        make('div', { className: 'fp-thumb' }, make('img', { src: `../icons/cookie-${flavour}.svg`, alt: '', loading: 'lazy' }))));
+        make('div', { className: 'fp-thumb' }, make('img', { src: `../icons/${thumb}`, alt: '', loading: 'lazy' }))));
     toggle.dataset.flavor = flavour;
     return make('div', { className: 'fp-toggle-row', id: `fp-row-${id}` }, toggle,
       make('span', { className: 'fp-toggle-text' },

@@ -271,7 +271,7 @@ test('fullpage-settings: the settings show the popup\'s three rows, each named b
   for (const label of ROW_LABELS) {
     assert.equal(await page.getByRole('checkbox', { name: label, exact: true }).count(), 1, `"${label}" names its switch`);
   }
-  assert.deepEqual(await page.locator('#settingsOverlay .fp-toggle').evaluateAll((els) => els.map((el) => el.dataset.flavor)), ['choc', 'mm', 'matcha']);
+  assert.deepEqual(await page.locator('#settingsOverlay .fp-toggle').evaluateAll((els) => els.map((el) => el.dataset.flavor)), ['choc', 'redvelvet', 'matcha']);
   // The defaults: auto-reject on, trackers deleted, site preferences kept.
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.checked)), [true, true, true]);

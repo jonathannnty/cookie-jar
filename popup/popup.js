@@ -18,9 +18,6 @@ const COOKIE_INFO = {
   functional: {
     body: 'On all sites: functional cookies remember your preferences, like your language or layout, so you don\'t have to set them again every visit. Turn this off and Cookie Jar deletes them too.',
   },
-  snooze: {
-    body: 'Snooze stops Cookie Jar in every tab of this Chrome profile: no banners answered, no cookies deleted. Use it for calls, presentations and screen mirroring that Cookie Jar cannot see.',
-  },
   // The trackers and site-preference rows' text while they are inactive: nothing is
   // deleted then, whatever the switch shows (PC21, G7).
   inactive: {
@@ -108,7 +105,7 @@ const saved = (change) => writePrefs(change).then(() => true, () => false);
 // while the row is inactive why; and its ⓘ.
 function buildRows() {
   const list = byId('rows');
-  CookieJarRows.ROWS.forEach(({ id, flavour, label }, i) => {
+  CookieJarRows.ROWS.forEach(({ id, flavour, thumb, label }, i) => {
     if (i) list.append(make('div', { className: 'toggle-divider' }));
     const input = make('input', { type: 'checkbox', id: `tog-${id}` });
     input.setAttribute('aria-labelledby', `label-${id}`);
@@ -120,7 +117,7 @@ function buildRows() {
     input.addEventListener('change', () => changeRow(id, input.checked));
     const toggle = make('label', { className: 'cookie-toggle' }, input,
       make('div', { className: 'cookie-track' },
-        make('div', { className: 'cookie-thumb' }, make('img', { src: `../icons/cookie-${flavour}.svg`, alt: '' }))));
+        make('div', { className: 'cookie-thumb' }, make('img', { src: `../icons/${thumb}`, alt: '' }))));
     toggle.dataset.flavor = flavour;
     const info = make('button', { type: 'button', className: 'info-btn', id: `info-${id}` }, make('img', { src: '../figma/svg/InfoIcon.svg', alt: '' }));
     info.setAttribute('aria-label', `About ${label}`);
@@ -635,11 +632,17 @@ snoozeMenu.addEventListener('click', (event) => {
   else runAction('resume-now', 'snoozed');
 });
 
-// Focus that leaves the menu and its button (Tab, say) closes the menu.
+// Focus that leaves the menu and its button closes the menu: focusin on another control
+// (a click, or Shift+Tab past the button), or Tab, which moves on past the button. Nothing
+// in the popup follows the button, so that Tab leaves the page and no focusin comes; the
+// menu closes first, which gives focus back to the button, so none stays in it.
 document.addEventListener('focusin', (event) => {
   if (snoozeMenu.matches(':popover-open') && !snoozeMenu.contains(event.target) && event.target !== snoozeBtn) {
     snoozeMenu.hidePopover();
   }
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab' && !event.shiftKey && snoozeMenu.matches(':popover-open')) snoozeMenu.hidePopover();
 });
 
 // ── One-time notices ───────────────────────────────────
@@ -897,7 +900,7 @@ function showPopover(cat, btn) {
   popover.classList.add('visible');
 
   requestAnimationFrame(() => {
-    const row   = btn.closest('.toggle-row, .snooze-row');
+    const row   = btn.closest('.toggle-row');
     const rect  = row.getBoundingClientRect();
     const popH  = popover.offsetHeight;
     const viewH = window.innerHeight;
@@ -922,8 +925,6 @@ function hidePopover() {
     hideTimer = null;
   }, 80);
 }
-
-infoOpens(byId('infoSnooze'), 'snooze');
 
 // ── Full page ──────────────────────────────────────────
 // Its Back returns to this tab (?from=).

@@ -1442,7 +1442,7 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
 
   // Nothing the popup shows, its ⓘ texts included, says Cookie Jar deletes cookies.
   const texts = [await popup.evaluate(() => document.body.innerText)];
-  for (const id of ['info-banners', 'info-trackers', 'info-functional', 'infoSnooze']) {
+  for (const id of ['info-banners', 'info-trackers', 'info-functional']) {
     await popup.focus(`#${id}`);
     await popup.waitForFunction(() => document.getElementById('infoPopover').classList.contains('visible'));
     texts.push(await popup.locator('#infoBody').textContent());
@@ -1691,7 +1691,7 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
   const names = [
     'Open full page', `Pause protection on ${site}`, 'Keep paused', 'Turn back on', clear, 'Something broken?',
     'Auto-reject banners', 'About Auto-reject banners', 'Block trackers & ads', 'About Block trackers & ads',
-    'Keep site preferences', 'About Keep site preferences', 'Snooze…', 'About Snooze',
+    'Keep site preferences', 'About Keep site preferences', 'Snooze…',
   ];
 
   // Focus order: Tab reaches each control once, as they show on screen: down the popup, left
@@ -1718,7 +1718,6 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
     'info-banners': /^On all sites: Cookie Jar rejects the cookie banners/,
     'info-trackers': /^On all sites: Cookie Jar deletes tracking/,
     'info-functional': /^On all sites: functional cookies/,
-    infoSnooze: /^Snooze stops Cookie Jar in every tab/,
   };
   const popoverText = () => popup.evaluate(() => (document.getElementById('infoPopover').classList.contains('visible')
     ? document.getElementById('infoBody').textContent : null));
@@ -1749,10 +1748,10 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
     return { page: view.scrollWidth - view.clientWidth, body: body.scrollWidth - body.clientWidth, past };
   });
   assert.deepEqual(wide, { page: 0, body: 0, past: [] });
-  await popup.locator('#infoSnooze').scrollIntoViewIfNeeded();
+  await popup.locator('#btnSnooze').scrollIntoViewIfNeeded();
   assert.equal(await popup.evaluate(() => {
-    const box = document.getElementById('infoSnooze').getBoundingClientRect();
-    return document.getElementById('infoSnooze').contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    const box = document.getElementById('btnSnooze').getBoundingClientRect();
+    return document.getElementById('btnSnooze').contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
   }), true, 'the snooze row is reached');
 
   // The report sheet, at the same size and over this state (G1): nothing in it reaches past

@@ -156,9 +156,9 @@ the recommended option.
 - **v1.1.2:** no such control; the global auto-reject switch made hiding worse (see G3).
 - **Must:** Snooze offers 1 hour, 3 hours and "until tomorrow". It stands Cookie Jar down on every site in this Chrome
   profile, including engines still looking for a banner (E8), and ends by itself. The popup shows the end time, says
-  that the snooze applies "in this Chrome profile", and offers "Resume now".
+  in its status line that the snooze holds everywhere, and offers "Resume now".
 - **Check:** unit `policy` (each length, active and expired, with an injected clock); unit `status-copy` (end time and
-  profile wording); e2e `snooze`: snooze, then open two sites that each show a known platform's banner and set a
+  "everywhere" wording); e2e `snooze`: snooze, then open two sites that each show a known platform's banner and set a
   tracker cookie. After the terminal state both banners are visible, and both cookies are still there after 10 s. A
   variant snoozes 5 s after load while the engine is still looking; the banner that appears at 10 s is not clicked.
 

@@ -284,6 +284,14 @@ test('snooze-menu: the keyboard opens the menu and moves through it; focus goes 
   assert.equal(await focused(), 'the button');
   await popup.click('#btnSnooze');
   await menuOpen(false);
+
+  // Tab from the button closes the open menu too. Nothing in the popup follows the button,
+  // so focus leaves the page, and the menu does not stay open behind it.
+  await popup.click('#btnSnooze');
+  await menuOpen(true);
+  await press('Tab');
+  await menuOpen(false);
+  assert.notEqual(await focused(), 'the button', 'focus moved on');
   assert.deepEqual(errorsOf.get(popup), []);
 });
 

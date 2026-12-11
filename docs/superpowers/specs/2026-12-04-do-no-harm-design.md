@@ -749,8 +749,7 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
   - audio-only calls that play through WebAudio or detached audio elements (inferred).
 
   Detect-only mitigates these (section 5.4: no `optOut` while the person is typing, and no action without a recognised
-  banner), and so do the person's pause and snooze. The help text points people to Snooze for projector mirroring and
-  desktop-app sharing.
+  banner), and so do the person's pause and snooze.
 
 ### 5.8 Breakage detectors (contract 6, stories B10, D2, E4, E6, F2, F5, F6, G6)
 
@@ -845,9 +844,9 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
 ├──────────────────────────────────────────┤
 │ ● Active here          Something broken? │  ← status line: every reason, each with its action
 │ (choc)     Auto-reject banners       ⓘ   │  ← all sites; off = banners left alone
-│ (mm)       Block trackers & ads      ⓘ   │  ← all sites; simple.optional (advanced: the 3 categories)
+│ (red velvet) Block trackers & ads    ⓘ   │  ← all sites; simple.optional (advanced: the 3 categories)
 │ (matcha)   Keep site preferences     ⓘ   │  ← all sites; functional cookies
-│ [Snooze…]  everywhere, this profile  ⓘ   │  ← button: 1 h, 3 h or until tomorrow; shows the end time
+│ [Snooze…]                                │  ← button: 1 h, 3 h or until tomorrow; shows the end time
 └──────────────────────────────────────────┘
 ```
 
@@ -924,8 +923,8 @@ Third-party rows are removed: Session and Auth are always kept, and third-party 
 - A row whose Advanced categories disagree shows a "mixed" state (G2).
 
 **Snooze, keyboard and accessibility (D-24, stories A6, G5)**
-- Snooze is a button. It offers 1 hour, 3 hours and until tomorrow, shows the end time, and says that it applies "in
-  this Chrome profile".
+- Snooze is a button. It offers 1 hour, 3 hours and until tomorrow, and shows the end time. The status line says the
+  snooze holds everywhere ("Snoozed everywhere until 14:32"). The row has no ⓘ and no scope text (owner, 2026-12-10).
 - Every switch has an accessible name, and switch polarity is the same everywhere.
 - The info popover opens on focus and on click.
 - No suggested keyboard shortcut ships. The manifest drops `suggested_key`, because Ctrl+Shift+Y collides with Google

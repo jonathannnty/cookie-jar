@@ -2,19 +2,20 @@
 
 // Global namespace for MV3 compatibility (importScripts / <script src>)
 // The popup's three cookie rows, which act on all sites (spec 5.9): each row's
-// flavour and label, whether it is a protection, whether it shows on, off or mixed,
-// whether it acts at all, and the preferences a change of it gives. prefs are as
-// CookiePrefs.mergePrefs gives them; nothing here reads or writes storage, and a change
-// returns new preferences without touching its input.
+// flavour, its cookie's image (in icons/) and label, whether it is a protection,
+// whether it shows on, off or mixed, whether it acts at all, and the preferences a
+// change of it gives. prefs are as CookiePrefs.mergePrefs gives them; nothing here
+// reads or writes storage, and a change returns new preferences without touching its
+// input.
 const CookieJarRows = (() => {
   // protection: turning the row off makes Cookie Jar do less (it rejects no banners, or
   // deletes no trackers), as pausing a site would there alone; so the popup asks first
   // whether to pause the site instead (story G7). Turning "Keep site preferences" off makes
   // it delete more, so it applies at once (task-16-round-1-findings I2).
   const ROWS = [
-    { id: 'banners', flavour: 'choc', label: 'Auto-reject banners', protection: true },
-    { id: 'trackers', flavour: 'mm', label: 'Block trackers & ads', protection: true },
-    { id: 'functional', flavour: 'matcha', label: 'Keep site preferences', protection: false },
+    { id: 'banners', flavour: 'choc', thumb: 'cookie-choc.svg', label: 'Auto-reject banners', protection: true },
+    { id: 'trackers', flavour: 'redvelvet', thumb: 'cookie-redvelvet.png', label: 'Block trackers & ads', protection: true },
+    { id: 'functional', flavour: 'matcha', thumb: 'cookie-matcha.svg', label: 'Keep site preferences', protection: false },
   ];
   // The Advanced categories the trackers row stands for.
   const TRACKERS = ['tracking', 'advertising', 'analytics'];
