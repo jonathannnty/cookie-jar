@@ -465,6 +465,22 @@ const CJReport = (() => {
     return { ok: true };
   }
 
+  // OPEN_FULL_PAGE: the full page, placed as placeFor says for the tab it came from (a tab
+  // that is gone, or no tabId, gives in front). ?from= names the tab when there is one;
+  // panel 'site' adds &panel=site. {ok: true, active}: active false means it opened behind.
+  async function openFullPage(tabId, panel) {
+    let tab = null;
+    if (Number.isInteger(tabId)) {
+      try {
+        tab = await chrome.tabs.get(tabId);
+      } catch (_) { /* gone: in front, in the current window */ }
+    }
+    const place = await placeFor(tab);
+    const query = (Number.isInteger(tabId) ? `?from=${tabId}` : '') + (panel === 'site' && Number.isInteger(tabId) ? '&panel=site' : '');
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`fullpage/fullpage.html${query}`), ...place });
+    return { ok: true, active: place.active };
+  }
+
   // TAKE_REPORT_DRAFT: {text} of the draft, once: it goes as it is taken. null when there is
   // none, or it is 10 minutes old (it goes too).
   function takeDraft() {
@@ -515,5 +531,5 @@ const CJReport = (() => {
     await chrome.storage.session.remove([KEY, DRAFT_KEY]);
   }
 
-  return { record, recordMode, deleted, onTopCommit, onTabRemoved, build, open, takeDraft, purgeIncognito, clear };
+  return { record, recordMode, deleted, onTopCommit, onTabRemoved, build, open, openFullPage, takeDraft, purgeIncognito, clear };
 })();

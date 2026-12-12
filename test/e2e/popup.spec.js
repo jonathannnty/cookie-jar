@@ -1098,6 +1098,61 @@ test('popup-broken-flow (F3): while the reported tab is fullscreen, GitHub and t
   assert.ok((await reasonsFor(tabId)).includes('live-session'), 'the hold stays');
 });
 
+const FULL_PAGE_FROM = /\/fullpage\/fullpage\.html\?from=(\d+)$/;
+
+test('popup-full-page (A4, A7): ⤢ opens the full page in front, and behind the tab during a call, saying so; the exam tab stays in front and full screen', { timeout: 90000 }, async (t) => {
+  t.after(() => resume('exam.test'));
+  const { page, tabId } = await openPage(t, 'exam.test', '/live/exam.html', { settled: false });
+  const popup = await openPopup(t, page);
+  const fullPages = async () => (await tabsNow()).filter((tab) => FULL_PAGE_FROM.test(tab.url));
+
+  // Before the call: in front, at ?from=<this tab>.
+  const first = nextPage(FULL_PAGE_FROM);
+  await popup.click('#btnFullPage');
+  const front = await first;
+  t.after(() => front.close().catch(() => {}));
+  assert.equal(FULL_PAGE_FROM.exec(front.url())[1], String(tabId));
+  assert.deepEqual((await fullPages()).map((tab) => tab.active), [true]);
+  await front.close();
+
+  // During the call: behind, with the toast; the exam tab stays in front and full screen.
+  await page.bringToFront();
+  await page.click('#start');
+  await page.waitForFunction(() => Boolean(document.fullscreenElement));
+  await until('the tab is live-session', async () => (await reasonsFor(tabId)).includes('live-session'));
+  const popup2 = await openPopup(t, page);
+  await waitForStatus(popup2, ['Call or fullscreen: holding still']);
+  const second = nextPage(FULL_PAGE_FROM);
+  await popup2.click('#btnFullPage');
+  const behind = await second;
+  t.after(() => behind.close().catch(() => {}));
+  await waitForToast(popup2, 'The full page opened in a new tab.');
+  assert.deepEqual((await fullPages()).map((tab) => tab.active), [false]);
+  assert.equal(await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).active, tabId), true, 'the exam tab stays in front');
+  assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), true, 'the tab stays full screen');
+});
+
+test('popup-full-page: in a full-screen window ⤢ opens the full page behind the tab', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openPage(t, 'present.test', '/cwarn.html');
+  const windowId = await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, tabId);
+  t.after(async () => {
+    await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'normal' }), windowId);
+    await until('the window is normal again', async () => (await ctx.sw.evaluate((id) => chrome.windows.get(id), windowId)).state === 'normal');
+    await ctx.sw.evaluate(() => CJLive.turnBackOn(null, 'presenting'));
+  });
+  // The popup opens first: opening it brings the tab forward, which leaves full screen.
+  const popup = await openPopup(t, page);
+  await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'fullscreen' }), windowId);
+  await until('the tab is presenting', async () => (await reasonsFor(tabId)).includes('presenting'));
+  const opened = nextPage(FULL_PAGE_FROM);
+  await popup.click('#btnFullPage');
+  const full = await opened;
+  t.after(() => full.close().catch(() => {}));
+  await waitForToast(popup, 'The full page opened in a new tab.');
+  const made = (await tabsNow()).filter((tab) => FULL_PAGE_FROM.test(tab.url));
+  assert.deepEqual(made.map((tab) => tab.active), [false], JSON.stringify(made));
+});
+
 // D-19: an incognito tab's report is shown only in incognito contexts, and Cookie Jar's own
 // form would open in a regular window. This browser cannot run Cookie Jar in incognito, so the
 // worker's BUILD_REPORT says the tab is incognito, as it does for a tab there (the worker's own

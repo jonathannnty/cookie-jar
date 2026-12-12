@@ -323,6 +323,44 @@ test('BUILD_REPORT returns the preview and opens nothing', async () => {
   assert.equal(h.draft(), undefined);
 });
 
+test('OPEN_FULL_PAGE opens the full page in front, and in the background while the tab is live or its window fullscreen', async () => {
+  const h = setup({
+    tabs: [{ id: 1, url: START }, { id: 2, url: START }, { id: 3, url: START, windowId: 3 }],
+    windows: [{ id: 3 }],
+  });
+  await h.commit(1, 'https://a.test/');
+  await h.commit(2, 'https://b.test/');
+  await h.commit(3, 'https://c.test/');
+  const open = async (msg) => {
+    const before = h.created().length;
+    const reply = await h.message({ type: 'OPEN_FULL_PAGE', ...msg });
+    const made = h.created().slice(before);
+    assert.equal(made.length, 1, 'one tab');
+    return { reply, tab: made[0] };
+  };
+  let r = await open({ tabId: 1 });
+  assert.deepEqual(r.reply, { ok: true, active: true });
+  assert.equal(r.tab.url, `${FULL_PAGE}?from=1`);
+  assert.equal(r.tab.active, true);
+
+  r = await open({ tabId: 2, panel: 'site' });
+  assert.equal(r.tab.url, `${FULL_PAGE}?from=2&panel=site`);
+
+  await h.live(2);
+  r = await open({ tabId: 2 });
+  assert.deepEqual(r.reply, { ok: true, active: false });
+  assert.equal(r.tab.active, false);
+
+  h.chrome._.addWindow({ id: 3, incognito: false, type: 'normal', state: 'fullscreen' });
+  r = await open({ tabId: 3 });
+  assert.equal(r.tab.active, false);
+  assert.equal(r.reply.active, false);
+
+  r = await open({});
+  assert.equal(r.tab.url, FULL_PAGE);
+  assert.equal(r.tab.active, true);
+});
+
 test('OPEN_REPORT opens in the background while the reported tab is live or its window fullscreen, else in front', async () => {
   const h = setup({
     tabs: [{ id: 1, url: START }, { id: 2, url: START }, { id: 3, url: START, windowId: 3 }],

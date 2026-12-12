@@ -352,6 +352,7 @@ test('every CJMessages type from a content script, or a sender that is no extens
     CHOOSE_AGAIN: { tabId: 1, site: 'shop.example' },
     BUILD_REPORT: { tabId: 1, includeSite: true, includeNames: true, whatHappened: '' },
     OPEN_REPORT: { tabId: 1, route: 'github', fields: {} },
+    OPEN_FULL_PAGE: { tabId: 1 },
     TAKE_REPORT_DRAFT: {},
     GET_PAUSES: { incognito: false, detail: true },
     FORGET_HISTORY: {},

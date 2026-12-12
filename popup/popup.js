@@ -48,6 +48,7 @@ const keptPaused = new Set();
 
 // What the popup says when the worker sends no answer (undefined) to a change.
 const NO_REPLY = 'Cookie Jar did not respond. Try again.';
+const OPENED_BEHIND = 'The full page opened in a new tab.';
 // What the popup says when a change could not be stored.
 const NOT_SAVED = 'The change was not saved. Try again.';
 
@@ -928,9 +929,10 @@ function hidePopover() {
 
 // ── Full page ──────────────────────────────────────────
 // Its Back returns to this tab (?from=).
-byId('btnFullPage').addEventListener('click', () => {
-  const from = Number.isInteger(tabId) ? `?from=${tabId}` : '';
-  chrome.tabs.create({ url: chrome.runtime.getURL(`fullpage/fullpage.html${from}`) });
+byId('btnFullPage').addEventListener('click', async () => {
+  const reply = await bg({ type: 'OPEN_FULL_PAGE', tabId: Number.isInteger(tabId) ? tabId : null });
+  if (!reply || !reply.ok) toast(NO_REPLY);
+  else if (reply.active === false) toast(OPENED_BEHIND);
 });
 
 // ── Boot ───────────────────────────────────────────────
