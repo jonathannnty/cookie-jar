@@ -1850,3 +1850,87 @@ test("pause-frame-spread: a paused tab holds the cookies of the sites its frames
   await setFrameCookies();
   await until("the frame sites' cookies are deleted", async () => (await frameCookies()).length === 0, 10 * SEC);
 });
+
+// ── The sheets and questions in the hand-drawn look (spec 5.6) ─────────────
+
+// Each visible match of selector: its label, its corners, fill, text colour and shadow, and
+// its ::after outline and filter (the hand-drawn border).
+const looks = (popup, selector) => popup.evaluate((sel) => [...document.querySelectorAll(sel)]
+  .filter((el) => el.getClientRects().length).map((el) => {
+    const s = getComputedStyle(el);
+    const a = getComputedStyle(el, '::after');
+    return { label: el.textContent, radius: s.borderTopLeftRadius, bg: s.backgroundColor, color: s.color, shadow: s.boxShadow,
+      outline: `${a.borderTopWidth} ${a.borderTopStyle} ${a.borderTopColor}`, filter: a.filter };
+  }), selector);
+const PILL = { radius: '999px', shadow: 'none', outline: '1px solid rgb(102, 87, 71)', filter: 'url("#hd")' };
+const MAIN = { ...PILL, bg: 'rgb(139, 90, 43)', color: 'rgb(255, 255, 255)' };
+const OTHER = { ...PILL, bg: 'rgb(237, 224, 200)', color: 'rgb(74, 48, 24)' };
+const styleOf = (popup, selector, pseudo = null) => popup.evaluate(([sel, ps]) => {
+  const s = getComputedStyle(document.querySelector(sel), ps);
+  return { radius: s.borderTopLeftRadius, borderTopStyle: s.borderTopStyle, outline: `${s.borderTopWidth} ${s.borderTopStyle} ${s.borderTopColor}`,
+    filter: s.filter, fontFamily: s.fontFamily, color: s.color, opacity: s.opacity, bg: s.backgroundColor };
+}, [selector, pseudo]);
+
+test("popup-look (5.6): the sheets' and questions' buttons are the popup's pills, the main one brown and the others cream, with the hand-drawn outline; the sheets are cards titled in the notices' font", { timeout: 120000 }, async (t) => {
+  t.after(() => Promise.all([resume('look.test'), setNotices({ firstOpen: 'shown' })]));
+  const { page } = await openPage(t, 'look.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+
+  // Something broken?
+  await popup.click('#btnBroken');
+  assert.deepEqual(await looks(popup, '#brokenSheet .settings-footer .btn'), [
+    { label: 'Pause on this site', ...MAIN }, { label: 'Cancel', ...OTHER }]);
+  const sheet = await styleOf(popup, '#brokenSheet');
+  assert.equal(sheet.radius, '16px');
+  const sheetEdge = await styleOf(popup, '#brokenSheet', '::after');
+  // The browser snaps a 1.5px border to 1px at a device pixel ratio of 1, so the declared width
+  // is read from the stylesheet.
+  assert.equal(sheetEdge.outline, '1px solid rgb(102, 87, 71)');
+  assert.equal(await popup.evaluate(() => [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules])
+    .find((rule) => rule.selectorText === '.settings-overlay::after').style.borderTopWidth), '1.5px');
+  assert.equal(sheetEdge.filter, 'url("#hd")');
+  assert.equal((await styleOf(popup, '#brokenSheet .settings-footer')).borderTopStyle, 'none');
+  const title = await styleOf(popup, '#brokenTitle');
+  assert.match(title.fontFamily, /Fredoka One/);
+  assert.equal(title.color, 'rgb(122, 99, 80)');
+
+  // After Pause on this site.
+  await popup.click('#btnSheetPause');
+  await popup.waitForFunction(() => document.querySelector('#btnSheetReload:not(.hidden)'));
+  await popup.mouse.move(0, 0); // the pointer is off every button, so none shows its hover colour
+  assert.deepEqual(await looks(popup, '#brokenSheet .settings-footer .btn'), [
+    { label: 'Reload page', ...MAIN }, { label: 'Report this site', ...OTHER }, { label: 'Done', ...OTHER }]);
+
+  // Hover: the pills darken, and do not fade.
+  await popup.hover('#btnSheetReload');
+  assert.deepEqual([(await styleOf(popup, '#btnSheetReload')).bg, (await styleOf(popup, '#btnSheetReload')).opacity], ['rgb(123, 75, 31)', '1']);
+  await popup.hover('#btnSheetReport');
+  assert.deepEqual([(await styleOf(popup, '#btnSheetReport')).bg, (await styleOf(popup, '#btnSheetReport')).opacity], ['rgb(228, 211, 180)', '1']);
+
+  // Report this site.
+  await popup.click('#btnSheetReport');
+  await popup.locator('#reportSheet[open]').waitFor();
+  assert.deepEqual(await looks(popup, '#reportSheet .settings-footer .btn'), [
+    { label: 'Open on GitHub', ...MAIN }, { label: 'Send privately', ...OTHER }, { label: 'Copy', ...OTHER }]);
+  assert.match((await styleOf(popup, '#reportTitle')).fontFamily, /Fredoka One/);
+  assert.equal((await styleOf(popup, '#reportTitle')).color, 'rgb(122, 99, 80)');
+  assert.equal((await styleOf(popup, '#reportSheet')).radius, '16px');
+  await popup.click('#btnReportBack');
+  await popup.click('#btnSheetDone');
+  await resume('look.test');
+  await waitForStatus(popup, ['Active here']);
+
+  // The G7 question.
+  await popup.locator('#rows .cookie-toggle:has(#tog-banners)').click();
+  await popup.locator('#askSheet[open]').waitFor();
+  assert.deepEqual(await looks(popup, '#askButtons .btn'), [
+    { label: 'Pause on look.test', ...MAIN }, { label: 'Off on all sites', ...OTHER }]);
+  await popup.keyboard.press('Escape');
+  await popup.locator('#askSheet[open]').waitFor({ state: 'hidden' });
+
+  // The welcome notice's Got it.
+  await setNotices({});
+  const first = await openPopup(t, page, { ready: '#firstOpen:not(.hidden)' });
+  assert.deepEqual(await looks(first, '#btnGotIt'), [{ label: 'Got it', ...MAIN }]);
+});

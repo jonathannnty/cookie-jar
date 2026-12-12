@@ -632,11 +632,13 @@ body {
   z-index: 2;
 }
 
-/* ── "Something broken?" sheet: the old settings overlay's look, on a non-modal
-      <dialog> (shown with show(), so not in the top layer) ── */
+/* ── "Something broken?" sheet: a card in the look of the notices (rounded, hand-drawn
+      outline, cream), on a non-modal <dialog> (shown with show(), so not in the top layer).
+      It is opaque, so nothing under it shows through, and the sheets share one size, so
+      "Report this site" hides the one beneath it completely. ── */
 .settings-overlay {
   position: absolute;
-  inset: 0;
+  inset: 6px;
   width: auto;
   height: auto;
   max-width: none;
@@ -645,12 +647,22 @@ body {
   padding: 0;
   border: none;
   color: var(--c-fg);
-  background: rgba(250,240,220,0.97);
+  background: rgb(250,240,220);
+  border-radius: 16px;
   z-index: 100;
   flex-direction: column;
   overflow: hidden;
 }
 .settings-overlay[open] { display: flex; }
+.settings-overlay::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid #665747;
+  border-radius: 16px;
+  pointer-events: none;
+  filter: url('#hd');
+}
 
 .settings-inner {
   padding: 18px 18px 16px;
@@ -658,9 +670,10 @@ body {
   overflow-y: auto;
 }
 .settings-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--c-fg);
+  font-family: 'Fredoka One', cursive;
+  font-size: 22px;
+  font-weight: 400;
+  color: #7A6350;
   margin: 0 0 4px;
 }
 .settings-subtitle {
@@ -675,15 +688,11 @@ body {
   display: flex;
   gap: 8px;
   padding: 12px 18px;
-  border-top: 1px solid rgba(102,87,71,0.35);
-  background: rgba(255,248,238,0.8);
 }
 .settings-footer .btn { flex: 1; }
 
-/* "Report this site": the sheet's look, over it, opaque so the sheet under it does not show
-   through. The preview scrolls in its own box and wraps its lines, so nothing scrolls
-   sideways (G5). */
-.report-sheet { background: rgb(250,240,220); }
+/* "Report this site": the sheet's look, over it. The preview scrolls in its own box and wraps
+   its lines, so nothing scrolls sideways (G5). */
 .report-inner {
   display: flex;
   flex-direction: column;
@@ -698,9 +707,10 @@ body {
 }
 .report-title {
   margin: 0;
+  font-family: 'Fredoka One', cursive;
   font-size: 18px;
-  font-weight: 700;
-  color: var(--c-fg);
+  font-weight: 400;
+  color: #7A6350;
 }
 .report-preview {
   flex: none;
@@ -781,21 +791,33 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* Buttons (sheet and notices) */
+/* Buttons (sheets, questions and notices): the status pills' look (.status-action), at the
+   sheets' larger size. */
 .btn {
+  position: relative;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: 999px;
   font-family: var(--font);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   border: none;
-  transition: opacity 0.15s, transform 0.1s;
+  transition: transform 0.1s;
+}
+.btn::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 1px solid #665747;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: url('#hd');
 }
 .btn:active { transform: scale(0.97); }
-.btn:hover  { opacity: 0.85; }
 .btn-cancel { background: #EDE0C8; color: var(--c-fg); }
-.btn-save   { background: var(--c-primary); color: #fff; box-shadow: 0 2px 6px rgba(139,90,43,0.3); }
+.btn-cancel:hover { background: #E4D3B4; }
+.btn-save   { background: var(--c-primary); color: #fff; }
+.btn-save:hover { background: #7B4B1F; }
 
 /* ── Toast ── */
 .toast {
