@@ -256,3 +256,49 @@ test('text with a null context, or with no site, says "this site" and never thro
   assert.equal(S.text('snoozed', { until: at(8, 6, 0) }), 'Snoozed everywhere until Tue 06:00');
   assert.equal(S.afterText(entries('paused-by-you'), null), 'Done. Still applies: Paused on this site');
 });
+
+test('popupText: the two automatic pauses read "Paused here: …"; every other reason reads as text() does', () => {
+  const ctx = { site: SITE, incognito: false, until: UNTIL, now: NOW };
+  assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: page kept reloading');
+  assert.equal(S.popupText('auto-redirect-loop', ctx), 'Paused here: site kept redirecting');
+  const others = Object.keys({ ...TEXT, ...TEXT2 }).filter((k) => k !== 'auto-reloads' && k !== 'auto-redirect-loop');
+  assert.equal(others.length, 18);
+  for (const key of others) assert.equal(S.popupText(key, ctx), S.text(key, ctx), key);
+});
+
+test('popupText: in incognito the suffix is " (incognito)", and text() keeps " (this incognito session)"', () => {
+  const ctx = { site: 'zara.com', incognito: true };
+  assert.equal(S.popupText('paused-by-you', ctx), 'Paused on zara.com (incognito)');
+  assert.equal(S.text('paused-by-you', ctx), 'Paused on zara.com (this incognito session)');
+  assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: page kept reloading (incognito)');
+  assert.equal(S.popupText('snoozed', { ...ctx, until: null }), 'Snoozed everywhere');
+});
+
+test('shortSite: up to 30 characters a site stays; a longer one keeps its first 11 and last 18 around "…"', () => {
+  const long = 'a'.repeat(30) + 'b'.repeat(28) + '.test';
+  assert.equal(long.length, 63);
+  assert.equal(S.shortSite(long), 'aaaaaaaaaaa…bbbbbbbbbbbbb.test');
+  assert.equal(S.shortSite(long).length, 30);
+  assert.equal(S.shortSite('x'.repeat(30)), 'x'.repeat(30));
+  assert.equal(S.shortSite(null), null);
+});
+
+test('popupNoteText: Also holding names at most two sites, then "and N more"; every other note reads as noteText does', () => {
+  assert.equal(S.popupNoteText({ kind: 'also-holding', sites: ['a.test', 'b.test', 'c.test', 'd.test'] }), 'Also holding: a.test, b.test and 2 more');
+  assert.equal(S.popupNoteText({ kind: 'also-holding', sites: ['a.test', 'b.test'] }), 'Also holding: a.test, b.test');
+  const long = 'a'.repeat(30) + 'b'.repeat(28) + '.test';
+  assert.equal(S.popupNoteText({ kind: 'also-holding', sites: [long, 'b.test'] }), `Also holding: ${S.shortSite(long)}, b.test`);
+  for (const note of [{ kind: 'left-alone', why: 'typing' }, { kind: 'answered', at: at(12, 9, 0), platform: 'x', action: 'choose-again' },
+    { kind: 'no-banner-back' }, { kind: 'incognito-reset' }]) {
+    assert.equal(S.popupNoteText(note), S.noteText(note), note.kind);
+  }
+});
+
+test('doneText: the settings reasons are left out; Run on local sites says what it turned on', () => {
+  const ctx = { site: SITE, incognito: false, now: NOW };
+  assert.deepEqual(Array.from(S.SETTINGS_REASONS).sort(), ['banners-off-by-you', 'cookies-off-by-you']);
+  assert.equal(S.doneText('resume', [{ reason: 'snoozed', until: null }, { reason: 'cookies-off-by-you' }], ctx), 'Done. Still applies: Snoozed everywhere');
+  assert.equal(S.doneText('turn-back-on', [{ reason: 'banners-off-by-you' }], ctx), 'Done.');
+  assert.equal(S.doneText('run-on-local-sites', [], ctx), 'On for local sites. Reload the tab to apply.');
+  assert.equal(S.doneText('run-on-local-sites', [{ reason: 'snoozed', until: null }], ctx), 'On for local sites. Reload the tab to apply. Still applies: Snoozed everywhere');
+});

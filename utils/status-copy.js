@@ -76,6 +76,33 @@ const CookieJarStatus = (() => {
     return make(ctx) + (ctx.incognito && INCOGNITO_SUFFIXED.has(reason) ? ' (this incognito session)' : '');
   }
 
+  // The popup's own wording (spec 5.3): the two automatic pauses are shorter, and the
+  // incognito suffix is " (incognito)". The context is text()'s. It does not shorten the site.
+  const POPUP_TEXTS = {
+    'auto-reloads': () => 'Paused here: page kept reloading',
+    'auto-redirect-loop': () => 'Paused here: site kept redirecting',
+  };
+  function popupText(reason, context) {
+    const ctx = context || {};
+    const make = POPUP_TEXTS[reason] || TEXTS[reason];
+    if (!make) return '';
+    return make(ctx) + (ctx.incognito && INCOGNITO_SUFFIXED.has(reason) ? ' (incognito)' : '');
+  }
+
+  // A site longer than 30 characters keeps its first 11 and last 18 around "…".
+  function shortSite(site) {
+    if (typeof site !== 'string' || site.length <= 30) return site;
+    return `${site.slice(0, 11)}…${site.slice(-18)}`;
+  }
+
+  // noteText for the popup: Also holding names at most two sites, each short.
+  function popupNoteText(note) {
+    if (!note || note.kind !== 'also-holding') return noteText(note);
+    const named = note.sites.slice(0, 2).map(shortSite).join(', ');
+    const more = note.sites.length - 2;
+    return `Also holding: ${named}${more > 0 ? ` and ${more} more` : ''}`;
+  }
+
   function actionLabel(action) {
     return LABELS[action] || '';
   }
@@ -124,5 +151,19 @@ const CookieJarStatus = (() => {
     return `Done. Still applies: ${texts.join('; ')}`;
   }
 
-  return { text, clock, actionLabel, noteText, remainingAfter, afterText };
+  // The settings reasons say nothing about a site: the popup's rows show them, and its
+  // toast leaves them out (spec 5.5).
+  const SETTINGS_REASONS = new Set(['banners-off-by-you', 'cookies-off-by-you']);
+
+  const DONE = { 'run-on-local-sites': 'On for local sites. Reload the tab to apply.' };
+
+  // The toast of a done action: "Done.", or the action's own words, then what still
+  // applies after it (G6), leaving out the settings reasons.
+  function doneText(action, remaining, ctx) {
+    const after = afterText(remaining.filter((r) => !SETTINGS_REASONS.has(r.reason)), ctx);
+    if (!DONE[action]) return after;
+    return after.startsWith('Done.') ? DONE[action] + after.slice('Done.'.length) : `${DONE[action]} ${after}`;
+  }
+
+  return { text, clock, actionLabel, noteText, remainingAfter, afterText, SETTINGS_REASONS, popupText, shortSite, popupNoteText, doneText };
 })();
