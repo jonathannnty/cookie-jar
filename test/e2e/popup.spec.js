@@ -1901,6 +1901,16 @@ test("popup-look (5.6): the sheets' and questions' buttons are the popup's pills
   await popup.mouse.move(0, 0); // the pointer is off every button, so none shows its hover colour
   assert.deepEqual(await looks(popup, '#brokenSheet .settings-footer .btn'), [
     { label: 'Reload page', ...MAIN }, { label: 'Report this site', ...OTHER }, { label: 'Done', ...OTHER }]);
+  // Each label sits on one line, and the three buttons share one line and one top.
+  const lines = await popup.evaluate(() => [...document.querySelectorAll('#brokenSheet .settings-footer .btn')]
+    .filter((el) => el.getClientRects().length).map((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return { lines: range.getClientRects().length, top: el.getBoundingClientRect().top, height: el.getBoundingClientRect().height };
+    }));
+  assert.deepEqual(lines.map((l) => l.lines), [1, 1, 1]);
+  assert.ok(Math.max(...lines.map((l) => l.top)) - Math.min(...lines.map((l) => l.top)) <= 1, JSON.stringify(lines));
+  assert.ok(Math.max(...lines.map((l) => l.height)) - Math.min(...lines.map((l) => l.height)) <= 1, JSON.stringify(lines));
 
   // Hover: the pills darken, and do not fade.
   await popup.hover('#btnSheetReload');

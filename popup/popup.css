@@ -686,10 +686,14 @@ body {
 /* Sheet footer */
 .settings-footer {
   display: flex;
-  gap: 8px;
-  padding: 12px 18px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
 }
-.settings-footer .btn { flex: 1; }
+/* Each button is as tall as its one-line label and takes its share of the row's width; a row
+   that does not fit wraps whole buttons onto a second line. */
+.settings-footer .btn { flex: 1 1 auto; white-space: nowrap; }
 
 /* "Report this site": the sheet's look, over it. The preview scrolls in its own box and wraps
    its lines, so nothing scrolls sideways (G5). */
@@ -785,16 +789,20 @@ body {
   overflow-wrap: anywhere;
 }
 .ask-buttons { flex-wrap: wrap; }
+/* A label too long for the sheet (a long site name) is cut with an ellipsis, not wrapped. */
 .ask-buttons .btn {
-  flex: 1 1 auto;
   min-width: 0;
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+.ask-buttons .btn::after { inset: 0; }
 
 /* Buttons (sheets, questions and notices): the status pills' look (.status-action), at the
    sheets' larger size. */
 .btn {
   position: relative;
+  white-space: nowrap;
   padding: 9px 12px;
   border-radius: 999px;
   font-family: var(--font);
