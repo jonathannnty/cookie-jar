@@ -14,6 +14,8 @@ const HEIGHT = 353;
 const LONG_SITE = 'a'.repeat(30) + 'b'.repeat(28) + '.test';
 const SHORT_SITE = 'zara.com';
 const FIT_ONLY = process.env.FIT_ONLY || '';
+// The fields of the status that a case writes.
+const STUBBED = ['site', 'incognito', 'mode', 'reasons', 'actions', 'notes', 'paused', 'split'];
 
 // utils/policy.js's ORDER, which is the order a status lists its reasons in.
 const ORDER = ['needs-reload', 'snoozed', 'paused-by-you', 'auto-reloads', 'auto-redirect-loop', 'auto-banner-loop',
@@ -104,9 +106,10 @@ function casesFor(actionsOf) {
 
 // Measured in the popup after render(): everything a case checks, as numbers and lists.
 // The popup renders by itself too, and a render the previous case began can overtake ours:
-// render until the status on screen is the case's (want: its reasons and notes).
-const measure = (want) => (async () => {
-  const same = () => JSON.stringify([status.reasons, status.notes]) === want;
+// render until the status on screen is the case's (want: everything the stub writes, in
+// STUBBED's order). A case still not shown after the tries is a failure (stale).
+const measure = ([want, STUBBED]) => (async () => {
+  const same = () => JSON.stringify(STUBBED.map((key) => status[key])) === want;
   for (let tries = 0; tries < 10 && (tries === 0 || !same()); tries++) await render();
   const box = (el) => el.getBoundingClientRect();
   const body = document.getElementById('widgetBody');
@@ -163,12 +166,13 @@ const measure = (want) => (async () => {
     more: Boolean(document.getElementById('btnMore')),
     view: { text: view.text, actions: view.actions, more: view.more },
     settingsShown: settingsTexts.filter((s) => shown.includes(s.toLowerCase())),
-    errors: [],
+    stale: !same(),
   };
 })();
 
 function check(m, c, inactive) {
   const problems = [];
+  if (m.stale) return ['stale (the popup never showed this case)'];
   const near = (value, want, what) => { if (Math.abs(value - want) > 0.5) problems.push(`${what} ${value}, wanted ${want}`); };
   if (m.scroll > 0) problems.push(`body scrolls ${m.scroll} px`);
   m.gaps.forEach((gap, i) => { if (gap < 8) problems.push(`rows ${i + 1} and ${i + 2} are ${gap} px apart`); });
@@ -202,7 +206,7 @@ async function sweep(popup, actionsOf, inactive, failures) {
   const started = Date.now();
   for (const c of cases) {
     await ctx.sw.evaluate((s) => { self.__fitStatus = s; }, c.status);
-    const m = await popup.evaluate(measure, JSON.stringify([c.status.reasons, c.status.notes]));
+    const m = await popup.evaluate(measure, [JSON.stringify(STUBBED.map((key) => c.status[key])), STUBBED]);
     for (const problem of check(m, c, inactive)) failures.push(`[${inactive ? 'inactive' : 'active'}] ${c.name}: ${problem}`);
   }
   console.log(`popup-fit rows ${inactive ? 'inactive' : 'active'}: ${cases.length} cases in ${((Date.now() - started) / 1000).toFixed(0)} s`);
