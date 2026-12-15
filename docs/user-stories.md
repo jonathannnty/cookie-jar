@@ -817,7 +817,8 @@ the recommended option.
 ### G1. What is Cookie Jar doing here?
 - **Who:** anyone opening the popup.
 - **Wants:** a plain answer.
-- **Must:** a status line for each reason that applies (G6): active; paused by you; paused automatically (with the
+- **Must:** the popup names what applies first, and the This site view (More, or the full page's first card) lists
+  each reason that applies (G6) with its action: active; paused by you; paused automatically (with the
   reason); signing in, standing down; live call or fullscreen, holding still; presenting or full screen, holding still
   in every tab (A7); snoozed everywhere (until when); a sign-in page Cookie Jar always stays off; banner left alone
   (with the reason, E8); local site (D7); tracker deletion off by you (G7); no access, for hosts blocked by company
@@ -825,9 +826,11 @@ the recommended option.
   action. For a sign-in hold or a sign-in page it is "Not signing in? Turn back on here", and a live session gets the
   same kind of action: it clears that hold and stops it forming again on that site for 1 hour. Presenting or full
   screen gets "Turn back on now", which ignores the signal until it changes. "Something broken?" and Report are offered
-  in every state on a web page. The full page lists active holds. No hold that keeps renewing itself lasts more than
+  in every state on a web page. The full page lists active holds. The settings lines (banners left to you, trackers not deleted) show in
+  the This site view, not in the popup's status line. No hold that keeps renewing itself lasts more than
   60 minutes.
 - **Check:** unit `status-copy` (every policy reason maps to text and an action, and several reasons show together);
+  unit `status-view` (the This site view lists every reason, its buttons and the settings lines);
   e2e `popup-states`: each state's action does what it says, and Report can be reached from each state on a web page.
   A `chrome://` page shows "not web", and a page where the engine never started shows "no access".
 
@@ -883,21 +886,25 @@ the recommended option.
   for its dictionary.
 - **Must:** the status line is announced when it changes; pause, snooze and "Something broken?" are focusable buttons
   with text labels. Every switch has an accessible name, and one setting shows the same switch position on every
-  surface. Snooze is a button. The info (i) explanations open on focus and on click. At 200% zoom the popup reflows
-  within Chrome's 800x600 popup limit. No keyboard shortcut is suggested.
+  surface. Snooze is a button. The info (i) explanations open on focus and on click. At normal zoom the popup never
+  scrolls. At 200% zoom the popup reflows within Chrome's 800x600 popup limit. No keyboard shortcut is suggested.
 - **Check:** e2e `popup-states` asserts accessible names, focus order, that keyboard focus on each info (i) shows its
   text, and no horizontal scrolling at 200% zoom. Unit `manifest`: no `suggested_key`. Unit `popup-prefs`: the popup
-  and Options show the same switch position for the same setting.
+  and Options show the same switch position for the same setting. E2e `popup-fit` (2520 status cases): the status
+  takes at most two lines, the rows stay 8 px apart, and the popup's body never scrolls.
 
 ### G6. When two reasons apply, both are shown, and Resume does what it says
 - **Who:** someone with a paused site who is also signing in or on a call; someone with a snooze and an automatic pause
   at the same time.
 - **Wants:** to see everything that is stopping Cookie Jar, and what each button will change.
-- **Must:** the popup shows every active reason, not only the first. Each action says what will still apply after it.
+- **Must:** the popup shows the top reason, with at most two of its buttons and one note, and says when more applies
+  ("More", accessible name "More about this site"). The This site view, on the full page, or in a sheet in the popup
+  for an incognito tab, shows every active reason. Each action says what will still apply after it.
   One "Resume" clears everything the person can clear. The reload and redirect rules (F2, B10) ignore events while the
   site is already standing down. The toolbar title is set per tab (`action.setTitle`).
 - **Check:** unit `status-copy`: a pause plus a hold shows both; "Resume" on a site paused both by the person and
-  automatically clears both. Unit `breakage`: no trip is recorded while the site is standing down.
+  automatically clears both. Unit `status-view`: the popup shows the top reason and More, and the This site view lists
+  every reason. Unit `breakage`: no trip is recorded while the site is standing down.
 
 ### G7. The status line says when tracker deletion is off everywhere
 - **Who:** someone who switched off a category or "Apply automatically" months ago, or a 1.1.2 user who allowed
@@ -906,8 +913,10 @@ the recommended option.
 - **v1.1.2 (from code):** with "Apply automatically" off, no cookie is deleted (`background.js:422` and `:507`), and the
   popup has no row for that setting.
 - **Must:** a status reason "cookies off by you" covers three settings: optional cookies allowed, the tracker
-  categories allowed in Advanced mode, or "Apply automatically" off. Its action is "Turn on". Global rows are labelled
-  "on all sites". Turning a protection off asks "Only this site? Pause here instead."
+  categories allowed in Advanced mode, or "Apply automatically" off. Its action is "Turn on". The popup's rows say that
+  tracker deletion is off (an inactive row shows "Apply automatically is off in Options"), and the This site view says
+  it in words, with "Turn on". Global rows are labelled "all sites".
+  Turning a protection off asks "Only this site? Pause here instead."
 - **Check:** unit `status-copy`: each of the three settings maps to the reason and its action. E2e `popup-states`: with
   "Apply automatically" off, the popup never says it is deleting trackers.
 

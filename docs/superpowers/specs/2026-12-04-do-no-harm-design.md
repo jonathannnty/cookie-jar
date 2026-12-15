@@ -842,7 +842,7 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
 │ Cookie Jar                         [⤢]   │
 │ hackerrank.com · 3 blocked          [‖]  │  ← site = eTLD+1; ‖ pauses the whole site
 ├──────────────────────────────────────────┤
-│ ● Active here          Something broken? │  ← status line: every reason, each with its action
+│ ● Active here          Something broken? │  ← status row: the top reason, at most two buttons, one note; More
 │ (choc)     Auto-reject banners       ⓘ   │  ← all sites; off = banners left alone
 │ (red velvet) Block trackers & ads    ⓘ   │  ← all sites; simple.optional (advanced: the 3 categories)
 │ (matcha)   Keep site preferences     ⓘ   │  ← all sites; functional cookies
@@ -850,30 +850,36 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
 └──────────────────────────────────────────┘
 ```
 
-**Status line (D-14).** Every reason that applies is shown, top first (order in section 5.3), and each has an action.
+**Status line (D-14, amended by the owner's choice of 2026-12-12 (B)).** Every reason has an action. The popup shows one
+status row: the top reason (order in section 5.3), at most two of its buttons (Keep paused first), and below it at most
+one note. "More" (accessible name "More about this site") shows whenever the popup leaves anything out: another reason,
+a button or another note. More opens the This site view, which shows every reason that applies, top first, in its full
+words with all its buttons, then "Your settings" and every note (design: `2026-12-12-popup-fits-design.md`). The popup
+never shows `banners-off-by-you`, `cookies-off-by-you` or "Clear this site's cookies and reload": the rows below show
+those settings, and the view says them in words.
 
-| Reason | Text | Action |
-|---|---|---|
-| active | "Active here" | Something broken? |
-| snoozed | "Snoozed everywhere until 14:32" | Resume now |
-| paused-by-you | "Paused on hackerrank.com" | Resume |
-| auto-reloads | "This site broke while Cookie Jar was on: page reloaded repeatedly" | Keep paused · Turn back on |
-| auto-redirect-loop | "This site broke while Cookie Jar was on: site kept redirecting" | Keep paused · Turn back on · Clear this site's cookies and reload (signs you out) |
-| auto-banner-loop | "Banner handling off here: banner kept returning" | Turn back on |
-| auto-page-covered | "Banner handling off here: page looked blocked" | Turn back on |
-| auto-page-locked | "Banner handling off here: page could not scroll" | Turn back on |
-| signin-page | "Sign-in page: Cookie Jar stays out of the way" | Not signing in? Turn back on here. On listed provider pages, where the manifest keeps the engine out: Something broken? |
-| signin-hold | "Signing in: standing down until 14:32" | Not signing in? Turn back on here |
-| live-session | "Call or fullscreen: holding still" | Not in a call? Turn back on here |
-| presenting | "Presenting or full screen: holding still in every tab" | Turn back on now |
-| local-site | "Local site: Cookie Jar stays out of the way" | Run on local sites (turns on the Options switch) |
-| tab-unknown | "Cookie Jar just updated: waiting for this tab" | Reload this tab |
-| needs-reload | "Reload this tab to finish updating Cookie Jar" | Reload this tab |
-| banners-off-by-you | "Active here (banners left to you on all sites)" when it is the only reason; beside any other reason, "Banners left to you on all sites" | Something broken? |
-| site-banners-off-by-you | "Banners left to you on this site" | Turn back on |
-| cookies-off-by-you | "Trackers are not deleted on any site (your settings)" | Turn on |
-| not-web | "Cookie Jar doesn't run on this page" | Something broken? |
-| no-access | "Cookie Jar has no access to this page" | Something broken? |
+| Reason | Text | Action | In the popup, where it differs |
+|---|---|---|---|
+| active | "Active here" | Something broken? |  |
+| snoozed | "Snoozed everywhere until 14:32" | Resume now |  |
+| paused-by-you | "Paused on hackerrank.com" | Resume |  |
+| auto-reloads | "This site broke while Cookie Jar was on: page reloaded repeatedly" | Keep paused · Turn back on | "Paused here: page kept reloading"; incognito "Paused here: kept reloading (incognito)" |
+| auto-redirect-loop | "This site broke while Cookie Jar was on: site kept redirecting" | Keep paused · Turn back on · Clear this site's cookies and reload (signs you out) (This site view only) | "Paused here: site kept redirecting"; incognito "Paused here: kept redirecting (incognito)" |
+| auto-banner-loop | "Banner handling off here: banner kept returning" | Turn back on | incognito "Banner handling off: banner kept returning (incognito)" |
+| auto-page-covered | "Banner handling off here: page looked blocked" | Turn back on |  |
+| auto-page-locked | "Banner handling off here: page could not scroll" | Turn back on |  |
+| signin-page | "Sign-in page: Cookie Jar stays out of the way" | Not signing in? Turn back on here. On listed provider pages, where the manifest keeps the engine out: Something broken? | "Sign-in page: staying out of the way"; button "Not signing in? Turn back on" (where it has one) |
+| signin-hold | "Signing in: standing down until 14:32" | Not signing in? Turn back on here | button "Not signing in? Turn back on" |
+| live-session | "Call or fullscreen: holding still" | Not in a call? Turn back on here |  |
+| presenting | "Presenting or full screen: holding still in every tab" | Turn back on now |  |
+| local-site | "Local site: Cookie Jar stays out of the way" | Run on local sites (turns on the Options switch) |  |
+| tab-unknown | "Cookie Jar just updated: waiting for this tab" | Reload this tab |  |
+| needs-reload | "Reload this tab to finish updating Cookie Jar" | Reload this tab |  |
+| banners-off-by-you | "Active here (banners left to you on all sites)" when it is the only reason; beside any other reason, "Banners left to you on all sites" | Something broken?; Turn on, which turns Auto-reject banners on everywhere (This site view only) |  |
+| site-banners-off-by-you | "Banners left to you on this site" | Turn back on |  |
+| cookies-off-by-you | "Trackers are not deleted on any site (your settings)" | Turn on (This site view only) |  |
+| not-web | "Cookie Jar doesn't run on this page" | Something broken? |  |
+| no-access | "Cookie Jar has no access to this page" | Something broken? |  |
 
 - **Turning a hold off.** "Not signing in? Turn back on here" and its live equivalent clear that hold and stop it
   re-forming on that site for 1 hour.
@@ -887,15 +893,21 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
   - "Banner left alone: <reason>", naming why the background did not send `optOut`: typing, paused, snoozed or holding
     (D-1). Detect-only therefore never leaves a banner unexplained.
   - "Cookie Jar answered the banner here (rejected, 3 Dec)", with "Choose again on this site" (below).
-  - "Also holding: {sites}", when the person's pause covers frame sites (G4).
+  - "Also holding: {sites}", when the person's pause covers frame sites (G4). In the popup it names at most two sites,
+    then " and N more".
+  - The popup shows the first note only. The This site view shows every note.
+  - In the popup, a site name over 30 characters is shortened to its first 11 and last 18 characters around "…". Its full
+    name stays in the text screen readers read, in the site bar's title and in the This site view.
 - `action.setTitle` gives each tab a toolbar title that names its top reason (G6).
-- In incognito the text adds "(this incognito session)".
+- In incognito the text adds "(this incognito session)"; in the popup, " (incognito)". On an incognito tab, More opens the
+  This site view as a sheet in the popup and opens no tab (H3, H8).
 - The line is an `aria-live="polite"` region, and every action is a labelled button (G5).
 - When the rows change by themselves (a snooze from another window, a hold that starts or ends), "Something broken?"
   stays in place, so focus on it stays and it is not announced again. Focus on a row's button goes back to the same
   reason's same button, else to that reason's first button, else to "Something broken?".
 
-**"Something broken?" (F1).** A sheet reuses the dead settings-overlay styles:
+**"Something broken?" (F1).** "Something broken?" is a link at the status row's top right, in every state. Its sheet, and
+the question that follows "Choose again on this site", take the popup's hand-drawn card look and its pill buttons:
 1. "Pause Cookie Jar on {site}? It stops changing this site right away." with [Pause on this site] [Cancel].
 2. After pausing: [Reload page] [Report this site] [Done].
 
@@ -917,9 +929,13 @@ This is the person's explicit action, so it does not breach the floor.
 **Header changes.** The pause button keeps its place and now pauses the whole site, live. The old Session, Auth and
 Third-party rows are removed: Session and Auth are always kept, and third-party was inert. The owner approved this
 (Q3).
-- Rows that act on all sites say so. Turning off a row that makes Cookie Jar do less (Auto-reject banners, Block
-  trackers & ads) asks: "Only this site? Pause here instead." (G7) Turning "Keep site preferences" off applies at
-  once.
+- Rows that act on all sites say so ("all sites"). While "Apply automatically" is off, an inactive row shows its note,
+  "Apply automatically is off in Options", in place of "all sites".
+- Turning off a row that makes Cookie Jar do less (Auto-reject banners, Block trackers & ads) asks: "Only this site?
+  Pause here instead." (G7) Turning "Keep site preferences" off applies at once.
+- ⤢ and More open the full page through the worker (`OPEN_FULL_PAGE`), placed as report tabs are (`placeFor`, section
+  5.10): in front, except while the tab is in a call or its window is full screen, when it opens behind the person's tab
+  and the popup says "The full page opened in a new tab."
 - A row whose Advanced categories disagree shows a "mixed" state (G2).
 
 **Snooze, keyboard and accessibility (D-24, stories A6, G5)**
@@ -946,6 +962,13 @@ Third-party rows are removed: Session and Auth are always kept, and third-party 
   says that local sites never get an automatic pause, even with the switch on.
 
 **Full page**
+- **This site.** With a `?from=<tabId>`, the first card on Home, `#siteCard`, is the This site view for that tab. More
+  opens the page with `&panel=site`, which scrolls to the card and focuses its heading. It lists every reason that
+  applies, in its full words, each with all its buttons (Clear this site's cookies and reload included), then "Your
+  settings" (`banners-off-by-you` and `cookies-off-by-you`, each with "Turn on") and every note. After a button, a
+  result line says what was done and what still applies. For an incognito tab the page never asks the worker for its
+  status and names no site (H3, H8); the popup shows the view in a sheet instead. Design:
+  `2026-12-12-popup-fits-design.md`.
 - **Paused sites.** The Customize panel gains a "Paused sites" section. Each site has one row with all its reasons
   (you, automatic, "breaks repeatedly"), the expiry, "not synced" when the sync write failed, and one Resume that clears
   everything the person can clear. Active holds are listed too (G1). So are the sites where the person turned banner
@@ -1284,6 +1307,10 @@ owner's steps.
 - **Q3.** The popup's rows change meaning as sketched in 5.9. The layout and look stay.
 - **Q4.** First-party analytics IDs are visit-scoped (section 5.5). The store listing's "real time" and "removed
   immediately" claims are reworded.
+
+**Decided by the owner (2026-12-12).** D-14 is amended by the owner's choice of 2026-12-12 (B): the popup shows the top
+reason, at most two buttons and one note, with More to the This site view, which shows every reason with its action.
+See section 5.9 and `docs/superpowers/specs/2026-12-12-popup-fits-design.md`.
 
 **Settled without the owner.** The weekly job tries to open a pull request and falls back to an issue naming the
 branch. The repository currently has "Allow GitHub Actions to create and approve pull requests" off

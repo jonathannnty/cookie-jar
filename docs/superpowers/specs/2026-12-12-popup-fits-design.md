@@ -148,8 +148,8 @@ shows. It sits in `utils/`, where unit tests can cover every combination. `rende
 
   So on an inactive row the note takes the place of "all sites", on one line (my call). The row stays
   two lines, as an active row is. Its switch is still described by both: the scope and the note.
-- Two pieces of popup wording change (5.3). A site name longer than about 30 characters is shortened in
-  the popup with an ellipsis in the middle, so the end of the name stays. Its full name stays in the text
+- The popup's wording changes in two ways (5.3). A site name longer than 30 characters is shortened in
+  the popup to its first 11 and last 18 characters around an ellipsis, so the end of the name stays. Its full name stays in the text
   that screen readers read, in the site bar's title, and in the This site view. The same applies to the
   sites in "Also holding", which names at most two and then "and N more".
 - **The guarantee is a test** (5.8). It covers every reason, in a regular and an incognito tab, with a
@@ -185,11 +185,18 @@ paused sites.
 
 | Where | Today | In the popup |
 |---|---|---|
-| `auto-reloads` | "This site broke while Cookie Jar was on: page reloaded repeatedly" | "Paused here: page kept reloading" |
-| `auto-redirect-loop` | "This site broke while Cookie Jar was on: site kept redirecting" | "Paused here: site kept redirecting" |
+| `auto-reloads` | "This site broke while Cookie Jar was on: page reloaded repeatedly" | "Paused here: page kept reloading"; incognito "Paused here: kept reloading (incognito)" |
+| `auto-redirect-loop` | "This site broke while Cookie Jar was on: site kept redirecting" | "Paused here: site kept redirecting"; incognito "Paused here: kept redirecting (incognito)" |
+| `auto-banner-loop` | "Banner handling off here: banner kept returning" | the same; incognito "Banner handling off: banner kept returning (incognito)" |
+| `signin-page` | "Sign-in page: Cookie Jar stays out of the way" | "Sign-in page: staying out of the way", in every window |
 | incognito suffix | " (this incognito session)" | " (incognito)" |
+| button for `not-signing-in` | "Not signing in? Turn back on here" | "Not signing in? Turn back on" |
+| a site name over 30 characters | the full name | its first 11 and last 18 characters around "…" |
+| "Also holding" | every site | at most two sites, then " and N more" |
 
-Everything else keeps its words, the answered note included. Measured widths of every text, label and
+The fit test (5.8) found that the first two rows and the incognito suffix were not enough: the incognito
+forms of the three automatic reasons and the sign-in page's wording are shorter again, so they fit in two
+lines. Everything else keeps its words, the answered note included. Measured widths of every text, label and
 note are in `popup-pass-2-recon/widths.json`.
 
 ### 5.4 Where More leads: the "This site" view
