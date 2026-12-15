@@ -2172,3 +2172,153 @@ test("popup-look (5.6): the sheets' and questions' buttons are the popup's pills
   const first = await openPopup(t, page, { ready: '#firstOpen:not(.hidden)' });
   assert.deepEqual(await looks(first, '#btnGotIt'), [{ label: 'Got it', ...MAIN }]);
 });
+
+// ── The incognito This site sheet (spec 5.4; stories H3, H8) ─────────────
+
+// From now on the worker's GET_SITE_STATUS says the tab is an incognito one on site, with the
+// reasons, the policy's actions for them, and the notes. The popup of a window of this browser
+// cannot be an incognito one. Restored by the caller (t.after).
+async function stubIncognitoStatus(t, site) {
+  await ctx.sw.evaluate((host) => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    const reasons = ['paused-by-you', 'auto-redirect-loop', 'banners-off-by-you', 'cookies-off-by-you'].map((reason) => ({ reason }));
+    const actions = reasons.flatMap((r) => (CookieJarPolicy.ACTIONS[r.reason] || []).map((action) => ({ reason: r.reason, action })));
+    const notes = [
+      { kind: 'answered', at: Date.UTC(2026, 11, 12, 12), platform: 'x', action: 'choose-again' },
+      { kind: 'also-holding', sites: ['a.test', 'b.test', 'c.test'] },
+    ];
+    self.__sheetStatus = { site: host, incognito: true, mode: 'stand-down', reasons, actions, notes, paused: true, split: null };
+    CJMessages.handle = async (msg, sender) => (msg && msg.type === 'GET_SITE_STATUS'
+      ? { ...await real(msg, sender), ...self.__sheetStatus }
+      : real(msg, sender));
+  }, site);
+  t.after(() => ctx.sw.evaluate(() => {
+    if (self.__realHandle) CJMessages.handle = self.__realHandle;
+    delete self.__realHandle;
+    delete self.__sheetStatus;
+  }));
+}
+
+// What the sheet shows: its title, and its three lists as [{text, buttons}].
+const sheetOf = (popup) => popup.evaluate(() => {
+  const lines = (selector) => [...document.querySelectorAll(`#siteSheetView ${selector} > li`)].map((li) => ({
+    text: li.querySelector('.site-text').textContent, buttons: [...li.querySelectorAll('button')].map((b) => b.textContent),
+  }));
+  return {
+    title: document.getElementById('siteSheetTitle').textContent,
+    reasons: lines('ul.site-lines:not(.site-settings):not(.site-notes)'),
+    settings: lines('ul.site-settings'),
+    notes: lines('ul.site-notes'),
+  };
+});
+
+test('popup-site-sheet (H3, H8): on an incognito tab More opens This site as a sheet in the popup, with every reason, button and note; Escape closes it and focus goes back to More; no tab opens', { timeout: 90000 }, async (t) => {
+  const { page } = await openPage(t, 'sheet.test', '/plain.html', { settled: false });
+  await stubIncognitoStatus(t, 'zara.com');
+  const popup = await openPopup(t, page);
+  await popup.locator('#btnMore').waitFor();
+  const tabCount = () => ctx.sw.evaluate(async () => (await chrome.tabs.query({})).length);
+  const before = await tabCount();
+
+  await popup.click('#btnMore');
+  await popup.locator('#siteSheet[open]').waitFor();
+  const answered = await popup.evaluate(() => CookieJarStatus.noteText({ kind: 'answered', at: Date.UTC(2026, 11, 12, 12), platform: 'x', action: 'choose-again' }));
+  assert.deepEqual(await sheetOf(popup), {
+    title: 'This site: zara.com',
+    reasons: [
+      { text: 'Paused on zara.com (this incognito session)', buttons: ['Resume'] },
+      { text: 'This site broke while Cookie Jar was on: site kept redirecting (this incognito session)',
+        buttons: ['Turn back on', "Clear this site's cookies and reload (signs you out)"] },
+    ],
+    settings: [
+      { text: 'Banners left to you on all sites', buttons: ['Turn on'] },
+      { text: 'Trackers are not deleted on any site (your settings)', buttons: ['Turn on'] },
+    ],
+    notes: [
+      { text: answered, buttons: ['Choose again on this site'] },
+      { text: 'Also holding: a.test, b.test, c.test', buttons: [] },
+    ],
+  });
+  assert.equal(await popup.evaluate(() => document.activeElement.id), 'siteSheetTitle');
+  await sleep(500);
+  assert.equal(await tabCount(), before, 'no tab opened');
+
+  // The sheet's look: the Close button is a cream pill, the lines' buttons the status pills.
+  await popup.mouse.move(0, 0); // the pointer is off every button, so none shows its hover colour
+  assert.deepEqual(await looks(popup, '#siteSheet .settings-footer .btn'), [{ label: 'Close', ...OTHER }]);
+  for (const button of await looks(popup, '#siteSheetView button')) assert.deepEqual({ ...button, label: '' }, { label: '', ...OTHER });
+  assert.equal((await styleOf(popup, '#siteSheet')).radius, '16px');
+  // The body does not scroll for the sheet.
+  assert.equal(await popup.evaluate(() => document.scrollingElement.scrollHeight <= document.scrollingElement.clientHeight), true);
+
+  await popup.keyboard.press('Escape');
+  await popup.locator('#siteSheet[open]').waitFor({ state: 'hidden' });
+  assert.equal(await popup.evaluate(() => document.activeElement.getAttribute('aria-label')), 'More about this site');
+  assert.equal(await tabCount(), before, 'still no tab');
+
+  // Close does the same, and the sheet opens again.
+  await popup.click('#btnMore');
+  await popup.locator('#siteSheet[open]').waitFor();
+  assert.equal((await sheetOf(popup)).reasons.length, 2, 'drawn again');
+  await popup.click('#btnSiteSheetClose');
+  await popup.locator('#siteSheet[open]').waitFor({ state: 'hidden' });
+  assert.equal(await popup.evaluate(() => document.activeElement.getAttribute('aria-label')), 'More about this site');
+
+  // The question sheet has the same card look (Task 1's): 16px, opaque, hand-drawn outline.
+  await popup.evaluate(() => { CookieJarAsk.ask('A question?', [{ label: 'OK', value: 1 }]); });
+  await popup.locator('#askSheet[open]').waitFor();
+  const [card] = await looks(popup, '#askSheet');
+  assert.equal(card.radius, '16px');
+  assert.equal(card.bg, 'rgb(250, 240, 220)');
+  const edge = await styleOf(popup, '#askSheet', '::after');
+  assert.deepEqual([edge.outline, edge.filter], ['1px solid rgb(102, 87, 71)', 'url("#hd")']);
+  await popup.keyboard.press('Escape');
+  await popup.locator('#askSheet[open]').waitFor({ state: 'hidden' });
+});
+
+test('popup-site-sheet: with a 63-character site the sheet wraps, and nothing in it reaches past the popup\'s width', { timeout: 90000 }, async (t) => {
+  const site = `${'s'.repeat(63 - '.test'.length)}.test`;
+  const { page } = await openPage(t, 'sheet.test', '/plain.html', { settled: false });
+  await stubIncognitoStatus(t, site);
+  const popup = await openPopup(t, page);
+  await popup.locator('#btnMore').waitFor();
+  await popup.click('#btnMore');
+  await popup.locator('#siteSheet[open]').waitFor();
+  assert.equal((await sheetOf(popup)).title, `This site: ${site}`);
+  const fit = await popup.evaluate(() => {
+    const width = document.scrollingElement.clientWidth;
+    return {
+      past: [...document.querySelectorAll('#siteSheet *')]
+        .filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > width + 0.5)
+        .map((el) => el.id || el.className || el.tagName),
+      title: document.getElementById('siteSheetTitle').getBoundingClientRect().height,
+      sideways: document.getElementById('siteSheet').scrollWidth - document.getElementById('siteSheet').clientWidth,
+      bodyScroll: document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight,
+    };
+  });
+  assert.deepEqual(fit.past, []);
+  assert.ok(fit.title > 30, `the title wraps (${fit.title}px)`);
+  assert.equal(fit.sideways, 0);
+  assert.ok(fit.bodyScroll <= 0, 'the popup\'s body does not scroll');
+});
+
+test('popup-site-sheet: a button in the sheet says what happened in the sheet, not in a toast; the sheet stays open with focus in it', { timeout: 90000 }, async (t) => {
+  const { page } = await openPage(t, 'sheet.test', '/plain.html', { settled: false });
+  await stubIncognitoStatus(t, 'zara.com');
+  const popup = await openPopup(t, page);
+  await popup.locator('#btnMore').waitFor();
+  await popup.click('#btnMore');
+  await popup.locator('#siteSheet[open]').waitFor();
+  await popup.locator('#siteSheetView li[data-reason="paused-by-you"] button', { hasText: 'Resume' }).click();
+  await popup.waitForFunction(() => document.getElementById('siteSheetResult').textContent !== '');
+  const result = await popup.evaluate(() => ({
+    text: document.getElementById('siteSheetResult').textContent,
+    toast: document.getElementById('toast').textContent,
+    open: document.getElementById('siteSheet').open,
+    inSheet: document.getElementById('siteSheet').contains(document.activeElement),
+  }));
+  assert.equal(result.text, 'Done.');
+  assert.deepEqual([result.toast, result.open, result.inSheet], ['', true, true]);
+  t.after(() => ctx.sw.evaluate(() => chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes'])));
+});

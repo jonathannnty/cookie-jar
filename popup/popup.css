@@ -821,6 +821,40 @@ body {
 }
 .ask-buttons .btn::after { inset: 0; }
 
+/* This site, on an incognito tab (More): the sheet's look, in the top layer. It scrolls
+   inside itself (.settings-inner), never the popup's body. A long site name wraps in the
+   title. Its lines' buttons are the status line's pills. */
+.site-sheet::backdrop { background: transparent; }
+.site-sheet:modal { overscroll-behavior: contain; }
+.site-sheet .settings-inner { padding: 14px 16px 8px; }
+.site-sheet .settings-title { overflow-wrap: anywhere; outline: none; }
+.site-lines {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.site-line {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.site-text { margin-right: 6px; }
+.site-subheading {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-muted);
+}
+.site-sheet-result {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
+}
+.site-sheet-result:not(:empty) { margin-top: 6px; }
+
 /* Buttons (sheets, questions and notices): the status pills' look (.status-action), at the
    sheets' larger size. */
 .btn {

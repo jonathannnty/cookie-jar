@@ -132,6 +132,20 @@
     </div>
   </dialog>
 
+  <!-- ══ This site, on an incognito tab (spec 5.4): the full page never shows an incognito tab,
+         so More opens its This site view here: every reason with its buttons, Your settings
+         and every note (utils/site-view.js). Modal; it scrolls inside itself. ══ -->
+  <dialog class="settings-overlay site-sheet" id="siteSheet" aria-labelledby="siteSheetTitle">
+    <div class="settings-inner">
+      <h2 class="settings-title" id="siteSheetTitle" tabindex="-1"></h2>
+      <div id="siteSheetView"></div>
+      <p class="site-sheet-result" id="siteSheetResult" role="status"></p>
+    </div>
+    <div class="settings-footer">
+      <button type="button" class="btn btn-cancel" id="btnSiteSheetClose">Close</button>
+    </div>
+  </dialog>
+
   <!-- ══ The popup's questions (popup/ask.js): G7's "Only this site?", G2's mixed row,
          and which pane's site to pause in split view. Modal: one answer, or Escape. ══ -->
   <dialog class="settings-overlay ask-sheet" id="askSheet" aria-labelledby="askText">
@@ -159,6 +173,7 @@
 <script src="../utils/status-view.js"></script>
 <script src="../utils/pref-rows.js"></script>
 <script src="../utils/status-actions.js"></script>
+<script src="../utils/site-view.js"></script>
 <script src="../utils/snooze.js"></script>
 <script src="ask.js"></script>
 <script src="popup.js"></script>

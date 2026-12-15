@@ -232,21 +232,27 @@ const ACTIONS = {
 // change was not saved. Then the status shows again, and focus that was on a button it
 // no longer shows stays on the line (keepFocus). The snooze menu's Resume now runs one
 // with no status from the worker too: then nothing else is known to apply. A note's action
-// (Choose again) has no reason.
-async function runAction(action, reason) {
+// (Choose again) has no reason. say(text) says what happened: the toast, or, for a button
+// of the This site sheet, the sheet's result line (runSheetAction); focus left on nothing
+// then goes to the sheet's title.
+async function runAction(action, reason, say = toast) {
   const shown = status || { reasons: [], site: null, incognito: false };
   try {
     const done = await ACTIONS[action](reason);
     if (done === QUIET) return;
     if (!done) {
-      toast(NOT_SAVED);
+      say(NOT_SAVED);
       return;
     }
     const remaining = CookieJarStatus.remainingAfter({ reason, action }, shown.reasons);
-    toast(CookieJarStatus.doneText(action, remaining, { site: shown.site, incognito: shown.incognito, now: Date.now() }));
+    say(CookieJarStatus.doneText(action, remaining, { site: shown.site, incognito: shown.incognito, now: Date.now() }));
   } finally {
     await render();
-    keepFocus(reason);
+    if (siteSheet.open) {
+      if (!siteSheet.contains(document.activeElement)) byId('siteSheetTitle').focus();
+    } else {
+      keepFocus(reason);
+    }
   }
 }
 
@@ -295,8 +301,9 @@ function noteRow(note, id, text = CookieJarStatus.noteText(note), fullText = tex
 // working (spec 5.8; task-16-rulings-1, 1). The others keep the secondary look.
 const MAIN_ACTIONS = new Set(['keep-paused']);
 
-// More: the full page's This site view, where every line and button of the site is. It
-// opens in front, or behind the tab while a call or full screen has it (the popup says so).
+// More on a regular tab: the full page's This site view, where every line and button of the
+// site is. It opens in front, or behind the tab while a call or full screen has it (the
+// popup says so). On an incognito tab, More opens the same view in the popup (openSiteSheet).
 async function openFullPage(extra = {}) {
   const reply = await bg({ type: 'OPEN_FULL_PAGE', tabId: Number.isInteger(tabId) ? tabId : null, ...extra });
   if (!reply || !reply.ok) toast(NO_REPLY);
@@ -341,7 +348,7 @@ function renderStatus() {
       const more = make('button', { type: 'button', className: 'status-link status-more', id: 'btnMore', textContent: 'More' });
       more.dataset.action = 'more';
       more.setAttribute('aria-label', 'More about this site');
-      more.addEventListener('click', () => openFullPage({ panel: 'site' }));
+      more.addEventListener('click', () => (status && status.incognito ? openSiteSheet() : openFullPage({ panel: 'site' })));
       buttons.push(more);
     }
     const dot = make('span', { className: `status-dot status-dot--${view.mode}` });
@@ -429,12 +436,54 @@ async function render() {
   for (const reason of keptPaused) if (!next.reasons.some((r) => r.reason === reason)) keptPaused.delete(reason);
   renderStatus();
   renderPause();
+  renderSiteSheet();
   const bar = await siteLabel(next);
   if (seq === renders) {
     byId('siteLabel').textContent = bar ? bar.label : '';
     byId('siteLabel').title = bar ? bar.title : '';
   }
 }
+
+// ── This site, on an incognito tab (spec 5.4; stories H3, H8) ──────────
+// The full page never shows an incognito tab, so More opens its This site view here, in a
+// modal sheet: every reason in full words with all its buttons, Your settings, every note
+// (CookieJarSiteView, from CookieJarStatusView.forSite). A button runs the status's action
+// as the status line's does, and says what happened in the sheet's result line, not the
+// toast. The sheet is drawn again by each render() while it is open. It is never emptied
+// by hand: the view draws again only when its model changes, and a sheet opened again
+// shows what it showed, drawn again at once when the status has changed since.
+const siteSheet = byId('siteSheet');
+
+function renderSiteSheet() {
+  if (!siteSheet.open || !status) return;
+  const title = byId('siteSheetTitle');
+  const text = status.site ? `This site: ${status.site}` : 'This site';
+  if (title.textContent !== text) title.textContent = text;
+  const settings = status.reasons.map((r) => r.reason).filter((r) => CookieJarStatus.SETTINGS_REASONS.has(r));
+  const model = CookieJarStatusView.forSite(status, settings, { handles: hasButton, now: Date.now() });
+  CookieJarSiteView.render(byId('siteSheetView'), model, { onAction: runSheetAction, buttonClass: 'status-action', heading: title });
+}
+
+function runSheetAction(action, reason) {
+  const result = byId('siteSheetResult');
+  result.textContent = '';
+  return runAction(action, reason, (text) => { result.textContent = text; });
+}
+
+function openSiteSheet() {
+  byId('siteSheetResult').textContent = '';
+  siteSheet.showModal();
+  renderSiteSheet();
+  byId('siteSheetTitle').focus();
+}
+
+// Close and Escape both end in the dialog's close: focus goes back to More, or to
+// "Something broken?" when More is gone (the status changed under the sheet).
+byId('btnSiteSheetClose').addEventListener('click', () => siteSheet.close());
+siteSheet.addEventListener('close', () => {
+  const more = byId('btnMore');
+  (more || byId('btnBroken')).focus();
+});
 
 // PAUSE_SITE for the site of tab target; the toast names the site paused.
 async function pauseSite(target) {
