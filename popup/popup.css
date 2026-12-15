@@ -848,12 +848,14 @@ body {
 }
 .site-sheet-result {
   margin: 0;
+  padding: 0 16px;
+  flex: none;
   font-size: 12px;
   line-height: 1.4;
   color: var(--c-fg);
   overflow-wrap: anywhere;
 }
-.site-sheet-result:not(:empty) { margin-top: 6px; }
+.site-sheet-result:not(:empty) { margin-bottom: 4px; }
 
 /* Buttons (sheets, questions and notices): the status pills' look (.status-action), at the
    sheets' larger size. */

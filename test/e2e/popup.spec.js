@@ -2322,3 +2322,34 @@ test('popup-site-sheet: a button in the sheet says what happened in the sheet, n
   assert.deepEqual([result.toast, result.open, result.inSheet], ['', true, true]);
   t.after(() => ctx.sw.evaluate(() => chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes'])));
 });
+
+test('popup-site-sheet: a failed save is told in the sheet at once, in view with Close, while only the sheet\'s own part scrolls', { timeout: 90000 }, async (t) => {
+  const { page } = await openPage(t, 'sheet.test', '/plain.html', { settled: false });
+  await stubIncognitoStatus(t, 'zara.com');
+  const popup = await openPopup(t, page);
+  await popup.locator('#btnMore').waitFor();
+  await popup.click('#btnMore');
+  await popup.locator('#siteSheet[open]').waitFor();
+  const scroll = () => popup.evaluate(() => ({
+    body: document.scrollingElement.scrollTop, bodyOver: document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight,
+    inner: document.querySelector('#siteSheet .settings-inner').scrollHeight - document.querySelector('#siteSheet .settings-inner').clientHeight,
+  }));
+  const before = await scroll();
+  assert.ok(before.inner > 0, `the sheet's own part scrolls (${before.inner}px over)`);
+  await failWrites(popup);
+  await popup.locator('#siteSheetView ul.site-settings button').first().click();
+  await popup.waitForFunction(() => document.getElementById('siteSheetResult').textContent !== '');
+  const after = await popup.evaluate(() => {
+    const box = (id) => document.getElementById(id).getBoundingClientRect();
+    return { text: document.getElementById('siteSheetResult').textContent, height: document.scrollingElement.clientHeight,
+      result: { top: box('siteSheetResult').top, bottom: box('siteSheetResult').bottom },
+      close: { top: box('btnSiteSheetClose').top, bottom: box('btnSiteSheetClose').bottom },
+      inner: document.querySelector('#siteSheet .settings-inner').contains(document.getElementById('siteSheetResult')) };
+  });
+  assert.equal(after.text, 'The change was not saved. Try again.');
+  for (const box of [after.result, after.close]) assert.ok(box.top >= 0 && box.bottom <= after.height, JSON.stringify(after));
+  assert.equal(after.inner, false, 'the result is outside the scrolling part');
+  const end = await scroll();
+  assert.deepEqual([end.body, end.bodyOver], [before.body, before.bodyOver], 'the popup\'s body does not scroll');
+  assert.ok(end.inner > 0);
+});
