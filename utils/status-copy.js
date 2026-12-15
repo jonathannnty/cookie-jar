@@ -79,14 +79,12 @@ const CookieJarStatus = (() => {
   // The popup's own wording (spec 5.3): the two automatic pauses are shorter, and the
   // incognito suffix is " (incognito)". The context is text()'s. It does not shorten the site.
   // Where the fit test (spec 5.2) found a state that does not fit in two lines, the wording
-  // is shorter there only: the automatic reasons in incognito (the suffix leaves less room)
-  // and the sign-in page.
+  // is shorter there only: the automatic pauses and the banner loop in incognito (the suffix
+  // leaves less room), and the sign-in page.
   const POPUP_TEXTS = {
     'auto-reloads': ({ incognito }) => (incognito ? 'Paused here: kept reloading' : 'Paused here: page kept reloading'),
     'auto-redirect-loop': ({ incognito }) => (incognito ? 'Paused here: kept redirecting' : 'Paused here: site kept redirecting'),
-    'auto-banner-loop': ({ incognito }) => (incognito ? 'Banners off here: banner kept returning' : TEXTS['auto-banner-loop']()),
-    'auto-page-covered': ({ incognito }) => (incognito ? 'Banners off here: page looked blocked' : TEXTS['auto-page-covered']()),
-    'auto-page-locked': ({ incognito }) => (incognito ? 'Banners off here: page could not scroll' : TEXTS['auto-page-locked']()),
+    'auto-banner-loop': ({ incognito }) => (incognito ? 'Banner handling off: banner kept returning' : TEXTS['auto-banner-loop']()),
     'signin-page': () => 'Sign-in page: staying out of the way',
   };
   function popupText(reason, context) {

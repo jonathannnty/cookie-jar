@@ -271,9 +271,9 @@ test('popupText: in incognito the automatic reasons say it in fewer words (the f
   const ctx = { site: SITE, incognito: true };
   assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: kept reloading (incognito)');
   assert.equal(S.popupText('auto-redirect-loop', ctx), 'Paused here: kept redirecting (incognito)');
-  assert.equal(S.popupText('auto-banner-loop', ctx), 'Banners off here: banner kept returning (incognito)');
-  assert.equal(S.popupText('auto-page-covered', ctx), 'Banners off here: page looked blocked (incognito)');
-  assert.equal(S.popupText('auto-page-locked', ctx), 'Banners off here: page could not scroll (incognito)');
+  assert.equal(S.popupText('auto-banner-loop', ctx), 'Banner handling off: banner kept returning (incognito)');
+  assert.equal(S.popupText('auto-page-covered', ctx), 'Banner handling off here: page looked blocked (incognito)');
+  assert.equal(S.popupText('auto-page-locked', ctx), 'Banner handling off here: page could not scroll (incognito)');
   assert.equal(S.text('auto-reloads', ctx), 'This site broke while Cookie Jar was on: page reloaded repeatedly (this incognito session)');
 });
 
