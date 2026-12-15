@@ -24,16 +24,21 @@ const CookieJarAsk = (() => {
     question.resolve(value);
   }
 
-  // answers: [{label, value, main}], in order; main marks the answer shown as the main
-  // button.
+  // answers: [{label, value, main, fullLabel}], in order; main marks the answer shown as the
+  // main button; fullLabel, when the label is shortened, is the button's accessible name and
+  // title.
   function ask(text, answers) {
     finish(null);
     document.getElementById('askText').textContent = text;
-    const buttons = answers.map(({ label, value, main }) => {
+    const buttons = answers.map(({ label, value, main, fullLabel }) => {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = `btn ${main ? 'btn-save' : 'btn-cancel'}`;
       button.textContent = label;
+      if (fullLabel) {
+        button.setAttribute('aria-label', fullLabel);
+        button.title = fullLabel;
+      }
       button.addEventListener('click', () => finish(value));
       return button;
     });

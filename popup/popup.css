@@ -176,19 +176,28 @@ body {
   overflow-y: auto;
 }
 
-/* ── Status line: one row per reason. "Something broken?" sits on the right of the
-      first row; the rows after it take the full width. ── */
+/* ── Status line: the top reason's row. "Something broken?" sits at its top right,
+      out of the flow; a hidden twin of it floats right at the start of the row's text,
+      so the first line keeps clear of it and the lines under it take the whole width. ── */
 .status-line {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 3px 8px;
+  position: relative;
+  /* Room for "Something broken?" while no row shows. */
+  min-height: 16px;
   /* The rows' own inset (.toggle-row): the dot lines up with the switches, and
      "Something broken?" ends where the ⓘ buttons do. */
   padding: 0 16px;
 }
-.status-rows { display: contents; }
+.status-line #btnBroken { position: absolute; top: 0; right: 16px; }
+.status-broken-space {
+  float: right;
+  margin-left: 8px;
+  visibility: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
 .status-row {
-  grid-column: 1 / -1;
   display: flex;
   align-items: flex-start;
   gap: 6px;
@@ -198,8 +207,6 @@ body {
   line-height: 16px;
   color: var(--c-fg);
 }
-.status-row:first-child { grid-row: 1; grid-column: 1; }
-.status-line .status-link { grid-row: 1; grid-column: 2; align-self: start; }
 .status-dot {
   width: 8px;
   height: 8px;
@@ -274,6 +281,20 @@ body {
   white-space: nowrap;
 }
 .status-link:hover { color: var(--c-fg); }
+/* More follows the row's buttons on their line, with their vertical rhythm. */
+.status-more { display: inline-block; margin-top: 2px; }
+/* Text for screen readers only: out of sight, still read (a shortened text's full form). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .status-notes {
   padding: 0 16px;
 }
@@ -823,9 +844,9 @@ body {
 }
 .btn:active { transform: scale(0.97); }
 .btn-cancel { background: #EDE0C8; color: var(--c-fg); }
-.btn-cancel:hover { background: #E4D3B4; }
+.btn-cancel:hover:not(:disabled) { background: #E4D3B4; }
 .btn-save   { background: var(--c-primary); color: #fff; }
-.btn-save:hover { background: #7B4B1F; }
+.btn-save:hover:not(:disabled) { background: #7B4B1F; }
 
 /* ── Toast ── */
 .toast {

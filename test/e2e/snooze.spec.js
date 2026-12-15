@@ -322,7 +322,9 @@ test('popup-unhandled-action: a reason whose action the popup has no handler for
   }));
 
   const popup = await openPopup(t, page);
-  await waitForStatus(popup, [`Snoozed everywhere until ${endPattern(until)}`, `Signing in: standing down until ${endPattern(until)}`]);
+  await waitForStatus(popup, [`Snoozed everywhere until ${endPattern(until)}`]);
   assert.deepEqual(await actionsOf(popup), ['Resume now']);
+  // The signin-hold reason is behind More, with its unhandled action.
+  assert.equal(await popup.locator('#btnMore').isVisible(), true, 'another reason applies');
   assert.deepEqual(errorsOf.get(popup), []);
 });

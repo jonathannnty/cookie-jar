@@ -420,16 +420,18 @@ test('popup-states: a tab waiting after an update, and [Reload this tab] reloads
   await waitForStatus(popup, ['Active here']);
 });
 
-test('popup-states: with auto-reject off, a paused site reads "Paused on cwarn.test" over "Banners left to you on all sites"', { timeout: 90000 }, async (t) => {
+test('popup-states: with auto-reject off, the status never names the setting: "Active here" with the amber dot, then "Paused on cwarn.test" alone, with no More', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([resume('cwarn.test'), setPrefs({ autoConsent: { enabled: true } })]));
   const { page } = await openPage(t, 'cwarn.test', '/cwarn.html');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);
   await toggleOf(popup, 'banners').click();
   await answer(popup, 'Off on all sites');
-  await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
+  await waitForStatus(popup, ['Active here']);
+  assert.deepEqual(await dotsOf(popup), ['status-dot--banners-off']);
   await popup.click('#btnPause');
-  await waitForStatus(popup, ['Paused on cwarn.test', 'Banners left to you on all sites']);
+  await waitForStatus(popup, ['Paused on cwarn.test']);
+  assert.equal(await popup.locator('#btnMore').isVisible(), false, 'the setting is not a reason for More');
   await assertFits(popup, 'paused, auto-reject off');
   const report = await reachReport(popup, 'cwarn.test', 'paused-by-you');
   assert.match(report.preview, /^\+\S+ mode \w+, auto-reject off, /m);
@@ -479,7 +481,7 @@ test('popup-follows: preferences stored elsewhere show in the open popup within 
   // Another device turns auto-reject off: sync brings the preferences.
   await setPrefs({ autoConsent: { enabled: false } });
   await withinASecond(popup, () => !document.getElementById('tog-banners').checked);
-  await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
+  await waitForStatus(popup, ['Active here']);
 
   // An older install's preferences in local, and none in sync (its start's copy to sync
   // failed): the local copy is in force (R58), and the popup shows it. Its trackers row is
@@ -531,7 +533,7 @@ test('popup-follows: a burst of changes renders the open popup once, and a chang
       chrome.storage.sync.set({ pausedSites: [...pausedSites, 'burst.test'] }),
     ]);
   });
-  await waitForStatus(popup, ['Paused on burst.test', 'Banners left to you on all sites']);
+  await waitForStatus(popup, ['Paused on burst.test']);
   assert.equal(await popup.isChecked('#tog-banners'), false);
   await sleep(600);
   assert.equal(await rendersOf(popup), 1, 'one render for the burst');
@@ -610,7 +612,7 @@ test('popup-states: "N blocked" counts the deletions on the tab', { timeout: 900
   assert.doesNotMatch(report.preview, /_fbp|_gcl_au/);
 });
 
-test('popup-rows: each row writes its setting for all sites; [Turn on] and the trackers row reach the open page', { timeout: 90000 }, async (t) => {
+test('popup-rows: each row writes its setting for all sites; the trackers row reaches the open page, and the status never names a setting', { timeout: 90000 }, async (t) => {
   t.after(() => setPrefs({ autoConsent: { enabled: true }, simple: SIMPLE_DEFAULTS }));
   // Trackers are kept: the page's _fbp and _gcl_au outlast their grace.
   await setPrefs({ simple: { ...SIMPLE_DEFAULTS, optional: true } });
@@ -622,11 +624,12 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   const popup = await openPopup(t, page);
   const toggle = (id) => popup.locator(`#rows .cookie-toggle:has(#tog-${id})`);
   const checked = () => popup.evaluate(() => ['banners', 'trackers', 'functional'].map((id) => document.getElementById(`tog-${id}`).checked));
-  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
+  await waitForStatus(popup, ['Active here']);
   assert.deepEqual(await checked(), [true, false, true]);
+  assert.equal(await popup.locator('#btnMore').count(), 0, 'no More for a setting');
 
-  // [Turn on] deletes trackers again, on the open page too (APPLY_PREFS for this tab).
-  await action(popup, 'Turn on').click();
+  // The trackers row on deletes trackers again, on the open page too (APPLY_PREFS for this tab).
+  await toggle('trackers').click();
   await waitForStatus(popup, ['Active here']);
   assert.equal((await prefs()).simple.optional, false);
   assert.deepEqual(await checked(), [true, true, true]);
@@ -636,8 +639,8 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   // asks first whether to pause the site instead (G7); on asks nothing.
   await toggle('trackers').click();
   await answer(popup, 'Off on all sites');
-  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
-  assert.equal((await prefs()).simple.optional, true);
+  await until('trackers are kept', async () => (await prefs()).simple.optional === true);
+  await waitForStatus(popup, ['Active here']);
   await page.evaluate(() => { document.cookie = `_fbp=2; path=/; max-age=${365 * 86400}`; });
   await sleep(6000);
   assert.ok((await cookieNames(page)).includes('_fbp'), 'kept while the row is off');
@@ -648,7 +651,7 @@ test('popup-rows: each row writes its setting for all sites; [Turn on] and the t
   // The banners row.
   await toggle('banners').click();
   await answer(popup, 'Off on all sites');
-  await waitForStatus(popup, ['Active here (banners left to you on all sites)']);
+  await waitForStatus(popup, ['Active here']);
   assert.equal((await prefs()).autoConsent.enabled, false);
   await toggle('banners').click();
   await waitForStatus(popup, ['Active here']);
@@ -737,17 +740,23 @@ test('popup-status: when the status rows change by themselves, "Something broken
   await waitForStatus(popup, ['Paused on keepfocus.test']);
   assert.equal(await focusIn(), 'btnBroken');
 
-  // Cookie Jar is snoozed from elsewhere while focus is on the paused row's Resume: a row
-  // comes before it, and focus stays on its Resume.
+  // Cookie Jar is snoozed from elsewhere while focus is on the paused reason's Resume: the
+  // snooze comes first and the pause goes behind More, so Resume goes with its reason, and
+  // focus goes to "Something broken?".
   await action(popup, 'Resume').focus();
   await handle({ type: 'SNOOZE', until: Date.now() + 60 * 60 * 1000 });
-  await reasonsShown(['snoozed', 'paused-by-you']);
-  assert.deepEqual(await focusIn(), ['paused-by-you', 'Resume']);
-
-  // The pause ends from elsewhere: its row goes, and focus goes to "Something broken?".
-  await resume('keepfocus.test');
   await reasonsShown(['snoozed']);
+  assert.match((await statusOf(popup))[0], /^Snoozed everywhere until /);
+  assert.equal(await popup.locator('#btnMore').isVisible(), true, 'the pause is behind More');
   assert.equal(await focusIn(), 'btnBroken');
+
+  // Focus is on Resume now while the pause ends from elsewhere: More goes, and focus stays on
+  // Resume now, which is drawn again.
+  await action(popup, 'Resume now').focus();
+  await resume('keepfocus.test');
+  await popup.waitForFunction(() => document.getElementById('btnMore') === null);
+  assert.equal(await popup.locator('#btnMore').count(), 0, 'More is gone');
+  assert.deepEqual(await focusIn(), ['snoozed', 'Resume now']);
   assert.equal(await popup.evaluate(() => window.__brokenRemoved), 0, '"Something broken?" never left the status line');
 });
 
@@ -764,11 +773,10 @@ test('popup-rows: a row change that cannot be stored says so, and the switch sho
   assert.equal((await prefs()).simple.functional, true, 'nothing stored');
 });
 
-test('popup-states: [Run on local sites] and [Turn on] that cannot be stored say so, and the popup shows what is stored', { timeout: 90000 }, async (t) => {
+test('popup-states: [Run on local sites] that cannot be stored says so, and the popup shows what is stored', { timeout: 90000 }, async (t) => {
   t.after(() => setPrefs({ runOnLocalSites: false, simple: SIMPLE_DEFAULTS }));
   const cases = [
     { host: 'localhost', label: 'Run on local sites', status: 'Local site: Cookie Jar stays out of the way', simple: SIMPLE_DEFAULTS },
-    { host: 'turnon.test', label: 'Turn on', status: 'Trackers are not deleted on any site (your settings)', simple: { ...SIMPLE_DEFAULTS, optional: true } },
   ];
   for (const { host, label, status, simple } of cases) {
     await setPrefs({ runOnLocalSites: false, simple });
@@ -1153,6 +1161,150 @@ test('popup-full-page: in a full-screen window ⤢ opens the full page behind th
   assert.deepEqual(made.map((tab) => tab.active), [false], JSON.stringify(made));
 });
 
+// A message as the popup sends it, answered by the worker's handler.
+const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
+const FULL_PAGE_SITE = /\/fullpage\/fullpage\.html\?from=(\d+)&panel=site$/;
+
+test('popup-more: an automatic pause for a redirect loop shows [Keep paused] [Turn back on] and More; More opens the full page at This site', { timeout: 90000 }, async (t) => {
+  t.after(() => resume('more.test'));
+  const { page, tabId } = await openPage(t, 'more.test', '/plain.html', { settled: false });
+  await autoPause('more.test', 'auto-redirect-loop');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Paused here: site kept redirecting']);
+  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  const more = popup.locator('#btnMore');
+  assert.equal(await more.isVisible(), true);
+  assert.equal(await more.getAttribute('aria-label'), 'More about this site');
+  assert.equal(await more.textContent(), 'More');
+
+  const opened = nextPage(FULL_PAGE_SITE);
+  await more.click();
+  const full = await opened;
+  t.after(() => full.close().catch(() => {}));
+  assert.equal(FULL_PAGE_SITE.exec(full.url())[1], String(tabId));
+  const made = (await tabsNow()).filter((tab) => FULL_PAGE_SITE.test(tab.url));
+  assert.deepEqual(made.map((tab) => tab.active), [true], JSON.stringify(made));
+});
+
+test('popup-more (A4, A7): during a call, and in a full-screen window, More opens the full page behind the tab, and the popup says so', { timeout: 120000 }, async (t) => {
+  t.after(() => Promise.all([resume('exam.test'), resume('present-more.test')]));
+  const fullPages = async () => (await tabsNow()).filter((tab) => FULL_PAGE_SITE.test(tab.url));
+
+  // During a call: the pause shows, and the call's own reason is behind More.
+  const exam = await openPage(t, 'exam.test', '/live/exam.html', { settled: false });
+  await exam.page.click('#start');
+  await exam.page.waitForFunction(() => Boolean(document.fullscreenElement));
+  await until('the tab is live-session', async () => (await reasonsFor(exam.tabId)).includes('live-session'));
+  await asPopup({ type: 'PAUSE_SITE', tabId: exam.tabId });
+  const popup = await openPopup(t, exam.page);
+  await waitForStatus(popup, ['Paused on exam.test']);
+  assert.equal(await popup.locator('#btnMore').isVisible(), true);
+  const first = nextPage(FULL_PAGE_SITE);
+  await popup.click('#btnMore');
+  const behind = await first;
+  t.after(() => behind.close().catch(() => {}));
+  await waitForToast(popup, 'The full page opened in a new tab.');
+  assert.deepEqual((await fullPages()).map((tab) => tab.active), [false]);
+  assert.equal(await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).active, exam.tabId), true, 'the exam tab stays in front');
+  assert.equal(await exam.page.evaluate(() => Boolean(document.fullscreenElement)), true, 'the tab stays full screen');
+  await behind.close();
+  await exam.page.evaluate(() => document.exitFullscreen());
+
+  // In a full-screen window: a paused site with an automatic pause too.
+  const { page, tabId } = await openPage(t, 'present-more.test', '/cwarn.html');
+  const windowId = await ctx.sw.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, tabId);
+  t.after(async () => {
+    await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'normal' }), windowId);
+    await until('the window is normal again', async () => (await ctx.sw.evaluate((id) => chrome.windows.get(id), windowId)).state === 'normal');
+    await ctx.sw.evaluate(() => CJLive.turnBackOn(null, 'presenting'));
+  });
+  const popup2 = await openPopup(t, page);
+  await ctx.sw.evaluate((id) => chrome.windows.update(id, { state: 'fullscreen' }), windowId);
+  await until('the tab is presenting', async () => (await reasonsFor(tabId)).includes('presenting'));
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  await autoPause('present-more.test', 'auto-reloads');
+  await popup2.locator('#btnMore').waitFor({ state: 'visible' });
+  const second = nextPage(FULL_PAGE_SITE);
+  await popup2.click('#btnMore');
+  const full = await second;
+  t.after(() => full.close().catch(() => {}));
+  await waitForToast(popup2, 'The full page opened in a new tab.');
+  assert.deepEqual((await fullPages()).map((tab) => tab.active), [false]);
+});
+
+test('popup-status (5.5): the settings lines never show, in the status line or its toasts', { timeout: 90000 }, async (t) => {
+  t.after(async () => {
+    await resume('settings.test');
+    await setPrefs({ autoApply: true, autoConsent: { enabled: true } });
+  });
+  await setPrefs({ autoApply: false, autoConsent: { enabled: false } });
+  const { page } = await openPage(t, 'settings.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  // Nothing paused: the settings are not reasons, and the dot shows the banners left to the person.
+  await waitForStatus(popup, ['Active here']);
+  assert.deepEqual(await dotsOf(popup), ['status-dot--banners-off']);
+  assert.equal(await popup.locator('#btnMore').count(), 0, 'no More for a setting');
+
+  await popup.click('#btnPause');
+  await waitForStatus(popup, ['Paused on settings.test']);
+  assert.equal(await popup.locator('#btnMore').count(), 0, 'no More for a setting');
+  await action(popup, 'Resume').click();
+  await waitForToast(popup, 'Done.');
+  await waitForStatus(popup, ['Active here']);
+  assert.deepEqual(await dotsOf(popup), ['status-dot--banners-off']);
+});
+
+test('popup-status (5.1): a site of 63 characters is shortened in the middle in the status line, its full name stays for screen readers and in the site bar\'s title, and the buttons are described by it', { timeout: 90000 }, async (t) => {
+  const site = `${'s'.repeat(63 - '.test'.length)}.test`;
+  t.after(() => resume(site));
+  const { page, tabId } = await openPage(t, site, '/cwarn.html');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const popup = await openPopup(t, page);
+  const short = `${site.slice(0, 11)}…${site.slice(-18)}`;
+  await waitForStatus(popup, [`Paused on ${short}`]);
+  const row = await popup.evaluate(() => ({
+    hidden: document.getElementById('status-text-0').getAttribute('aria-hidden'),
+    full: document.getElementById('status-full-0')?.textContent,
+    described: document.querySelector('#statusRows .status-action').getAttribute('aria-describedby'),
+    title: document.getElementById('siteLabel').title,
+    label: document.getElementById('siteLabel').textContent,
+  }));
+  assert.equal(row.hidden, 'true');
+  assert.equal(row.full, `Paused on ${site}`);
+  assert.equal(row.described, 'status-full-0');
+  assert.ok(row.title.includes(site), row.title);
+  assert.ok(row.label.startsWith(short), row.label);
+  assert.ok(!row.label.includes(site), 'the bar shows it short');
+});
+
+test('popup-ask (5.6): a split question with two 63-character sites that differ only at the end shows two one-line labels that differ visibly, with full accessible names', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([failNothing(), resume('left.test'), resume('right.test')]));
+  const left = await openPage(t, 'left.test', '/plain.html', { settled: false });
+  const right = await openPage(t, 'right.test', '/plain.html', { settled: false });
+  const pad = 's'.repeat(63 - '.one.test'.length);
+  const sites = [`${pad}.one.test`, `${pad}.two.test`];
+  await ctx.sw.evaluate((panes) => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    CJMessages.handle = async (msg, sender) => (msg && msg.type === 'GET_SITE_STATUS'
+      ? { ...await real(msg, sender), split: { tabs: panes } }
+      : real(msg, sender));
+  }, [{ tabId: left.tabId, site: sites[0] }, { tabId: right.tabId, site: sites[1] }]);
+  const popup = await openPopup(t, left.page);
+  await popup.click('#btnPause');
+  const [, ...labels] = await askOf(popup);
+  const short = (site) => `${site.slice(0, 11)}…${site.slice(-18)}`;
+  assert.deepEqual(labels, [`Pause on ${short(sites[0])}`, `Pause on ${short(sites[1])}`, 'Cancel']);
+  assert.notEqual(labels[0], labels[1]);
+  const buttons = await popup.evaluate(() => [...document.querySelectorAll('#askButtons button')].map((b) => ({
+    name: b.getAttribute('aria-label'), title: b.title, height: b.getBoundingClientRect().height, overflow: b.scrollWidth - b.clientWidth,
+  })));
+  assert.deepEqual(buttons.slice(0, 2).map((b) => [b.name, b.title]), sites.map((site) => [`Pause on ${site}`, `Pause on ${site}`]));
+  for (const b of buttons) assert.equal(b.height, buttons[2].height, 'one line, as Cancel is');
+  assert.deepEqual(buttons.map((b) => b.overflow), [0, 0, 0]);
+  await answer(popup, 'Cancel');
+});
+
 // D-19: an incognito tab's report is shown only in incognito contexts, and Cookie Jar's own
 // form would open in a regular window. This browser cannot run Cookie Jar in incognito, so the
 // worker's BUILD_REPORT says the tab is incognito, as it does for a tab there (the worker's own
@@ -1324,12 +1476,14 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] for as l
   t.after(() => resume('reloads.test'));
   const { page } = await openPage(t, 'reloads.test', '/plain.html', { settled: false });
   await autoPause('reloads.test', 'auto-reloads');
-  const text = 'This site broke while Cookie Jar was on: page reloaded repeatedly';
+  // The popup's own wording: shorter than the full page's.
+  const text = 'Paused here: page kept reloading';
   const stored = async () => (await autoPausesOf())['reloads.test']?.standDown ?? null;
   const popup = await openPopup(t, page);
   await waitForStatus(popup, [text]);
   assert.deepEqual(await dotsOf(popup), ['status-dot--stand-down']);
   assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  assert.equal(await popup.locator('#btnMore').count(), 0, 'nothing is left out, so no More');
   // Keep paused is the row's main button, and first (spec 5.8; task-16-rulings-1, 1).
   assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
   await until('the status that showed it stamped it shown', async () => typeof (await stored())?.shownAt === 'number');
@@ -1376,34 +1530,28 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] for as l
   await waitForActions(popup, ['Keep paused', 'Turn back on']);
 });
 
-test("popup-states: an automatic pause for a redirect loop, and its real [Clear this site's cookies and reload] signs the site out and reloads the tab; the pause stays", { timeout: 90000 }, async (t) => {
+test('popup-states: an automatic pause for a redirect loop shows [Keep paused] [Turn back on] and More, Keep paused alone as the main button; this popup session asks again after a reload, and the pause stays', { timeout: 90000 }, async (t) => {
   t.after(() => resume('loop.test'));
-  const { page } = await openPage(t, 'loop.test', '/plain.html', { settled: false });
-  await page.evaluate(() => {
-    for (const pair of ['sid=1', 'lang=en']) document.cookie = `${pair}; path=/; max-age=${365 * 86400}`;
-    window.__loaded = 'before';
-  });
+  const { page, tabId } = await openPage(t, 'loop.test', '/plain.html', { settled: false });
+  await page.evaluate(() => { window.__loaded = 'before'; });
   await autoPause('loop.test', 'auto-redirect-loop');
-  const text = 'This site broke while Cookie Jar was on: site kept redirecting';
-  const clear = "Clear this site's cookies and reload (signs you out)";
+  const text = 'Paused here: site kept redirecting';
   const popup = await openPopup(t, page);
   await waitForStatus(popup, [text]);
-  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on', clear]);
+  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  assert.equal(await popup.locator('#btnMore').isVisible(), true, 'the Clear action is behind More');
   assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
-  assert.deepEqual(await cookieNames(page), ['lang', 'sid']);
 
+  // The tab reloads, through the worker (the popup's Clear button has moved to the full page).
   const reloaded = page.waitForEvent('load');
-  await action(popup, clear).click();
+  await ctx.sw.evaluate((id) => CJMessages.handle({ type: 'RELOAD_TAB', tabId: id }, { url: chrome.runtime.getURL('popup/popup.html') }), tabId);
   await reloaded;
   assert.equal(await page.evaluate(() => window.__loaded), undefined, 'the tab reloaded');
-  assert.deepEqual(await cookieNames(page), [], "the site's cookies are gone");
-  await waitForToast(popup, `Done. Still applies: ${text}`);
   assert.ok((await autoPausesOf())['loop.test']?.standDown, 'the automatic pause stays');
-  await waitForStatus(popup, [text]);
   // This popup session asks again after the reload: Keep paused stays, first and main
   // (task-16-round-1-findings I1).
   await popup.evaluate(() => render());
-  await waitForActions(popup, ['Keep paused', 'Turn back on', clear]);
+  await waitForActions(popup, ['Keep paused', 'Turn back on']);
   assert.deepEqual(await mainActionsOf(popup), ['Keep paused']);
   await reachReport(popup, 'loop.test', 'auto-redirect-loop');
   await waitForStatus(popup, [text]);
@@ -1470,12 +1618,12 @@ test('popup-states: presenting (a fullscreen window) holds every tab still, and 
   assert.equal((await reasonsFor(tabId)).includes('presenting'), false);
 });
 
-test('popup-states: with Apply automatically off, the tracker and site-preference rows are inactive and nothing says trackers are deleted; [Turn on] turns it back on', { timeout: 90000 }, async (t) => {
+test('popup-states: with Apply automatically off, the tracker and site-preference rows are inactive and nothing says trackers are deleted, the status line included', { timeout: 90000 }, async (t) => {
   t.after(() => setPrefs({ autoApply: true, simple: SIMPLE_DEFAULTS }));
   await setPrefs({ autoApply: false, simple: SIMPLE_DEFAULTS });
   const { page } = await openPage(t, 'applyoff.test', '/cwarn.html');
   const popup = await openPopup(t, page);
-  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
+  await waitForStatus(popup, ['Active here']);
   // Each row: [aria-disabled, its "Apply automatically is off" note shows].
   const rowsShown = () => popup.evaluate(() => ['banners', 'trackers', 'functional'].map((id) => [
     document.getElementById(`tog-${id}`).getAttribute('aria-disabled'),
@@ -1505,13 +1653,8 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
   assert.match(texts[2], /^Apply automatically is off in Options/, "the trackers row's ⓘ says why it is inactive");
   for (const text of texts) assert.doesNotMatch(text, /(?<!not )\bdelet(?:es|ing)\b/i);
   await reachReport(popup, 'applyoff.test', 'cookies-off-by-you');
-  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
-
-  await action(popup, 'Turn on').click();
   await waitForStatus(popup, ['Active here']);
-  await waitForToast(popup, 'Done.');
-  assert.equal((await prefs()).autoApply, true);
-  assert.deepEqual(await rowsShown(), [[null, false], [null, false], [null, false]]);
+  assert.equal(await popup.locator('#btnMore').count(), 0, 'no More for a setting');
 });
 
 test('popup-states: a page Cookie Jar has no access to says so, with nothing to pause; its sheet offers only Report this site', { timeout: 90000 }, async (t) => {
@@ -1568,8 +1711,8 @@ test('popup-g7: turning a protection off asks first; [Pause on {site}] pauses th
   await toggleOf(popup, 'trackers').click();
   await askOf(popup);
   await answer(popup, 'Off on all sites');
-  await waitForStatus(popup, ['Trackers are not deleted on any site (your settings)']);
-  assert.equal((await prefs()).simple.optional, true);
+  await until('trackers are kept on all sites', async () => (await prefs()).simple.optional === true);
+  await waitForStatus(popup, ['Active here']);
   assert.equal(await checked(), false);
 
   // Turning it on asks nothing.
@@ -1619,7 +1762,7 @@ test('popup-g7: on a site the person paused, turning a row off applies at once, 
   const auto = await openPage(t, 'g7-auto.test', '/plain.html', { settled: false });
   await autoPause('g7-auto.test', 'auto-reloads');
   const later = await openPopup(t, auto.page);
-  await waitForStatus(later, ['This site broke while Cookie Jar was on: page reloaded repeatedly']);
+  await waitForStatus(later, ['Paused here: page kept reloading']);
   await toggleOf(later, 'trackers').click();
   assert.deepEqual(await askOf(later), ['Only this site? Pause here instead.', 'Pause on g7-auto.test', 'Off on all sites']);
   await later.keyboard.press('Escape');
@@ -1738,13 +1881,12 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
   const site = 'a-rather-long-site-name.test';
   t.after(() => resume(site));
   const { page } = await openPage(t, site, '/plain.html', { settled: false });
-  // Three buttons on the first row, the longest wrapping onto lines of its own.
+  // Two buttons and More on the first row, with "Something broken?" at its top right.
   await autoPause(site, 'auto-redirect-loop');
   const popup = await openPopup(t, page);
-  await waitForStatus(popup, ['This site broke while Cookie Jar was on: site kept redirecting']);
-  const clear = "Clear this site's cookies and reload (signs you out)";
+  await waitForStatus(popup, ['Paused here: site kept redirecting']);
   const names = [
-    'Open full page', `Pause protection on ${site}`, 'Keep paused', 'Turn back on', clear, 'Something broken?',
+    'Open full page', `Pause protection on ${site}`, 'Keep paused', 'Turn back on', 'More about this site', 'Something broken?',
     'Auto-reject banners', 'About Auto-reject banners', 'Block trackers & ads', 'About Block trackers & ads',
     'Keep site preferences', 'About Keep site preferences', 'Snooze…',
   ];
@@ -1755,6 +1897,8 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
   const stops = await tabStops(popup);
   assert.deepEqual(stops.map((stop) => stop.name), names);
   for (let i = 1; i < stops.length; i++) {
+    // "Something broken?" is at the line's top right, out of the flow, and follows More in the order.
+    if (stops[i].name === 'Something broken?') continue;
     const [a, b] = [stops[i - 1].box, stops[i].box];
     const sameLine = b.top < a.bottom && a.top < b.bottom;
     const after = sameLine ? b.left >= a.left : b.top >= a.bottom - 1 || b.left >= a.right;

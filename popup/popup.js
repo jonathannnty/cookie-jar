@@ -31,8 +31,9 @@ let renders = 0;   // render() calls so far: only the latest one draws
 // The rows' reads so far, and the row changes about to write: only the latest read draws the
 // switches, and a read begun before a change's write is dropped (renderRows).
 let rowReads = 0;
-let shownRows = ''; // what the status rows show now, so a render that changes nothing leaves them
-let shownNotes = ''; // the notes shown now (status.notes), so a render that changes none leaves them
+let shownRow = ''; // what the status row shows now (the view without its note), so a render that changes nothing leaves it
+let shownNote = ''; // the status note shown now, so a render that changes none leaves it
+let shownSheetNotes = ''; // the answered notes in the Something broken? sheet (status.notes)
 const inactiveRows = new Set(); // the rows that change nothing now (CookieJarRows.rowsActive)
 const rowStates = {}; // what each row's switch shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf)
 // This popup session's token: when it opened, by the popup's clock. Every GET_SITE_STATUS
@@ -183,7 +184,7 @@ async function changeRow(id, checked) {
       if (!sure) return;
     } else if (!checked && protection && status && status.site && !status.paused) {
       const answer = await CookieJarAsk.ask('Only this site? Pause here instead.', [
-        { label: `Pause on ${status.site}`, value: 'pause', main: true },
+        { label: `Pause on ${CookieJarStatus.shortSite(status.site)}`, fullLabel: `Pause on ${status.site}`, value: 'pause', main: true },
         { label: 'Off on all sites', value: 'all' },
       ]);
       if (answer === 'pause') await pauseSite(tabId);
@@ -254,18 +255,6 @@ const ACTIONS = {
   },
 };
 
-// What a done action's toast says in place of "Done.": Run on local sites names what it
-// turned on, and that the tab needs a reload for it.
-const DONE = { 'run-on-local-sites': 'On for local sites. Reload the tab to apply.' };
-
-// The toast of a done action (CookieJarStatus.afterText): "Done.", or the action's own
-// words, then what still applies after it (G6).
-function doneText(action, remaining, ctx) {
-  const after = CookieJarStatus.afterText(remaining, ctx);
-  if (!DONE[action]) return after;
-  return after.startsWith('Done.') ? DONE[action] + after.slice('Done.'.length) : `${DONE[action]} ${after}`;
-}
-
 // Runs a status action. Done, it says so, and what still applies after it (G6:
 // CookieJarStatus.remainingAfter, from the status its button was on); not done, that the
 // change was not saved. Then the status shows again, and focus that was on a button it
@@ -282,7 +271,7 @@ async function runAction(action, reason) {
       return;
     }
     const remaining = CookieJarStatus.remainingAfter({ reason, action }, shown.reasons);
-    toast(doneText(action, remaining, { site: shown.site, incognito: shown.incognito, now: Date.now() }));
+    toast(CookieJarStatus.doneText(action, remaining, { site: shown.site, incognito: shown.incognito, now: Date.now() }));
   } finally {
     await render();
     keepFocus(reason);
@@ -301,105 +290,116 @@ function keepFocus(reason) {
 // Whether a status action gets a button: "Something broken?" is the one link on the
 // right, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
+
+// A text that may be shortened (a site's name cut in the middle): its span, and, when it is
+// shortened, that span `aria-hidden` with the whole text after it in an `.sr-only` span
+// (fullId). Gives {nodes, describedBy}: what to append, and the id a button is described by.
+function shortenedText(id, fullId, text, fullText) {
+  if (text === fullText) return { nodes: [make('span', { id, textContent: text })], describedBy: id };
+  const full = make('span', { className: 'sr-only', id: fullId, textContent: fullText });
+  const shown = make('span', { id, textContent: text });
+  shown.setAttribute('aria-hidden', 'true');
+  return { nodes: [shown, full], describedBy: full.id };
+}
+
 // A note: its text, and a button for its action when it has one the popup handles ("Choose
-// again on this site" on the answered note), described by the text. id: the text's id.
-function noteRow(note, id) {
-  const text = CookieJarStatus.noteText(note);
+// again on this site" on the answered note), described by the text. id: the text's id. text
+// and fullText: the popup's wording of it and the whole of it (the status view's), else
+// both the note's own.
+function noteRow(note, id, text = CookieJarStatus.noteText(note), fullText = text) {
   if (!text) return null;
-  const row = make('p', { className: 'status-note' }, make('span', { id, textContent: text }));
+  const { nodes, describedBy } = shortenedText(id, `${id}-full`, text, fullText);
+  const row = make('p', { className: 'status-note' }, ...nodes);
   if (note.action && hasButton(note.action)) {
     const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.actionLabel(note.action) });
-    button.setAttribute('aria-describedby', id);
+    button.setAttribute('aria-describedby', describedBy);
     button.addEventListener('click', () => runAction(note.action));
     row.append(' ', button);
   }
   return row;
 }
 
-// Whether the person closed a status action's notice in this popup session: Keep paused,
-// once clicked (keptPaused).
-const closed = ({ reason, action }) => action === 'keep-paused' && keptPaused.has(reason);
-
-// The actions that show as their row's main button, first on the row: "Keep paused", which
-// keeps the site working (spec 5.8; task-16-rulings-1, 1). The others keep the secondary look.
+// The actions that show as their row's main button: "Keep paused", which keeps the site
+// working (spec 5.8; task-16-rulings-1, 1). The others keep the secondary look.
 const MAIN_ACTIONS = new Set(['keep-paused']);
-const mainFirst = (names) => [...names].sort((a, b) => Number(MAIN_ACTIONS.has(b)) - Number(MAIN_ACTIONS.has(a)));
 
-// One row per reason, top first ('active' when there is none): the dot, the text, and a
-// labelled button for each of the reason's actions, in order, its main one first (Keep
-// paused, styled as the main button: MAIN_ACTIONS), but none for Keep paused once the person
-// clicked it in this popup session (closed). A button that would do what
-// one on a row above does shows only there: on a sign-in page known by its shape, under a
-// sign-in hold, "Not signing in?" clears both (CookieJarStatus.remainingAfter). Each text
-// knows whether other reasons show beside it, and the reason's end, if it has one. The
-// rows are in a live region, so they are replaced only when what they show changes.
-// "Something broken?" is the one link on the right, in every state: it follows the first
-// row, beside which it shows, so focus meets it there. It stays in place while the rows
-// around it are replaced, so focus on it stays and it is not announced again; focus on a
-// row's button goes back to the same reason's same button, else to that reason's first
-// button, else to "Something broken?".
+// More: the full page's This site view, where every line and button of the site is. It
+// opens in front, or behind the tab while a call or full screen has it (the popup says so).
+async function openFullPage(extra = {}) {
+  const reply = await bg({ type: 'OPEN_FULL_PAGE', tabId: Number.isInteger(tabId) ? tabId : null, ...extra });
+  if (!reply || !reply.ok) toast(NO_REPLY);
+  else if (reply.active === false) toast(OPENED_BEHIND);
+}
+
+// The status area (CookieJarStatusView.forPopup, spec 5.1): one row (the dot, the top
+// reason's text, at most two of its buttons, and More when the popup leaves out anything
+// about the site) and at most one note. "Something broken?" is the one link at the line's
+// top right, in every state: it follows the row in the markup, so focus meets it after the
+// row's own buttons, and the row's text wraps around the hidden twin of it that floats right
+// at the start of the body. It stays in place while the row is replaced, so focus on it
+// stays and it is not announced again. The row is replaced only when what it shows changes;
+// focus on one of its buttons (More included) goes back to the same button, else to the
+// first, else to "Something broken?". The row is in a live region.
 function renderStatus() {
-  const { mode, reasons, actions, site, incognito } = status;
-  const shown = reasons.length ? reasons : [{ reason: 'active', until: null }];
-  const now = Date.now();
-  const offered = [];
-  const rows = shown.map((r) => {
-    const names = mainFirst(actions.filter((a) => a.reason === r.reason && hasButton(a.action) && !closed(a)
-      && !offered.some((o) => o.action === a.action && CookieJarStatus.remainingAfter(o, [r]).length === 0))
-      .map((a) => a.action));
-    offered.push(...names.map((action) => ({ reason: r.reason, action })));
-    return {
-      reason: r.reason,
-      text: CookieJarStatus.text(r.reason, { site, incognito, others: shown.length > 1, until: r.until, now }),
-      actions: names,
-    };
-  });
-  const rowsKey = JSON.stringify([mode, rows]);
+  const view = CookieJarStatusView.forPopup(status, { keptPaused, handles: hasButton, now: Date.now() });
+  const { note, ...rowView } = view;
+  const rowKey = JSON.stringify(rowView);
   const list = byId('statusRows');
   const broken = byId('btnBroken');
   let focusWas = null;
-  if (rowsKey !== shownRows) {
-    shownRows = rowsKey;
+  if (rowKey !== shownRow) {
+    shownRow = rowKey;
     const focused = document.activeElement;
     if (focused && focused !== broken && list.contains(focused) && focused.dataset.action) {
       focusWas = { reason: focused.closest('.status-row')?.dataset.reason, action: focused.dataset.action };
     }
-    const made = rows.map(({ reason, text, actions: names }, i) => {
-      // Each button is described by its row's text: the row says what it turns back on.
-      const textId = `status-text-${i}`;
-      const buttons = names.map((action) => {
-        const className = MAIN_ACTIONS.has(action) ? 'status-action status-action--main' : 'status-action';
-        const button = make('button', { type: 'button', className, textContent: CookieJarStatus.actionLabel(action) });
-        button.dataset.action = action;
-        button.setAttribute('aria-describedby', textId);
-        button.addEventListener('click', () => runAction(action, reason));
-        return button;
-      });
-      const dot = make('span', { className: `status-dot status-dot--${mode}` });
-      dot.setAttribute('aria-hidden', 'true');
-      const row = make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' },
-        make('span', { className: 'status-text', id: textId, textContent: text }), ...buttons));
-      row.dataset.reason = reason;
-      return row;
+    // Each button is described by the row's text: the row says what it turns back on; the
+    // full text when the site's name is shortened in the one that shows.
+    const text = shortenedText('status-text-0', 'status-full-0', view.text, view.fullText);
+    text.nodes[0].className = 'status-text';
+    const buttons = view.actions.map((action) => {
+      const className = MAIN_ACTIONS.has(action) ? 'status-action status-action--main' : 'status-action';
+      const button = make('button', { type: 'button', className, textContent: CookieJarStatus.actionLabel(action) });
+      button.dataset.action = action;
+      button.setAttribute('aria-describedby', text.describedBy);
+      button.addEventListener('click', () => runAction(action, view.reason));
+      return button;
     });
+    if (view.more) {
+      const more = make('button', { type: 'button', className: 'status-link status-more', id: 'btnMore', textContent: 'More' });
+      more.dataset.action = 'more';
+      more.setAttribute('aria-label', 'More about this site');
+      more.addEventListener('click', () => openFullPage({ panel: 'site' }));
+      buttons.push(more);
+    }
+    const dot = make('span', { className: `status-dot status-dot--${view.mode}` });
+    dot.setAttribute('aria-hidden', 'true');
+    const space = make('span', { className: 'status-broken-space', textContent: CookieJarStatus.actionLabel('something-broken') });
+    space.setAttribute('aria-hidden', 'true');
+    const row = make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' }, space, ...text.nodes, ...buttons));
+    row.dataset.reason = view.reason;
     for (const child of [...list.children]) if (child !== broken) child.remove();
-    broken.before(made[0]);
-    broken.after(...made.slice(1));
+    broken.before(row);
   }
   broken.classList.remove('hidden');
   if (focusWas) {
-    const row = [...list.querySelectorAll('.status-row')].find((el) => el.dataset.reason === focusWas.reason);
-    const buttons = row ? [...row.querySelectorAll('.status-action')] : [];
+    const row = list.querySelector('.status-row');
+    const buttons = row && row.dataset.reason === focusWas.reason ? [...row.querySelectorAll('[data-action]')] : [];
     (buttons.find((b) => b.dataset.action === focusWas.action) || buttons[0] || broken).focus();
   }
-  // The notes under the line, replaced only when they change, as the rows are. The
-  // "Something broken?" sheet shows the answered note too, with its Choose again.
-  const notesKey = JSON.stringify(status.notes);
-  if (notesKey !== shownNotes) {
-    shownNotes = notesKey;
-    byId('statusNotes').replaceChildren(...status.notes.map((note, i) => noteRow(note, `status-note-${i}`)).filter(Boolean));
-    byId('sheetNotes').replaceChildren(...status.notes.filter((note) => note.kind === 'answered')
-      .map((note, i) => noteRow(note, `sheet-note-${i}`)).filter(Boolean));
+  // The status note, and the answered one in the Something broken? sheet, each replaced
+  // only when it changes, as the row is.
+  const noteKey = JSON.stringify(note);
+  if (noteKey !== shownNote) {
+    shownNote = noteKey;
+    const made = note && noteRow(note.note, 'status-note-0', note.text, note.fullText);
+    byId('statusNotes').replaceChildren(...(made ? [made] : []));
+  }
+  const sheetKey = JSON.stringify(status.notes);
+  if (sheetKey !== shownSheetNotes) {
+    shownSheetNotes = sheetKey;
+    byId('sheetNotes').replaceChildren(...status.notes.filter((n) => n.kind === 'answered')
+      .map((n, i) => noteRow(n, `sheet-note-${i}`)).filter(Boolean));
   }
 }
 
@@ -435,7 +435,8 @@ async function siteLabel({ site, url }) {
       bg({ type: 'GET_TAB_BLOCKED_COUNT', tabId }),
     ]);
     const total = CookieClassifier.countByGroup(cookies || []).total;
-    return count > 0 ? `${site} · ${count} blocked` : `${site} · ${total} cookie${total === 1 ? '' : 's'}`;
+    const tail = count > 0 ? `${count} blocked` : `${total} cookie${total === 1 ? '' : 's'}`;
+    return { label: `${CookieJarStatus.shortSite(site)} · ${tail}`, title: `${site} · ${tail}` };
   } catch {
     return '';
   }
@@ -456,8 +457,11 @@ async function render() {
   for (const reason of keptPaused) if (!next.reasons.some((r) => r.reason === reason)) keptPaused.delete(reason);
   renderStatus();
   renderPause();
-  const label = await siteLabel(next);
-  if (seq === renders) byId('siteLabel').textContent = label;
+  const bar = await siteLabel(next);
+  if (seq === renders) {
+    byId('siteLabel').textContent = bar ? bar.label : '';
+    byId('siteLabel').title = bar ? bar.title : '';
+  }
 }
 
 // PAUSE_SITE for the site of tab target; the toast names the site paused.
@@ -480,7 +484,9 @@ byId('btnPause').addEventListener('click', async () => {
     let target = tabId;
     if (panes.length > 1) {
       target = await CookieJarAsk.ask('Two sites are side by side here. Pause which one?', [
-        ...panes.map((pane) => ({ label: `Pause on ${pane.site}`, value: pane.tabId, main: pane.tabId === tabId })),
+        ...panes.map((pane) => ({
+          label: `Pause on ${CookieJarStatus.shortSite(pane.site)}`, fullLabel: `Pause on ${pane.site}`, value: pane.tabId, main: pane.tabId === tabId,
+        })),
         { label: 'Cancel', value: null },
       ]);
       if (target === null) return;
@@ -929,11 +935,7 @@ function hidePopover() {
 
 // ── Full page ──────────────────────────────────────────
 // Its Back returns to this tab (?from=).
-byId('btnFullPage').addEventListener('click', async () => {
-  const reply = await bg({ type: 'OPEN_FULL_PAGE', tabId: Number.isInteger(tabId) ? tabId : null });
-  if (!reply || !reply.ok) toast(NO_REPLY);
-  else if (reply.active === false) toast(OPENED_BEHIND);
-});
+byId('btnFullPage').addEventListener('click', () => openFullPage());
 
 // ── Boot ───────────────────────────────────────────────
 (async () => {
