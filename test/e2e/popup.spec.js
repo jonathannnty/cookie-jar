@@ -1378,6 +1378,8 @@ test('popup-no-status: with no status from the worker, Something broken? still p
   const popup = await openPopup(t, page, { ready: '#btnBroken:not(.hidden)' });
   assert.equal(await popup.locator('#statusRows .status-row').count(), 0, 'no status to show');
   await popup.click('#btnBroken');
+  // The sheet opens once GET_TAB answers: wait for its question.
+  await popup.waitForFunction(() => document.getElementById('brokenText').textContent !== '');
   assert.equal(await popup.locator('#brokenText').textContent(), 'Pause Cookie Jar on nostatus.test? It stops changing this site right away.');
   await popup.click('#btnSheetPause');
   await popup.waitForFunction(() => document.querySelector('#btnSheetReload:not(.hidden)'));
@@ -1454,6 +1456,18 @@ test('popup-fonts: the popup loads nothing from outside the extension, and its f
 });
 
 // ── Phase 2's reasons, each with its actions (G1, G6) ─────────────────────
+
+test('popup-states: an action says what still applies after it: [Resume now] with the site paused too', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([asPopup({ type: 'UNSNOOZE' }), resume('stillapplies.test')]));
+  const { page, tabId } = await openPage(t, 'stillapplies.test', '/cwarn.html');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  await asPopup({ type: 'SNOOZE', until: Date.now() + HOUR });
+  const popup = await openPopup(t, page);
+  await waitForFirst(popup, /^Snoozed everywhere until \S+/);
+  await action(popup, 'Resume now').click();
+  await waitForToast(popup, 'Done. Still applies: Paused on stillapplies.test');
+  await waitForStatus(popup, ['Paused on stillapplies.test']);
+});
 
 test('popup-states: snoozed, [Resume now] ends the snooze in every tab and says so', { timeout: 90000 }, async (t) => {
   t.after(() => ctx.sw.evaluate(() => CJMessages.handle({ type: 'UNSNOOZE' }, { url: chrome.runtime.getURL('popup/popup.html') })));
@@ -1877,7 +1891,7 @@ async function tabStops(popup) {
   });
 }
 
-test('popup-states (G5): every switch and button has a name, focus follows the order on screen, each ⓘ opens on focus and on click, at 400×300 nothing scrolls sideways, and the report sheet keeps focus in it', { timeout: 90000 }, async (t) => {
+test('popup-states (G5): every switch and button has a name, focus follows the order on screen (with "Something broken?" after the row buttons and More, and on the first line of the row at x = 330), each ⓘ opens on focus and on click, at 400×300 nothing scrolls sideways, and the report sheet keeps focus in it', { timeout: 90000 }, async (t) => {
   const site = 'a-rather-long-site-name.test';
   t.after(() => resume(site));
   const { page } = await openPage(t, site, '/plain.html', { settled: false });
@@ -1897,13 +1911,22 @@ test('popup-states (G5): every switch and button has a name, focus follows the o
   const stops = await tabStops(popup);
   assert.deepEqual(stops.map((stop) => stop.name), names);
   for (let i = 1; i < stops.length; i++) {
-    // "Something broken?" is at the line's top right, out of the flow, and follows More in the order.
+    // "Something broken?" is at the line's top right, out of the flow, and follows More in the
+    // order: its place is asserted below, not its position after the previous stop.
     if (stops[i].name === 'Something broken?') continue;
     const [a, b] = [stops[i - 1].box, stops[i].box];
     const sameLine = b.top < a.bottom && a.top < b.bottom;
     const after = sameLine ? b.left >= a.left : b.top >= a.bottom - 1 || b.left >= a.right;
     assert.ok(after, `${stops[i].name} (${JSON.stringify(b)}) shows after ${stops[i - 1].name} (${JSON.stringify(a)})`);
   }
+
+  // "Something broken?" is last of the row's controls in focus order, and shows on the row's
+  // first line, ending at x = 330.
+  const brokenAt = stops.findIndex((stop) => stop.name === 'Something broken?');
+  assert.equal(stops[brokenAt - 1].name, 'More about this site');
+  const rowTop = await popup.evaluate(() => document.querySelector('#statusRows .status-row').getBoundingClientRect().top);
+  assert.ok(Math.abs(stops[brokenAt].box.top - rowTop) <= 1, `"Something broken?" is at ${stops[brokenAt].box.top}, the row's first line at ${rowTop}`);
+  assert.ok(Math.abs(stops[brokenAt].box.right - 330) <= 1, `"Something broken?" ends at ${stops[brokenAt].box.right}`);
 
   // Names: every control has one, the switches their row's label. (The tree lists its
   // nodes in an order of its own, so the names are compared sorted.)
