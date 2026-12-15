@@ -257,20 +257,31 @@ test('text with a null context, or with no site, says "this site" and never thro
   assert.equal(S.afterText(entries('paused-by-you'), null), 'Done. Still applies: Paused on this site');
 });
 
-test('popupText: the two automatic pauses read "Paused here: …"; every other reason reads as text() does', () => {
+test('popupText: the two automatic pauses read "Paused here: …", the sign-in page is shorter; every other reason reads as text() does', () => {
   const ctx = { site: SITE, incognito: false, until: UNTIL, now: NOW };
   assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: page kept reloading');
   assert.equal(S.popupText('auto-redirect-loop', ctx), 'Paused here: site kept redirecting');
-  const others = Object.keys({ ...TEXT, ...TEXT2 }).filter((k) => k !== 'auto-reloads' && k !== 'auto-redirect-loop');
-  assert.equal(others.length, 18);
+  assert.equal(S.popupText('signin-page', ctx), 'Sign-in page: staying out of the way');
+  const others = Object.keys({ ...TEXT, ...TEXT2 }).filter((k) => !['auto-reloads', 'auto-redirect-loop', 'signin-page'].includes(k));
+  assert.equal(others.length, 17);
   for (const key of others) assert.equal(S.popupText(key, ctx), S.text(key, ctx), key);
+});
+
+test('popupText: in incognito the automatic reasons say it in fewer words (the fit test, spec 5.2)', () => {
+  const ctx = { site: SITE, incognito: true };
+  assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: kept reloading (incognito)');
+  assert.equal(S.popupText('auto-redirect-loop', ctx), 'Paused here: kept redirecting (incognito)');
+  assert.equal(S.popupText('auto-banner-loop', ctx), 'Banners off here: banner kept returning (incognito)');
+  assert.equal(S.popupText('auto-page-covered', ctx), 'Banners off here: page looked blocked (incognito)');
+  assert.equal(S.popupText('auto-page-locked', ctx), 'Banners off here: page could not scroll (incognito)');
+  assert.equal(S.text('auto-reloads', ctx), 'This site broke while Cookie Jar was on: page reloaded repeatedly (this incognito session)');
 });
 
 test('popupText: in incognito the suffix is " (incognito)", and text() keeps " (this incognito session)"', () => {
   const ctx = { site: 'zara.com', incognito: true };
   assert.equal(S.popupText('paused-by-you', ctx), 'Paused on zara.com (incognito)');
   assert.equal(S.text('paused-by-you', ctx), 'Paused on zara.com (this incognito session)');
-  assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: page kept reloading (incognito)');
+  assert.equal(S.popupText('auto-reloads', ctx), 'Paused here: kept reloading (incognito)');
   assert.equal(S.popupText('snoozed', { ...ctx, until: null }), 'Snoozed everywhere');
 });
 

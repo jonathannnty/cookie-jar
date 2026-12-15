@@ -135,8 +135,8 @@ function buildRows() {
 
 // Each switch shows on, off or mixed (CookieJarRows.stateOf). While "Apply automatically"
 // is off, the trackers and site-preference rows are inactive: aria-disabled, dimmed, and
-// they say why (PC21). A read that a later read or a row change overtook draws nothing: it
-// holds what was stored before.
+// they say why (PC21), on the line "all sites" has while active. A read that a later read
+// or a row change overtook draws nothing: it holds what was stored before.
 async function renderRows() {
   const read = ++rowReads;
   const prefs = await readPrefs();
@@ -158,6 +158,8 @@ async function renderRows() {
     }
     input.setAttribute('aria-describedby', inactive ? `scope-${id} note-${id}` : `scope-${id}`);
     byId(`row-${id}`).classList.toggle('inactive', inactive);
+    // The note takes the place of "all sites", so the row keeps its two lines.
+    byId(`scope-${id}`).classList.toggle('hidden', inactive);
     byId(`note-${id}`).classList.toggle('hidden', !inactive);
   }
 }

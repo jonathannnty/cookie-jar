@@ -172,7 +172,9 @@ body {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  /* Several long reasons and notes at once still leave every row reachable. */
+  /* The status area is one row and one note, and the fit test (popup-fit.spec.js) shows
+     nothing scrolls at 100%. This is for 200% zoom and Chrome's reflow (story G5): the
+     rows stay reachable then. */
   overflow-y: auto;
 }
 

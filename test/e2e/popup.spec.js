@@ -1645,7 +1645,13 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
   ]));
   assert.deepEqual(await rowsShown(), [[null, false], ['true', true], ['true', true]]);
   assert.equal(await popup.locator('#note-trackers').textContent(), 'Apply automatically is off in Options');
-  assert.deepEqual(await popup.locator('#rows .toggle-scope').allTextContents(), ['all sites', 'all sites', 'all sites']);
+  // An inactive row's note takes the place of "all sites": each row keeps its two lines (spec 5.2).
+  const OFF = 'Apply automatically is off in Options';
+  assert.deepEqual(await popup.evaluate(() => [...document.querySelectorAll('#rows .toggle-text')]
+    .map((el) => [...el.querySelectorAll('.toggle-scope, .toggle-note')].filter((s) => s.getClientRects().length).map((s) => s.textContent).join('|'))),
+  ['all sites', OFF, OFF]);
+  assert.deepEqual(await popup.evaluate(() => ['banners', 'trackers', 'functional']
+    .map((id) => document.getElementById(`tog-${id}`).getAttribute('aria-describedby'))), ['scope-banners', 'scope-trackers note-trackers', 'scope-functional note-functional']);
 
   // A click on an inactive row changes nothing, and asks nothing. (Playwright clicks a
   // control marked aria-disabled only when forced; a person's click reaches it.)
