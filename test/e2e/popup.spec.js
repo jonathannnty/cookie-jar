@@ -427,6 +427,8 @@ test('popup-states: with auto-reject off, the status never names the setting: "A
   await waitForStatus(popup, ['Active here']);
   await toggleOf(popup, 'banners').click();
   await answer(popup, 'Off on all sites');
+  // "Active here" reads the same before and after the change: wait for the new dot.
+  await popup.waitForSelector('#statusRows .status-dot--banners-off');
   await waitForStatus(popup, ['Active here']);
   assert.deepEqual(await dotsOf(popup), ['status-dot--banners-off']);
   await popup.click('#btnPause');
