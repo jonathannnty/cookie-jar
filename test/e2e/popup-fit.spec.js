@@ -246,10 +246,20 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
   // ("Wed 14:32", CookieJarStatus.clock) is the widest in the status text's own font: the
   // weekday and the digits change width, so any other end could pass on one day and fail on
   // another. This is the worst case of every end a timed reason can show on another day.
-  const tomorrow = await popup.evaluate(() => {
-    const context = document.createElement('canvas').getContext('2d');
+  // The status font is a web font (Fredoka, font-display: swap): neither a canvas nor the
+  // first measures wait for it, so it is loaded first, and the test fails if it is not, as
+  // a fallback font would make every width here, and the proof, meaningless.
+  const tomorrow = await popup.evaluate(async () => {
     const style = getComputedStyle(document.querySelector('.status-text'));
-    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const faces = await document.fonts.load(font);
+    await document.fonts.ready;
+    if (!style.fontFamily.includes('Fredoka') || !document.fonts.check(font)
+      || !faces.some((face) => face.family.includes('Fredoka') && face.status === 'loaded')) {
+      throw new Error(`the status font is not loaded: ${font}`);
+    }
+    const context = document.createElement('canvas').getContext('2d');
+    context.font = font;
     const now = Date.now();
     const start = Math.ceil(now / 60000) * 60000;
     let widest = { width: -1, at: 0 };
