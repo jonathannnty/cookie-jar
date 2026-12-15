@@ -201,58 +201,28 @@ async function changeRow(id, checked) {
 }
 
 // ── Status line ────────────────────────────────────────
-// An action's message, which did what it says when the worker answers {ok: true}.
-const sent = async (msg) => Boolean((await bg(msg))?.ok);
 // What Keep paused gives: it writes nothing, and says nothing.
-const QUIET = 'quiet';
+const QUIET = CookieJarActions.QUIET;
 
 // The status actions, by name; reason is the reason of the row the button is on. Each
 // resolves true when it did what it says, false when it did not (a write that failed, or
-// a message refused or unanswered), or QUIET (runAction says which, and renders).
+// a message refused or unanswered), or QUIET (runAction says which, and renders). The
+// messages are the shared module's (utils/status-actions.js); Keep paused is the popup's.
 const ACTIONS = {
-  // Ends the snooze in every tab; the snooze menu's Resume now runs it too.
-  'resume-now': () => sent({ type: 'UNSNOOZE' }),
-  resume: () => sent({ type: 'RESUME_SITE', tabId, site: status.site, incognito: status.incognito }),
+  ...CookieJarActions.create({
+    send: bg,
+    tabId: () => tabId,
+    status: () => status,
+    save: saved,
+    ask: CookieJarAsk.ask,
+    // Choose again closes the "Something broken?" sheet before its question.
+    beforeAsk: () => { if (byId('brokenSheet').open) byId('brokenSheet').close(); },
+  }),
   // Leaves the automatic pause as it is, and closes its notice (PC14) for the rest of this
   // popup session (keptPaused). A popup opened later offers no Keep paused: the status that
   // first showed the pause stamped it shown (the worker's shownOf).
   'keep-paused': (reason) => {
     keptPaused.add(reason);
-    return QUIET;
-  },
-  'turn-back-on': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
-  // The one action that signs the person out of the site: its cookies go, and the tab
-  // reloads; the automatic pause stays (PC13).
-  'clear-and-reload': () => sent({ type: 'RESET_SITE', tabId }),
-  // A sign-in hold, or a sign-in page known by its shape; a live session; presenting.
-  'not-signing-in': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
-  'not-in-call': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
-  'turn-back-on-now': (reason) => sent({ type: 'TURN_BACK_ON', tabId, reason }),
-  'run-on-local-sites': () => saved((prefs) => ({ ...prefs, runOnLocalSites: true })),
-  'reload-tab': () => sent({ type: 'RELOAD_TAB', tabId }),
-  'turn-on': async () => {
-    const done = await saved((prefs) => (prefs.autoApply === false
-      ? { ...prefs, autoApply: true }
-      : CookieJarRows.withChange('trackers', true, prefs)));
-    if (done) await bg({ type: 'APPLY_PREFS', url: status.url, tabId });
-    return done;
-  },
-  // "Choose again on this site", the answered note's button, under the status line and in
-  // the "Something broken?" sheet, which closes: the site's banners are left to the person,
-  // and the answer Cookie Jar gave goes with the site's consent cookies (CHOOSE_AGAIN). Then
-  // it offers a reload, so the site's own banner comes back, and reloads only on that click.
-  // Its question says what changed, so no toast follows.
-  'choose-again': async () => {
-    const { site } = status;
-    const reply = await bg({ type: 'CHOOSE_AGAIN', site, tabId });
-    if (!reply?.ok) return false;
-    if (byId('brokenSheet').open) byId('brokenSheet').close();
-    const where = reply.synced === false ? ' It is kept on this device only: sync is full.' : '';
-    const answer = await CookieJarAsk.ask(`Banners on ${site} are left to you now.${where} Reload the page to answer its banner yourself.`, [
-      { label: 'Reload page', value: 'reload', main: true },
-      { label: 'Done', value: 'done' },
-    ]);
-    if (answer === 'reload') await bg({ type: 'RELOAD_TAB', tabId });
     return QUIET;
   },
 };

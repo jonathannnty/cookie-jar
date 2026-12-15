@@ -56,6 +56,7 @@ const CookieJarStatus = (() => {
     'run-on-local-sites': 'Run on local sites',
     'reload-tab': 'Reload this tab',
     'turn-on': 'Turn on',
+    'banners-on': 'Turn on',
     'choose-again': 'Choose again on this site',
   };
 
@@ -66,15 +67,19 @@ const CookieJarStatus = (() => {
     'holding': 'Banner left alone: Cookie Jar is holding still here',
   };
 
+  // A reason's text from a table of texts, with the incognito suffix for the reasons that take
+  // one. '' for a reason the table does not know.
+  function worded(table, suffix, reason, context) {
+    const ctx = context || {};
+    const make = table[reason];
+    if (!make) return '';
+    return make(ctx) + (ctx.incognito && INCOGNITO_SUFFIXED.has(reason) ? suffix : '');
+  }
+
   // The reason's text, for the context {site, incognito, others, until, now}. others: other
   // reasons show beside this one. until and now: the reason's end and the time, for the
   // texts that name an end time.
-  function text(reason, context) {
-    const ctx = context || {};
-    const make = TEXTS[reason];
-    if (!make) return '';
-    return make(ctx) + (ctx.incognito && INCOGNITO_SUFFIXED.has(reason) ? ' (this incognito session)' : '');
-  }
+  const text = (reason, context) => worded(TEXTS, ' (this incognito session)', reason, context);
 
   // The popup's own wording (spec 5.3): the two automatic pauses are shorter, and the
   // incognito suffix is " (incognito)". The context is text()'s. It does not shorten the site.
@@ -87,12 +92,7 @@ const CookieJarStatus = (() => {
     'auto-banner-loop': ({ incognito }) => (incognito ? 'Banner handling off: banner kept returning' : TEXTS['auto-banner-loop']()),
     'signin-page': () => 'Sign-in page: staying out of the way',
   };
-  function popupText(reason, context) {
-    const ctx = context || {};
-    const make = POPUP_TEXTS[reason] || TEXTS[reason];
-    if (!make) return '';
-    return make(ctx) + (ctx.incognito && INCOGNITO_SUFFIXED.has(reason) ? ' (incognito)' : '');
-  }
+  const popupText = (reason, context) => worded({ ...TEXTS, ...POPUP_TEXTS }, ' (incognito)', reason, context);
 
   // A site longer than 30 characters keeps its first 11 and last 18 around "…".
   function shortSite(site) {
@@ -139,6 +139,7 @@ const CookieJarStatus = (() => {
     'run-on-local-sites': (r) => r.reason === 'local-site',
     'reload-tab': (r) => r.reason === 'tab-unknown' || r.reason === 'needs-reload',
     'turn-on': (r) => r.reason === 'cookies-off-by-you',
+    'banners-on': (r) => r.reason === 'banners-off-by-you',
   };
 
   // The reasons that still apply after an action (G6). clicked: one entry of a decision's

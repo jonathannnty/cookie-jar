@@ -313,3 +313,10 @@ test('doneText: the settings reasons are left out; Run on local sites says what 
   assert.equal(S.doneText('run-on-local-sites', [], ctx), 'On for local sites. Reload the tab to apply.');
   assert.equal(S.doneText('run-on-local-sites', [{ reason: 'snoozed', until: null }], ctx), 'On for local sites. Reload the tab to apply. Still applies: Snoozed everywhere');
 });
+
+test('banners-on: its label is Turn on, and it clears banners-off-by-you', () => {
+  assert.equal(S.actionLabel('banners-on'), 'Turn on');
+  const clicked = { reason: 'banners-off-by-you', action: 'banners-on' };
+  assert.deepEqual(left(clicked, ['banners-off-by-you', 'local-site']), ['local-site']);
+  assert.deepEqual(left(clicked, ['local-site']), ['local-site']);
+});
