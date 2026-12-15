@@ -320,3 +320,9 @@ test('banners-on: its label is Turn on, and it clears banners-off-by-you', () =>
   assert.deepEqual(left(clicked, ['banners-off-by-you', 'local-site']), ['local-site']);
   assert.deepEqual(left(clicked, ['local-site']), ['local-site']);
 });
+
+test('popupActionLabel: the status row says "Not signing in? Turn back on" (the row is about this site); every other label is actionLabel\'s', () => {
+  assert.equal(S.popupActionLabel('not-signing-in'), 'Not signing in? Turn back on');
+  assert.equal(S.actionLabel('not-signing-in'), 'Not signing in? Turn back on here');
+  for (const action of ['resume', 'keep-paused', 'turn-back-on', 'not-in-call', 'reload-tab', 'turn-on']) assert.equal(S.popupActionLabel(action), S.actionLabel(action), action);
+});

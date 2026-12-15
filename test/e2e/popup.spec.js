@@ -1582,10 +1582,10 @@ test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on h
 
   const popup = await openPopup(t, page);
   await waitForFirst(popup, /^Signing in: standing down until \S+/);
-  assert.deepEqual(await actionsOf(popup), ['Not signing in? Turn back on here']);
+  assert.deepEqual(await actionsOf(popup), ['Not signing in? Turn back on']);
   await reachReport(popup, 'pwpop.test', 'signin-hold');
   await waitForFirst(popup, /^Signing in: standing down until \S+/);
-  await action(popup, 'Not signing in? Turn back on here').click();
+  await action(popup, 'Not signing in? Turn back on').click();
   await waitForStatus(popup, ['Active here']);
   await waitForToast(popup, 'Done.');
   assert.equal((await signinHeld()).includes('pwpop.test'), false, 'the hold is gone');

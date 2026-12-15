@@ -108,6 +108,10 @@ const CookieJarStatus = (() => {
     return `Also holding: ${named}${more > 0 ? ` and ${more} more` : ''}`;
   }
 
+  // The popup status row's own button labels: the row is about this site already.
+  const POPUP_LABELS = { 'not-signing-in': 'Not signing in? Turn back on' };
+  const popupActionLabel = (action) => POPUP_LABELS[action] || actionLabel(action);
+
   function actionLabel(action) {
     return LABELS[action] || '';
   }
@@ -171,5 +175,5 @@ const CookieJarStatus = (() => {
     return after.startsWith('Done.') ? DONE[action] + after.slice('Done.'.length) : `${DONE[action]} ${after}`;
   }
 
-  return { text, clock, actionLabel, noteText, remainingAfter, afterText, SETTINGS_REASONS, popupText, shortSite, popupNoteText, doneText };
+  return { text, clock, actionLabel, popupActionLabel, noteText, remainingAfter, afterText, SETTINGS_REASONS, popupText, shortSite, popupNoteText, doneText };
 })();

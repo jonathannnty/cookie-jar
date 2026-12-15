@@ -62,9 +62,8 @@ after(async () => {
 
 // The cases of one rows state, each {name, status, more, hasMore}: every reason, incognito
 // or not, short site or long, note, with More or without. actionsOf: CookieJarPolicy.ACTIONS.
-function casesFor(actionsOf) {
+function casesFor(actionsOf, tomorrow) {
   const cases = [];
-  const tomorrow = Date.now() + 26 * 3600000;
   for (const key of REASONS) {
     const [reason, flavour] = key.split(':');
     const structural = flavour === 'structural';
@@ -197,12 +196,12 @@ function check(m, c, inactive) {
 }
 
 // The whole matrix, once with the rows active and once with Apply automatically off.
-async function sweep(popup, actionsOf, inactive, failures) {
+async function sweep(popup, actionsOf, tomorrow, inactive, failures) {
   await ctx.sw.evaluate(async (off) => {
     const { preferences } = await chrome.storage.sync.get('preferences');
     await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), autoApply: !off } });
   }, inactive);
-  const cases = casesFor(actionsOf);
+  const cases = casesFor(actionsOf, tomorrow);
   const started = Date.now();
   for (const c of cases) {
     await ctx.sw.evaluate((s) => { self.__fitStatus = s; }, c.status);
@@ -243,9 +242,29 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
   await popup.setViewportSize({ width: WIDTH, height: HEIGHT });
   await popup.waitForSelector('#statusRows .status-row');
 
+  // Every timed reason ends at the end, in the next 8 days and not today, whose clock text
+  // ("Wed 14:32", CookieJarStatus.clock) is the widest in the status text's own font: the
+  // weekday and the digits change width, so any other end could pass on one day and fail on
+  // another. This is the worst case of every end a timed reason can show on another day.
+  const tomorrow = await popup.evaluate(() => {
+    const context = document.createElement('canvas').getContext('2d');
+    const style = getComputedStyle(document.querySelector('.status-text'));
+    context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const now = Date.now();
+    const start = Math.ceil(now / 60000) * 60000;
+    let widest = { width: -1, at: 0 };
+    for (let minute = 0; minute < 8 * 24 * 60; minute++) {
+      const at = start + minute * 60000;
+      if (new Date(at).toDateString() === new Date(now).toDateString()) continue;
+      const width = context.measureText(CookieJarStatus.clock(at, now)).width;
+      if (width > widest.width) widest = { width, at };
+    }
+    return widest.at;
+  });
+  console.log(`popup-fit: timed reasons end ${new Date(tomorrow).toString()}`);
   const failures = [];
-  await sweep(popup, actionsOf, false, failures);
-  await sweep(popup, actionsOf, true, failures);
+  await sweep(popup, actionsOf, tomorrow, false, failures);
+  await sweep(popup, actionsOf, tomorrow, true, failures);
   for (const e of errors) failures.push(`popup error: ${e}`);
   // The failures by kind first (their numbers stripped), then each.
   const kinds = new Map();

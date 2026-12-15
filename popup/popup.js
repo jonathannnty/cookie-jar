@@ -338,7 +338,7 @@ function renderStatus() {
     text.nodes[0].className = 'status-text';
     const buttons = view.actions.map((action) => {
       const className = MAIN_ACTIONS.has(action) ? 'status-action status-action--main' : 'status-action';
-      const button = make('button', { type: 'button', className, textContent: CookieJarStatus.actionLabel(action) });
+      const button = make('button', { type: 'button', className, textContent: CookieJarStatus.popupActionLabel(action) });
       button.dataset.action = action;
       button.setAttribute('aria-describedby', text.describedBy);
       button.addEventListener('click', () => runAction(action, view.reason));
