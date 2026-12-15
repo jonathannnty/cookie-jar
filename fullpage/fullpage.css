@@ -198,6 +198,44 @@ body {
   color: #8e725a;
 }
 
+/* ─── THIS SITE (spec 5.4) ───────────────────── */
+/* The tab the full page came from, in the cards' look: its text is .card-body's, its
+   buttons .cust-add-btn. Hidden as the panels are when there is no ?from=; then the intro
+   keeps the first card's room above it. */
+.site-card.fp-hidden { display: none; }
+.site-card.fp-hidden + .info-card { margin-top: 24px; }
+/* A site of 63 characters wraps, in the heading and in a line, and so does a long button
+   label: nothing reaches past the card. */
+.site-heading { overflow-wrap: anywhere; }
+.site-lines {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.site-lines + .site-subheading,
+.site-lines + .site-lines { margin-top: 14px; }
+.site-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.site-text { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
+.site-line .site-action {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* "Your settings", as the Customize view's section titles. */
+.site-subheading {
+  font-size: clamp(13px, 1.3vw, 17px);
+  font-weight: 700;
+  color: #8e725a;
+  margin-bottom: 6px;
+}
+
 /* Safe vs Unsafe two-column */
 .card-two-col {
   display: flex;
@@ -549,6 +587,64 @@ body {
 .fp-preview-area { font-size: clamp(11px, 1vw, 13px); font-weight: 600; color: #8e725a; margin-top: 4px; }
 .fp-preview-list { margin: 0; padding-left: 18px; font-size: clamp(10px, 0.9vw, 12px); color: #665747; line-height: 1.5; }
 .fp-preview-matches { font-size: clamp(9px, 0.85vw, 11px); color: #8e725a; }
+
+/* ─── QUESTION (popup/ask.js) ────────────────── */
+/* This site's question, a modal <dialog> in the top layer, in the Settings modal's look:
+   its card is a .fp-settings-modal, which clips its inked edge as the Settings modal does.
+   The dialog is only the frame round the card, its padding the room for that edge. The
+   reset's margin: 0 would undo the browser's centring, so it is set again, and the
+   dialog's own border and background go. Its display and overflow stay the browser's: it
+   hides when closed, and a question taller than the window scrolls in it, whole, its
+   answers never cut off. Scrolling in it or over its backdrop does not scroll the page. */
+.fp-ask {
+  margin: auto;
+  padding: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+.fp-ask:modal { overscroll-behavior: contain; }
+.fp-ask::backdrop {
+  background: rgba(91, 74, 56, 0.40);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.fp-ask-card {
+  width: 34rem;
+  max-width: 100%;
+  max-height: none;
+  gap: 18px;
+}
+.fp-ask-text {
+  font-size: clamp(13px, 1.2vw, 16px);
+  font-weight: 500;
+  line-height: 1.5;
+  color: #665747;
+  overflow-wrap: anywhere;
+}
+/* Its answers in the Settings modal's buttons: the main one as Import is (.cust-add-btn),
+   the others as Cancel is (.fp-io-btn). A long label wraps. */
+.fp-ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.fp-ask-buttons .btn {
+  max-width: 100%;
+  border-radius: 10px;
+  padding: 7px 16px;
+  font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
+  font-size: clamp(11px, 1vw, 13px);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background 0.15s, border-color 0.15s;
+}
+.fp-ask-buttons .btn-save { background: #665747; border: 1.5px solid #665747; color: #f4d6be; font-weight: 600; }
+.fp-ask-buttons .btn-save:hover { background: #4e3f30; border-color: #4e3f30; }
+.fp-ask-buttons .btn-cancel { background: rgba(102,87,71,0.1); border: 1.5px solid rgba(102,87,71,0.25); color: #665747; font-weight: 500; }
+.fp-ask-buttons .btn-cancel:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
 /* ─── STATS PANEL ────────────────────────────── */
 .stats-panel {

@@ -86,6 +86,20 @@ test("Run on local sites, Turn on and the banners' Turn on write what the popup'
   assert.deepEqual(noPage.h.sent, []);
 });
 
+// The full page's This site view has no status for a closed or incognito tab, or one it
+// could not read (task-8-additions item 1).
+test('Resume with no status resolves false and sends nothing', async () => {
+  const { h, actions } = harness({ status: null, replies: { RESUME_SITE: { ok: true } } });
+  assert.equal(await actions.resume(), false);
+  assert.deepEqual(h.log, []);
+});
+
+test('Choose again with no status resolves false, and sends and asks nothing', async () => {
+  const { h, actions } = harness({ status: null, replies: { CHOOSE_AGAIN: { ok: true }, RELOAD_TAB: { ok: true } }, answer: 'reload' });
+  assert.equal(await actions['choose-again'](), false);
+  assert.deepEqual(h.log, []);
+});
+
 test('Choose again sends CHOOSE_AGAIN, asks whether to reload, and reloads only on Reload page', async () => {
   const question = 'Banners on zara.com are left to you now. Reload the page to answer its banner yourself.';
   const answers = [{ label: 'Reload page', value: 'reload', main: true }, { label: 'Done', value: 'done' }];

@@ -172,6 +172,26 @@ test('forSite: every note in full, with Choose again on the answered note', () =
   assert.equal(none.notes[0].action, null);
 });
 
+// task-8-additions item 3: a reply missing actions or notes is read as having none.
+test('forSite: a reply without actions or notes draws its reasons, and Keep paused and Something broken? never show', () => {
+  const s = status(['auto-redirect-loop']);
+  s.actions.push({ reason: 'auto-redirect-loop', action: 'something-broken' });
+  assert.deepEqual(s.actions.map((a) => a.action), ['keep-paused', 'turn-back-on', 'clear-and-reload', 'something-broken']);
+  const v = site(s);
+  assert.deepEqual(labels(v.reasons[0]), ['Turn back on', "Clear this site's cookies and reload (signs you out)"]);
+
+  const bare = status(['paused-by-you', 'auto-redirect-loop']);
+  delete bare.actions;
+  delete bare.notes;
+  const b = site(bare, SETTINGS);
+  assert.deepEqual(JSON.parse(JSON.stringify(b.reasons)), [
+    { reason: 'paused-by-you', text: 'Paused on zara.com', actions: [] },
+    { reason: 'auto-redirect-loop', text: 'This site broke while Cookie Jar was on: site kept redirecting', actions: [] },
+  ]);
+  assert.deepEqual(Array.from(b.notes), []);
+  assert.equal(b.settings.length, 2);
+});
+
 test('forSite: with no status, only Your settings', () => {
   const v = site(null, SETTINGS);
   assert.equal(v.site, null);

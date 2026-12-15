@@ -63,6 +63,16 @@
 <main class="main" id="mainContent">
   <div class="info-column">
 
+    <!-- This site: the tab the full page came from (?from=), where More opens it (spec 5.4).
+         Hidden as the panels are; fullpage.js shows it only with a from, and draws it. -->
+    <div class="info-card site-card fp-hidden" id="siteCard">
+      <h2 class="card-title site-heading" id="siteHeading" tabindex="-1">This site</h2>
+      <p class="card-body site-message" id="siteMessage" hidden></p>
+      <div class="card-body site-view" id="siteView"></div>
+      <!-- What a button did. A live region: rendered while empty, so that what it says is announced. -->
+      <p class="card-body site-result" id="siteResult" role="status"></p>
+    </div>
+
     <!-- Intro card -->
     <div class="info-card">
       <h1 class="card-title">Tailor your cookies!</h1>
@@ -343,6 +353,16 @@
   </div>
 </div>
 
+<!-- ══ QUESTION ════════════════════════════════════════ -->
+<!-- The page's questions (popup/ask.js): This site's Choose again asks whether to reload.
+     A modal dialog in the Settings modal's look; ask.js fills it, every string as text. -->
+<dialog class="fp-ask" id="askSheet" aria-labelledby="askText">
+  <div class="fp-settings-modal fp-ask-card">
+    <p class="fp-ask-text" id="askText"></p>
+    <div class="fp-ask-buttons" id="askButtons"></div>
+  </div>
+</dialog>
+
 <footer class="site-footer">
   <span>© 2026 Snickerdoodles</span>
   <span class="footer-sep">|</span>
@@ -484,6 +504,7 @@
 <script src="../utils/settings.js"></script>
 <script src="../vendor/tldts/tldts.bundle.js"></script>
 <script src="../utils/site.js"></script>
+<script src="../utils/policy.js"></script>
 <script src="../utils/cookie-rules.js"></script>
 <script src="../utils/settings-file.js"></script>
 <script src="../utils/settings-file-ui.js"></script>
@@ -491,6 +512,10 @@
 <script src="../utils/stats.js"></script>
 <script src="../utils/status-copy.js"></script>
 <script src="../utils/report.js"></script>
+<script src="../utils/status-view.js"></script>
+<script src="../utils/site-view.js"></script>
+<script src="../utils/status-actions.js"></script>
+<script src="../popup/ask.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>

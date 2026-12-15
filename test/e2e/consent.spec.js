@@ -4,7 +4,8 @@
 // panel and the site's own "Manage cookies" button stay as the site made them, paused or not.
 // Where it rejected a banner, the popup says so and offers "Choose again on this site": only
 // that click deletes the site's consent cookies (never its localStorage) and leaves the
-// site's banners to the person, and a reload waits for the person's click. The popup is
+// site's banners to the person, and a reload waits for the person's click. The full page's
+// This site card offers the same Choose again, and asks in its own modal. The popup is
 // opened as a page in an inactive tab of the window, so its active tab is the scenario's page.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -154,6 +155,99 @@ test('undo-reject: Cookie Jar rejects the banner and the video stays blocked; af
   assert.equal(await bannersOn(page), 0, 'no banner on the next load');
   assert.equal(await playerOf(page), 'playing', 'the video plays on the next load');
   assert.deepEqual(await cookieNames(page), ['cc_cookie'], 'Cookie Jar keeps the consent cookie');
+});
+
+// The full page as More opens it from the tab (?from=<tabId>&panel=site): a new active tab
+// in that tab's window.
+async function openSiteView(t, tabId) {
+  const url = `chrome-extension://${ctx.extensionId}/fullpage/fullpage.html?from=${tabId}&panel=site`;
+  const opened = ctx.context.waitForEvent('page', { predicate: (p) => p.url() === url });
+  await ctx.sw.evaluate(async ({ u, id }) => {
+    const { windowId } = await chrome.tabs.get(id);
+    await chrome.tabs.create({ url: u, windowId, active: true });
+  }, { u: url, id: tabId });
+  const page = await opened;
+  t.after(() => page.close());
+  page.setDefaultTimeout(10000);
+  await page.waitForLoadState();
+  return page;
+}
+
+// The This site card's reason lines and notes, each as its text and its buttons' labels,
+// once they are exactly these.
+async function waitForCard(full, reasons, notes) {
+  const read = () => full.evaluate(() => {
+    const view = document.getElementById('siteView');
+    const lines = (list) => [...(list ? list.querySelectorAll(':scope > li.site-line') : [])]
+      .map((li) => [li.querySelector('.site-text').textContent, [...li.querySelectorAll('button.site-action')].map((b) => b.textContent)]);
+    return { reasons: lines(view.querySelector(':scope > ul.site-lines:not(.site-settings, .site-notes)')), notes: lines(view.querySelector(':scope > ul.site-notes')) };
+  });
+  const expected = JSON.stringify({ reasons, notes });
+  const deadline = Date.now() + 10 * SEC;
+  for (;;) {
+    const shown = await read();
+    if (JSON.stringify(shown) === expected) return;
+    if (Date.now() >= deadline) throw new Error(`The card shows ${JSON.stringify(shown)}, not ${expected}`);
+    await sleep(100);
+  }
+}
+
+test("fullpage-site-choose-again: on This site, Choose again leaves the banners to the person and asks, in the full page's modal, whether to reload; Escape reloads nothing, Reload page reloads the tab", { timeout: 150000 }, async (t) => {
+  const cookiesGo = () => ctx.context.clearCookies({ domain: /(^|\.)lecture\.test$/ });
+  t.after(() => Promise.all([turnBackOn('lecture.test'), cookiesGo()]));
+  // undo-reject's start, with no choice an earlier scenario left: Cookie Jar rejects the banner.
+  await Promise.all([turnBackOn('lecture.test'), cookiesGo()]);
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url('lecture.test', '/consent/video.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  assert.deepEqual(await engineOf(tabId), ['done', 'cookieconsent3']);
+  const record = await answeredOf('lecture.test');
+  assert.equal(record?.platform, 'cookieconsent3');
+
+  // This site shows the answered note, with Choose again.
+  const full = await openSiteView(t, tabId);
+  const noteOf = (at) => full.evaluate((time) => CookieJarStatus.noteText({ kind: 'answered', at: time }), at);
+  await waitForCard(full, [['Active here', []]], [[await noteOf(record.at), ['Choose again on this site']]]);
+  assert.equal(await full.locator('#siteHeading').textContent(), 'This site: lecture.test');
+  const chooseAgain = full.locator('#siteView .site-notes .site-action');
+
+  // Choose again: the banners are left to the person on the site, and the full page's own
+  // modal asks whether to reload.
+  await page.evaluate(() => { window.__loaded = 'before'; });
+  await chooseAgain.click();
+  assert.deepEqual(await askOf(full), ['Banners on lecture.test are left to you now. Reload the page to answer its banner yourself.', 'Reload page', 'Done']);
+  assert.deepEqual(await full.evaluate(() => {
+    const sheet = document.getElementById('askSheet');
+    return [sheet.matches(':modal'), Boolean(sheet.querySelector('.fp-settings-modal'))];
+  }), [true, true], "a modal dialog, in the Settings modal's look");
+  assert.deepEqual(await bannersOffSites(), ['lecture.test']);
+
+  // Escape closes it, and nothing reloads. The note has gone, and Choose again with it;
+  // focus is on the card's heading.
+  await full.keyboard.press('Escape');
+  await full.locator('#askSheet').waitFor({ state: 'hidden' });
+  await waitForCard(full, [['Banners left to you on this site', ['Turn back on']]], [[NO_BANNER_BACK, []]]);
+  await full.waitForFunction(() => document.activeElement?.id === 'siteHeading');
+  await sleep(SEC);
+  assert.equal(await page.evaluate(() => window.__loaded), 'before', 'Escape reloads nothing');
+  assert.deepEqual(await bannersOffSites(), ['lecture.test'], 'the banners stay left to the person');
+
+  // Again, with Reload page: turned back on, the page loads and Cookie Jar answers its banner again.
+  await turnBackOn('lecture.test');
+  await page.bringToFront();
+  await reload(page, tabId);
+  assert.deepEqual(await engineOf(tabId), ['done', 'cookieconsent3']);
+  const again = await answeredOf('lecture.test');
+  await full.bringToFront();
+  await waitForCard(full, [['Active here', []]], [[await noteOf(again.at), ['Choose again on this site']]]);
+  await page.evaluate(() => { window.__loaded = 'before'; });
+  await chooseAgain.click();
+  await askOf(full);
+  const loaded = page.waitForEvent('load');
+  await answer(full, 'Reload page');
+  await loaded;
+  assert.equal(await page.evaluate(() => window.__loaded), undefined, 'Reload page reloads the tab');
 });
 
 test('undo-reject-done: [Done] after Choose again closes the question and reloads nothing; the banner comes back on the next load', { timeout: 120000 }, async (t) => {

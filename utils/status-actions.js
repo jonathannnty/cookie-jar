@@ -9,12 +9,16 @@ const CookieJarActions = (() => {
   // no toast (Choose again asks its own question; Keep paused, the popup's, writes nothing).
   const QUIET = 'quiet';
 
-  // send(msg): the worker's reply or undefined. tabId(): the tab's id or null. status():
-  // {site, url, incognito} or null. save(change): resolves true once stored. ask(text,
-  // answers): the chosen value or null. beforeAsk(): runs before Choose again's question.
+  // send(msg): resolves with the worker's reply, or undefined when the worker does not
+  // answer or the send throws. tabId(): the tab's id or null. status(): {site, url,
+  // incognito} or null (the full page's This site view has none for a closed or incognito
+  // tab, or one it could not read). save(change): resolves true once stored, false when
+  // the write fails. send and save never reject: each page's own wraps its call so
+  // (popup.js's bg and saved; the full page's This site section). ask(text, answers): the
+  // chosen value or null. beforeAsk(): runs before Choose again's question.
   // Each action takes the reason of the row its button is on and resolves true when it did
   // what it says, false when it did not (a write that failed, a message refused or
-  // unanswered), or QUIET.
+  // unanswered, or no status to act on), or QUIET.
   function create({ send, tabId, status, save, ask, beforeAsk }) {
     // An action's message, which did what it says when the worker answers {ok: true}.
     const sent = async (msg) => Boolean((await send(msg))?.ok);
@@ -23,8 +27,10 @@ const CookieJarActions = (() => {
     return {
       // Ends the snooze in every tab.
       'resume-now': () => sent({ type: 'UNSNOOZE' }),
-      'resume': () => {
-        const { site, incognito } = status();
+      'resume': async () => {
+        const current = status();
+        if (!current) return false;
+        const { site, incognito } = current;
         return sent({ type: 'RESUME_SITE', tabId: tabId(), site, incognito });
       },
       'turn-back-on': turnBackOn,
@@ -54,7 +60,9 @@ const CookieJarActions = (() => {
       // (CHOOSE_AGAIN). Then it offers a reload, so the site's own banner comes back, and
       // reloads only on that click. Its question says what changed, so no toast follows.
       'choose-again': async () => {
-        const { site } = status();
+        const current = status();
+        if (!current) return false;
+        const { site } = current;
         const reply = await send({ type: 'CHOOSE_AGAIN', site, tabId: tabId() });
         if (!reply?.ok) return false;
         if (beforeAsk) beforeAsk();

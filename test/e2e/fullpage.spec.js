@@ -9,12 +9,15 @@
 // shows success. A typed pattern is written at Add pattern, after its preview. Options shows
 // the categories Cookie Jar always keeps as "Always kept". The full page lists the paused
 // sites with their reason, source and expiry, and Resume ends each (F4); "Forget Cookie
-// Jar's history" asks first and keeps only the person's own choices (H10). Pages open as tabs.
+// Jar's history" asks first and keeps only the person's own choices (H10). Opened from a
+// tab, Home's first card is This site (spec 5.4): every reason there with all its buttons,
+// Your settings and every note, following the tab; of an incognito tab it shows and asks
+// nothing (H3, H8). Pages open as tabs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from './server.js';
-import { prepareExtension, launch, tabIdOf } from './harness.js';
+import { prepareExtension, launch, tabIdOf, waitForState } from './harness.js';
 
 const ROW_IDS = ['fp-tog-banners', 'fp-tog-trackers', 'fp-tog-functional'];
 const ROW_LABELS = ['Auto-reject banners', 'Block trackers & ads', 'Keep site preferences'];
@@ -106,9 +109,9 @@ async function openExtensionPage(t, path) {
 }
 
 // The full page as the popup opens it from a tab (?from=<tabId>): a new active tab in
-// that tab's window.
-async function openFullPageFrom(t, fromTabId) {
-  const url = `chrome-extension://${ctx.extensionId}/fullpage/fullpage.html?from=${fromTabId}`;
+// that tab's window. query: the rest of the URL's query (&panel=site, as More opens it).
+async function openFullPageFrom(t, fromTabId, query = '') {
+  const url = `chrome-extension://${ctx.extensionId}/fullpage/fullpage.html?from=${fromTabId}${query}`;
   const opened = ctx.context.waitForEvent('page', { predicate: (p) => p.url() === url });
   const { windowId } = await tabOf(fromTabId);
   await ctx.sw.evaluate(({ u, w }) => chrome.tabs.create({ url: u, windowId: w, active: true }), { u: url, w: windowId });
@@ -974,4 +977,364 @@ test('forget-history: Forget asks first and says what it cleared and kept; all s
     }, { stats: undefined, incognitoStats: undefined, diagnostics: undefined, autoPauses: undefined, breakage: undefined }, `after ${wait} ms`);
   }
   assert.ok((await pausedSites()).includes('kept.test'), 'the person\'s own pause remains');
+});
+
+// ── This site (spec 5.4; stories H3, H8) ──────────────
+
+const BANNERS_OFF = 'Banners left to you on all sites';
+const TRACKERS_OFF = 'Trackers are not deleted on any site (your settings)';
+const CLOSED = 'The tab you came from is closed.';
+const INCOGNITO = "The tab you came from is in an incognito window. What Cookie Jar does there shows only in that window's popup.";
+const UNREAD = 'This site could not be read. Try again.';
+const CLEAR = "Clear this site's cookies and reload (signs you out)";
+// A site of 63 characters.
+const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
+
+// The full page as More opens it: from the tab, at This site.
+const openSiteView = (t, fromTabId) => openFullPageFrom(t, fromTabId, '&panel=site');
+// A message from the popup, handled in the worker.
+const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
+// The preferences in force, with over in place of their own fields.
+const setPrefs = (over) => ctx.sw.evaluate(async (o) => {
+  const { preferences } = await chrome.storage.sync.get('preferences');
+  await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), ...o } });
+}, over);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// path on host in a new tab, once content.js has reported its top document.
+async function openWebPage(t, host, path = '/plain.html') {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url(host, path));
+  const tabId = await tabIdOf(ctx.sw, page);
+  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true);
+  return { page, tabId };
+}
+
+// The regular store's automatic pauses, by site and kind, as the worker reads them.
+const autoPausesOf = () => ctx.sw.evaluate(() => CJBreakage.autoPauses(false));
+// An automatic pause of site for reason, from a second ago for a week, stored as CJBreakage
+// stores one (as popup.spec.js's autoPause does); resolves once the worker reads it.
+// RESUME_SITE ends it.
+async function autoPause(site, reason) {
+  const kind = ['auto-reloads', 'auto-redirect-loop'].includes(reason) ? 'standDown' : 'banners';
+  await ctx.sw.evaluate(async ([s, r, k]) => {
+    const now = CJState.now();
+    const { autoPauses = {} } = await chrome.storage.local.get('autoPauses');
+    await chrome.storage.local.set({ autoPauses: { ...autoPauses, [s]: { ...autoPauses[s], [k]: { reason: r, since: now - 1000, until: now + 7 * 86400000 } } } });
+  }, [site, reason, kind]);
+  await until(`${site}'s automatic pause is read`, async () => Boolean((await autoPausesOf())[site]?.[kind]));
+}
+
+// The sites the tab's frames show, other than its own host, sorted.
+const frameSites = (tabId, host) => ctx.sw.evaluate(async ([id, h]) => (await chrome.webNavigation.getAllFrames({ tabId: id }))
+  .map((frame) => new URL(frame.url).hostname).filter((name) => name !== h).sort(), [tabId, host]);
+
+// From now on the worker notes the tab of each GET_SITE_STATUS it gets (statusAsks), and,
+// with answer false, gives it no answer, as a handler that fails does. handleAsUsual()
+// undoes it.
+const watchSiteStatus = ({ answer = true } = {}) => ctx.sw.evaluate((ans) => {
+  self.__realHandle = self.__realHandle || CJMessages.handle;
+  const real = self.__realHandle;
+  self.__statusAsks = [];
+  CJMessages.handle = (msg, sender) => {
+    if (!msg || msg.type !== 'GET_SITE_STATUS') return real(msg, sender);
+    self.__statusAsks.push(msg.tabId);
+    return ans ? real(msg, sender) : Promise.resolve(undefined);
+  };
+}, answer);
+const statusAsks = () => ctx.sw.evaluate(() => self.__statusAsks || []);
+const handleAsUsual = () => ctx.sw.evaluate(() => {
+  if (self.__realHandle) CJMessages.handle = self.__realHandle;
+  delete self.__realHandle;
+  delete self.__statusAsks;
+});
+
+// The This site card as it shows: its heading; its message ('' while hidden); its lists of
+// lines (the reasons, Your settings' lines and the notes), each line as its text and its
+// buttons' labels; and Your settings' heading, null when it does not show.
+const siteCardOf = (page) => page.evaluate(() => {
+  const view = document.getElementById('siteView');
+  const lines = (list) => [...(list ? list.querySelectorAll(':scope > li.site-line') : [])]
+    .map((li) => [li.querySelector('.site-text').textContent, [...li.querySelectorAll('button.site-action')].map((b) => b.textContent)]);
+  const message = document.getElementById('siteMessage');
+  return {
+    heading: document.getElementById('siteHeading').textContent,
+    message: message.hidden ? '' : message.textContent,
+    reasons: lines(view.querySelector(':scope > ul.site-lines:not(.site-settings, .site-notes)')),
+    yourSettings: view.querySelector(':scope > h3.site-subheading')?.textContent ?? null,
+    settings: lines(view.querySelector(':scope > ul.site-settings')),
+    notes: lines(view.querySelector(':scope > ul.site-notes')),
+  };
+});
+
+// Resolves with the card (siteCardOf) once check(card) is true; after timeout ms, an error
+// naming what, with the card as it showed.
+async function untilCard(page, what, check, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const card = await siteCardOf(page);
+    if (check(card)) return card;
+    if (Date.now() >= deadline) throw new Error(`Timed out after ${timeout} ms waiting until ${what}; the card shows ${JSON.stringify(card)}`);
+    await sleep(50);
+  }
+}
+
+// The card's buttons, each by its key and its label, and those not described by their
+// line's text.
+const buttonsOf = (page) => page.evaluate(() => {
+  const buttons = [...document.querySelectorAll('#siteView button.site-action')];
+  return {
+    keys: buttons.map((b) => [b.dataset.key, b.textContent]),
+    undescribed: buttons.filter((b) => !b.getAttribute('aria-describedby')
+      || document.getElementById(b.getAttribute('aria-describedby')) !== b.closest('li.site-line').querySelector('.site-text')).map((b) => b.textContent),
+  };
+});
+
+// The result line's text, once it is text.
+const waitForResult = (page, text) => page.waitForFunction((expected) => document.getElementById('siteResult').textContent === expected, text);
+
+test('fullpage-site-shows: opened from a tab, This site is Home\'s first card, with every reason and all its buttons, Your settings, and every note; panel=site focuses its heading', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume(['loop.test', LONG]), resetPrefs()]));
+  await setPrefs({ autoApply: false, autoConsent: { enabled: false } });
+  // Paused by the person, and automatically for a redirect loop; its frames show two other sites.
+  const { tabId } = await openWebPage(t, 'loop.test', '/spread.html');
+  await until('both frames show', async () => same(await frameSites(tabId, 'loop.test'), ['ads.test', 'tracker.test']));
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  await autoPause('loop.test', 'auto-redirect-loop');
+
+  const page = await openSiteView(t, tabId);
+  const card = await untilCard(page, 'the card shows loop.test', (c) => c.heading === 'This site: loop.test' && c.notes.length === 1);
+  const note = card.notes[0][0];
+  assert.deepEqual(note.replace(/^Also holding: /, '').split(', ').sort(), ['ads.test', 'tracker.test'], note);
+  assert.deepEqual(card, {
+    heading: 'This site: loop.test',
+    message: '',
+    reasons: [
+      ['Paused on loop.test', ['Resume']],
+      ['This site broke while Cookie Jar was on: site kept redirecting', ['Turn back on', CLEAR]],
+    ],
+    yourSettings: 'Your settings',
+    settings: [[BANNERS_OFF, ['Turn on']], [TRACKERS_OFF, ['Turn on']]],
+    notes: [[note, []]],
+  });
+  assert.deepEqual(await buttonsOf(page), {
+    keys: [['paused-by-you:resume', 'Resume'], ['auto-redirect-loop:turn-back-on', 'Turn back on'], ['auto-redirect-loop:clear-and-reload', CLEAR],
+      ['banners-off-by-you:banners-on', 'Turn on'], ['cookies-off-by-you:turn-on', 'Turn on']],
+    undescribed: [],
+  });
+  // Home's first card, shown, with focus on its heading.
+  assert.deepEqual(await page.evaluate(() => ({
+    first: document.querySelector('.info-column').firstElementChild.id,
+    home: !document.querySelector('.main-wrapper').classList.contains('fp-hidden'),
+    shown: document.getElementById('siteCard').getClientRects().length > 0,
+    focused: document.activeElement.id,
+  })), { first: 'siteCard', home: true, shown: true, focused: 'siteHeading' });
+
+  // A site of 63 characters, at 400 px wide: the heading wraps, and nothing in the card
+  // reaches past its right edge.
+  const { tabId: longTab } = await openWebPage(t, LONG, '/spread.html');
+  await until('both frames show', async () => same(await frameSites(longTab, LONG), ['ads.test', 'tracker.test']));
+  await asPopup({ type: 'PAUSE_SITE', tabId: longTab });
+  await autoPause(LONG, 'auto-redirect-loop');
+  const long = await openSiteView(t, longTab);
+  await long.setViewportSize({ width: 400, height: 900 });
+  await untilCard(long, `the card shows ${LONG}`, (c) => c.heading === `This site: ${LONG}` && c.reasons.length === 2 && c.notes.length === 1);
+  const fit = await long.evaluate(() => {
+    const card = document.getElementById('siteCard');
+    const right = card.getBoundingClientRect().right;
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById('siteHeading'));
+    const headingLines = new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size;
+    const past = [...card.querySelectorAll('*')].filter((el) => el.getBoundingClientRect().right > right + 0.5).map((el) => el.id || el.className);
+    const texts = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      range.selectNodeContents(node);
+      if ([...range.getClientRects()].some((box) => box.right > right + 0.5)) past.push(`"${node.textContent.slice(0, 30)}"`);
+    }
+    return { headingLines, past };
+  });
+  assert.ok(fit.headingLines > 1, `the heading is on ${fit.headingLines} line`);
+  assert.deepEqual(fit.past, [], 'nothing reaches past the card');
+});
+
+test("fullpage-site-actions: Clear this site's cookies signs the site out and reloads its tab, and Resume ends the pauses; the card says what still applies", { timeout: 90000 }, async (t) => {
+  t.after(() => resume(['loop.test']));
+  const { page: site, tabId } = await openWebPage(t, 'loop.test');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  await autoPause('loop.test', 'auto-redirect-loop');
+  // The site's sign-in, as its own page sets it; Cookie Jar keeps it while the site is paused.
+  await site.evaluate(() => {
+    document.cookie = 'session=signed-in; path=/; max-age=3600';
+    window.__loaded = 'before';
+  });
+  const page = await openSiteView(t, tabId);
+  await untilCard(page, 'both reasons show', (c) => c.reasons.length === 2);
+
+  const reloaded = site.waitForEvent('load');
+  await page.locator('#siteCard').getByRole('button', { name: CLEAR }).click();
+  await reloaded;
+  assert.equal(await site.evaluate(() => window.__loaded), undefined, 'the tab reloaded');
+  assert.equal(await site.evaluate(() => document.cookie), '', 'the site is signed out');
+  await waitForResult(page, 'Done. Still applies: Paused on loop.test; This site broke while Cookie Jar was on: site kept redirecting');
+  assert.ok((await autoPausesOf())['loop.test']?.standDown, 'the automatic pause stays');
+
+  await page.locator('#siteCard').getByRole('button', { name: 'Resume' }).click();
+  await waitForResult(page, 'Done.');
+  await untilCard(page, 'Active here shows', (c) => same(c.reasons, [['Active here', []]]));
+  assert.equal((await pausedSites()).includes('loop.test'), false, 'the person\'s pause is gone');
+  assert.equal((await autoPausesOf())['loop.test'], undefined, 'the automatic pause is gone');
+});
+
+test("fullpage-site-settings: each Turn on writes what the popup's switch, or its Turn on, writes", { timeout: 90000 }, async (t) => {
+  t.after(resetPrefs);
+  await setPrefs({ autoApply: false, autoConsent: { enabled: false } });
+  const { tabId } = await openWebPage(t, 'settings.test');
+  const page = await openSiteView(t, tabId);
+  await untilCard(page, 'both settings lines show', (c) => same(c.settings, [[BANNERS_OFF, ['Turn on']], [TRACKERS_OFF, ['Turn on']]]));
+  const turnOn = (text) => page.locator('#siteView .site-settings .site-line', { hasText: text }).getByRole('button', { name: 'Turn on' });
+
+  // The banners line's: what the banners switch writes.
+  await turnOn(BANNERS_OFF).click();
+  await until('auto-reject is on', async () => (await readSync('preferences')).autoConsent.enabled === true);
+  await waitForResult(page, 'Done.');
+  await untilCard(page, 'the banners line goes', (c) => same(c.settings, [[TRACKERS_OFF, ['Turn on']]]));
+
+  // The trackers line's, with Apply automatically off: it turns that on, as the popup's Turn on does.
+  await turnOn(TRACKERS_OFF).click();
+  await until('Apply automatically is on', async () => (await readSync('preferences')).autoApply === true);
+  await untilCard(page, 'Your settings goes', (c) => c.yourSettings === null && c.settings.length === 0);
+
+  // With Apply automatically on and the trackers row off: what the trackers switch writes.
+  await page.evaluate(() => CookieJarSettings.write('sync', 'preferences', (prefs) => CookieJarRows.withChange('trackers', false, prefs)));
+  await untilCard(page, 'the trackers line shows again', (c) => same(c.settings, [[TRACKERS_OFF, ['Turn on']]]));
+  await turnOn(TRACKERS_OFF).click();
+  await until('the trackers row is on', () => page.evaluate(async () => CookieJarRows.stateOf('trackers', await CookieJarSettings.read('sync', 'preferences')) === 'on'));
+  assert.equal((await readSync('preferences')).autoApply, true);
+
+  // A write that fails says so, and writes nothing.
+  await setPrefs({ autoConsent: { enabled: false } });
+  await untilCard(page, 'the banners line shows again', (c) => same(c.settings, [[BANNERS_OFF, ['Turn on']]]));
+  await failWrites(page);
+  await turnOn(BANNERS_OFF).click();
+  await waitForResult(page, NOT_SAVED);
+  assert.equal((await readSync('preferences')).autoConsent.enabled, false, 'nothing was written');
+});
+
+test('fullpage-site-states: a closed tab, an incognito tab and a page off the web show what they can, and Your settings still shows', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([handleAsUsual(), resetPrefs()]));
+  await setPrefs({ autoConsent: { enabled: false } });
+  const onlyBanners = { yourSettings: 'Your settings', settings: [[BANNERS_OFF, ['Turn on']]], notes: [] };
+
+  // Closed: the tab is gone before the full page opens.
+  const { page: gone, tabId: goneTab } = await openWebPage(t, 'closed.test');
+  await gone.close();
+  await until('the tab is gone', async () => (await tabOf(goneTab)) === null);
+  const closed = await openExtensionPage(t, `fullpage/fullpage.html?from=${goneTab}&panel=site`);
+  assert.deepEqual(await untilCard(closed, 'the card says the tab is closed', (c) => c.message === CLOSED),
+    { heading: 'This site', message: CLOSED, reasons: [], ...onlyBanners });
+
+  // Off the web: Cookie Jar does not run on the page, which names no site.
+  const tab = await ctx.sw.evaluate(() => chrome.tabs.create({ url: 'chrome://version', active: true }));
+  t.after(() => ctx.sw.evaluate((id) => chrome.tabs.remove(id).catch(() => {}), tab.id));
+  const offWeb = await openSiteView(t, tab.id);
+  assert.deepEqual(await untilCard(offWeb, 'the card shows the tab', (c) => c.heading === 'This tab'),
+    { heading: 'This tab', message: '', reasons: [["Cookie Jar doesn't run on this page", []]], ...onlyBanners });
+
+  // Incognito (Chrome reports the tab so to the full page): of the tab, only that is read;
+  // the worker is asked nothing about it, and nothing in the card names its site, a change
+  // the card follows included.
+  const { tabId: incognitoTab } = await openWebPage(t, 'incog.test');
+  await watchSiteStatus();
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(10000);
+  await page.addInitScript((id) => {
+    const get = chrome.tabs.get.bind(chrome.tabs);
+    window.__tabReads = [];
+    chrome.tabs.get = async (tabId, ...rest) => {
+      const real = await get(tabId, ...rest);
+      if (tabId !== id) return real;
+      return new Proxy({ ...real, incognito: true }, {
+        get(target, key) {
+          window.__tabReads.push(String(key));
+          return Reflect.get(target, key);
+        },
+      });
+    };
+  }, incognitoTab);
+  await page.goto(`chrome-extension://${ctx.extensionId}/fullpage/fullpage.html?from=${incognitoTab}&panel=site`);
+  assert.deepEqual(await untilCard(page, 'the card says the tab is incognito', (c) => c.message === INCOGNITO),
+    { heading: 'This site', message: INCOGNITO, reasons: [], ...onlyBanners });
+  await setPrefs({ autoApply: false });
+  await untilCard(page, 'Your settings shows both lines', (c) => c.settings.length === 2);
+  assert.equal((await page.locator('#siteCard').evaluate((el) => el.outerHTML)).includes('incog.test'), false, 'nothing names the site');
+  assert.deepEqual((await statusAsks()).filter((id) => id === incognitoTab), [], 'no GET_SITE_STATUS for the tab');
+  assert.deepEqual([...new Set((await page.evaluate(() => window.__tabReads)).filter((key) => key !== 'then'))], ['incognito'],
+    'of the tab, only incognito is read');
+});
+
+test('fullpage-site-none: the full page opened with no from shows no This site card', { timeout: 60000 }, async (t) => {
+  t.after(handleAsUsual);
+  await watchSiteStatus();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await sleep(500);
+  assert.equal(await page.locator('#siteCard').isVisible(), false);
+  assert.deepEqual(await statusAsks(), [], 'it asks about no tab');
+  // Home is as it was: its first card shown is the intro, 24 px from the top.
+  assert.deepEqual(await page.evaluate(() => {
+    const first = [...document.querySelectorAll('.info-column > .info-card')].find((el) => el.getClientRects().length);
+    return [first.querySelector('.card-title').textContent, getComputedStyle(first).marginTop];
+  }), ['Tailor your cookies!', '24px']);
+});
+
+test('fullpage-site-follows: the card follows its tab: a pause from elsewhere, a snooze that ends, the tab going to another site, and the tab closing', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume(['follow.test', 'other.test']), asPopup({ type: 'UNSNOOZE' }), resetPrefs()]));
+  await setPrefs({ autoConsent: { enabled: false } });
+  const { page: site, tabId } = await openWebPage(t, 'follow.test');
+  const page = await openSiteView(t, tabId);
+  await untilCard(page, 'the card shows follow.test', (c) => c.heading === 'This site: follow.test' && same(c.reasons, [['Active here', []]]));
+  await page.evaluate(() => { window.__notReloaded = true; });
+
+  // A pause from elsewhere (the popup's ‖ button) shows within a second.
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  await untilCard(page, 'the pause shows', (c) => same(c.reasons, [['Paused on follow.test', ['Resume']]]), 1000);
+
+  // A snooze shows, and goes at its end, 3 s on, with no reload.
+  assert.equal((await asPopup({ type: 'SNOOZE', until: Date.now() + 3000 })).ok, true);
+  await untilCard(page, 'the snooze shows', (c) => /^Snoozed everywhere until \d\d:\d\d$/.test(c.reasons[0]?.[0] ?? ''), 2000);
+  await untilCard(page, 'the snooze has gone', (c) => same(c.reasons, [['Paused on follow.test', ['Resume']]]), 8000);
+  assert.equal(await page.evaluate(() => window.__notReloaded), true, 'the full page did not reload');
+
+  // The tab goes to another site: the card shows that one, and nothing of the first.
+  await site.goto(server.url('other.test', '/plain.html'));
+  await untilCard(page, 'the card shows other.test', (c) => c.heading === 'This site: other.test' && same(c.reasons, [['Active here', []]]));
+  assert.equal((await page.locator('#siteCard').evaluate((el) => el.outerHTML)).includes('follow.test'), false, 'nothing names follow.test');
+
+  // The tab closes: the card says so, and only Your settings' buttons stay.
+  await site.close();
+  assert.deepEqual(await untilCard(page, 'the card says the tab is closed', (c) => c.message === CLOSED),
+    { heading: 'This site', message: CLOSED, reasons: [], yourSettings: 'Your settings', settings: [[BANNERS_OFF, ['Turn on']]], notes: [] });
+  assert.deepEqual(await page.locator('#siteCard .site-action').allTextContents(), ['Turn on']);
+});
+
+test('fullpage-site-no-reply: with no answer from Cookie Jar, the card says the site could not be read and keeps Your settings', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([handleAsUsual(), resume(['noreply.test']), resetPrefs()]));
+  await setPrefs({ autoConsent: { enabled: false } });
+  const { tabId } = await openWebPage(t, 'noreply.test');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const page = await openSiteView(t, tabId);
+  await untilCard(page, 'the pause shows', (c) => same(c.reasons, [['Paused on noreply.test', ['Resume']]]));
+
+  // The worker stops answering: the next draw, for a change the card follows, says the
+  // site could not be read, and no button acts on the status it showed before.
+  await watchSiteStatus({ answer: false });
+  await setPrefs({ autoApply: false });
+  const unread = { heading: 'This site', message: UNREAD, reasons: [], yourSettings: 'Your settings', settings: [[BANNERS_OFF, ['Turn on']], [TRACKERS_OFF, ['Turn on']]], notes: [] };
+  assert.deepEqual(await untilCard(page, 'the card says the site could not be read', (c) => c.message === UNREAD), unread);
+  assert.deepEqual(await page.locator('#siteCard .site-action').allTextContents(), ['Turn on', 'Turn on']);
+
+  // A full page opened while it does not answer says the same.
+  const fresh = await openSiteView(t, tabId);
+  assert.deepEqual(await untilCard(fresh, 'the card says the site could not be read', (c) => c.message === UNREAD), unread);
 });

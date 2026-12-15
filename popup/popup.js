@@ -491,19 +491,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
   renderSoon();
 });
 
-// The stored values that change what the popup shows, which it follows while open (spec
-// 5.9, finding F1): the preferences, in sync or an older install's local copy (the rows and
-// the status); snoozeUntil (the snooze row and the status); the pause lists the worker
-// reads for a site (the status): the person's pauses (CJPauses) and the automatic ones
-// (CJBreakage); and the person's banners-off sites, with those turned back on for the
-// incognito session, and Cookie Jar's answered records (CJBannersOff: the status and its
-// notes). A change to any other key renders nothing.
-// CJPolicy.INPUT_KEYS has every key a decision reads; the tab records, holds and live
-// states among them are not followed here.
-const FOLLOWED_KEYS = ['preferences', 'snoozeUntil', 'pausedSites', 'pausedDomains', 'unsyncedPauses',
-  'incognitoPauses', 'incognitoResumes', 'autoPauses', 'incognitoAutoPauses',
-  'bannersOffSites', 'unsyncedBannersOff', 'incognitoBannersOff', 'incognitoBannersOn', 'answered', 'incognitoAnswered'];
-
 // ── Snooze (every tab of this Chrome profile) ──────────
 // A menu button: 1 hour, 3 hours or until tomorrow, and Resume now while snoozed. The
 // worker keeps the snooze (SNOOZE, UNSNOOZE); the popup reads its end from storage, as
@@ -919,7 +906,8 @@ byId('btnFullPage').addEventListener('click', () => openFullPage());
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab ? tab.id : null;
   // From here on, with the tab known, a change to what the popup shows renders it again
-  // (renderSoon). A change before this shows in the render below.
-  CookieJarSettings.follow(FOLLOWED_KEYS, () => renderSoon());
+  // (renderSoon; the keys are CookieJarStatusView's, which the This site view follows too).
+  // A change before this shows in the render below.
+  CookieJarSettings.follow(CookieJarStatusView.FOLLOWED_KEYS, () => renderSoon());
   await Promise.all([renderNotices(), render()]);
 })();

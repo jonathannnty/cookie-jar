@@ -1,13 +1,15 @@
 'use strict';
 
 // Global namespace for MV3 compatibility (<script src>)
-// The popup's questions: "Only this site? Pause here instead." before a protection (Auto-
-// reject banners, Block trackers & ads) is turned off on all sites (G7), "Set every
-// category under ...?" before a mixed row changes (G2),
-// and which pane's site to pause in split view. A modal sheet (#askSheet, in the markup
-// before this script) with the question and one button for each answer, the first of
-// them focused. ask() resolves with the value of the answer chosen, or null when the
-// person leaves the question (Escape), or when another question takes its place. Focus
+// The questions of both pages that load it, the popup and the full page. The popup's:
+// "Only this site? Pause here instead." before a protection (Auto-reject banners, Block
+// trackers & ads) is turned off on all sites (G7), "Set every category under ...?" before
+// a mixed row changes (G2), and which pane's site to pause in split view. Both pages':
+// Choose again's offer to reload (CookieJarActions), from the popup's status line and the
+// full page's This site card. A modal sheet (#askSheet, in each page's markup before this
+// script, in that page's look) with the question and one button for each answer, the
+// first of them focused. ask() resolves with the value of the answer chosen, or null when
+// the person leaves the question (Escape), or when another question takes its place. Focus
 // goes back where it was when the sheet closes. Every string is set with textContent.
 const CookieJarAsk = (() => {
   const sheet = document.getElementById('askSheet');

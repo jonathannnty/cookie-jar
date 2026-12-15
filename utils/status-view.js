@@ -1,7 +1,9 @@
 'use strict';
 
 // What the popup's status area shows, from the worker's status (spec 5.1): one reason, at
-// most two buttons, at most one note, and whether More shows. Pure: popup.js draws it.
+// most two buttons, at most one note, and whether More shows; what the full page's This
+// site view lists (spec 5.4); and the stored keys both follow. Pure: popup.js and
+// CookieJarSiteView draw it.
 const CookieJarStatusView = (() => {
   const S = CookieJarStatus;
   const MAX_BUTTONS = 2;
@@ -54,7 +56,7 @@ const CookieJarStatusView = (() => {
   // What the full page's This site view lists (spec 5.4): every reason in its full words with
   // all its buttons, the settings lines, and every note. status: the worker's reply, or null
   // when there is none. settingsReasons: CookieJarPolicy.settingsReasons(prefs). opts:
-  // {handles(action): can this page run it, now, now}.
+  // {handles(action): can this page run it, now}.
   function forSite(status, settingsReasons, { handles, now }) {
     const button = (action) => ({ action, label: S.actionLabel(action) });
     const settings = settingsReasons.filter((r) => SETTINGS_LINES[r]).map((reason) => ({
@@ -63,9 +65,12 @@ const CookieJarStatusView = (() => {
     if (!status) return { site: null, reasons: [], settings, notes: [] };
 
     const shown = status.reasons.filter((r) => !S.SETTINGS_REASONS.has(r.reason));
+    // A reply with no actions or no notes has none.
+    const statusActions = status.actions || [];
+    const statusNotes = status.notes || [];
     const offered = [];
     const reasons = shown.map((r) => {
-      const actions = status.actions
+      const actions = statusActions
         .filter((a) => a.reason === r.reason && !NOT_IN_ROWS.has(a.action) && handles(a.action)
           // A button that would do what one on a row above does shows only there.
           && !offered.some((o) => o.action === a.action && S.remainingAfter(o, [r]).length === 0))
@@ -78,7 +83,7 @@ const CookieJarStatusView = (() => {
       };
     });
 
-    const notes = status.notes.filter((n) => S.noteText(n)).map((n) => ({
+    const notes = statusNotes.filter((n) => S.noteText(n)).map((n) => ({
       text: S.noteText(n),
       action: n.kind === 'answered' && handles('choose-again') ? button('choose-again') : null,
     }));
@@ -91,5 +96,19 @@ const CookieJarStatusView = (() => {
     };
   }
 
-  return { forPopup, forSite };
+  // The stored values that change what the popup and the This site view show, which each
+  // follows while open (spec 5.9, finding F1): the preferences, in sync or an older
+  // install's local copy (the rows, the settings lines and the status); snoozeUntil (the
+  // snooze row and the status); the pause lists the worker reads for a site (the status):
+  // the person's pauses (CJPauses) and the automatic ones (CJBreakage); and the person's
+  // banners-off sites, with those turned back on for the incognito session, and Cookie
+  // Jar's answered records (CJBannersOff: the status and its notes). A change to any other
+  // key draws nothing.
+  // CJPolicy.INPUT_KEYS has every key a decision reads; the tab records, holds and live
+  // states among them are not followed here.
+  const FOLLOWED_KEYS = ['preferences', 'snoozeUntil', 'pausedSites', 'pausedDomains', 'unsyncedPauses',
+    'incognitoPauses', 'incognitoResumes', 'autoPauses', 'incognitoAutoPauses',
+    'bannersOffSites', 'unsyncedBannersOff', 'incognitoBannersOff', 'incognitoBannersOn', 'answered', 'incognitoAnswered'];
+
+  return { forPopup, forSite, FOLLOWED_KEYS };
 })();
