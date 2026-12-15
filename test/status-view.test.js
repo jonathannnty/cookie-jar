@@ -127,3 +127,67 @@ test('forPopup: the end time of a snooze uses now', () => {
   s.reasons[0].until = new Date(2026, 11, 12, 14, 32).getTime();
   assert.equal(view(s).text, 'Snoozed everywhere until 14:32');
 });
+
+const site = (s, settings = [], o = {}) => V.forSite(s, settings, { handles: () => true, now: NOW, ...o });
+const labels = (r) => r.actions.map((a) => a.label);
+
+test('forSite: every reason, top first, in its full words, with all its buttons but Keep paused and Something broken?', () => {
+  const s = status(['paused-by-you', 'auto-redirect-loop', 'banners-off-by-you', 'cookies-off-by-you']);
+  const v = site(s, SETTINGS);
+  assert.equal(v.site, 'zara.com');
+  assert.deepEqual(v.reasons.map((r) => r.reason), ['paused-by-you', 'auto-redirect-loop']);
+  assert.equal(v.reasons[0].text, 'Paused on zara.com');
+  assert.deepEqual(labels(v.reasons[0]), ['Resume']);
+  assert.equal(v.reasons[1].text, 'This site broke while Cookie Jar was on: site kept redirecting');
+  assert.deepEqual(labels(v.reasons[1]), ['Turn back on', "Clear this site's cookies and reload (signs you out)"]);
+});
+
+test('forSite: a button that would do what one above it does shows only there', () => {
+  const s = status(['signin-page', 'signin-hold']);
+  s.reasons[0].structural = true;
+  s.actions = [{ reason: 'signin-page', action: 'not-signing-in' }, { reason: 'signin-hold', action: 'not-signing-in' }];
+  const v = site(s);
+  assert.deepEqual(labels(v.reasons[0]), ['Not signing in? Turn back on here']);
+  assert.deepEqual(labels(v.reasons[1]), []);
+});
+
+test('forSite: Your settings lists each settings line with Turn on', () => {
+  const v = site(status(['banners-off-by-you', 'cookies-off-by-you']), SETTINGS);
+  assert.deepEqual(JSON.parse(JSON.stringify(v.settings)), [
+    { reason: 'banners-off-by-you', text: 'Banners left to you on all sites', action: { action: 'banners-on', label: 'Turn on' } },
+    { reason: 'cookies-off-by-you', text: 'Trackers are not deleted on any site (your settings)', action: { action: 'turn-on', label: 'Turn on' } },
+  ]);
+});
+
+test('forSite: every note in full, with Choose again on the answered note', () => {
+  const four = { kind: 'also-holding', sites: ['a.com', 'b.com', 'c.com', 'd.com'] };
+  const v = site(status(['paused-by-you'], { notes: [answered, four, { kind: 'no-banner-back' }, { kind: 'nonsense' }] }));
+  assert.equal(v.notes.length, 3);
+  assert.equal(v.notes[0].text, 'Cookie Jar answered the banner here (rejected, 12 Dec)');
+  assert.deepEqual(JSON.parse(JSON.stringify(v.notes[0].action)), { action: 'choose-again', label: S.actionLabel('choose-again') });
+  assert.equal(v.notes[1].text, 'Also holding: a.com, b.com, c.com, d.com');
+  assert.equal(v.notes[1].action, null);
+  // An action the page cannot handle is left out.
+  const none = site(status(['paused-by-you'], { notes: [answered] }), [], { handles: () => false });
+  assert.equal(none.notes[0].action, null);
+});
+
+test('forSite: with no status, only Your settings', () => {
+  const v = site(null, SETTINGS);
+  assert.equal(v.site, null);
+  assert.deepEqual(Array.from(v.reasons), []);
+  assert.deepEqual(Array.from(v.notes), []);
+  assert.equal(v.settings.length, 2);
+});
+
+test('forSite: with no reason that applies, "Active here" with no button', () => {
+  for (const s of [status([]), status(['banners-off-by-you'])]) {
+    const v = site(s);
+    assert.deepEqual(JSON.parse(JSON.stringify(v.reasons)), [{ reason: 'active', text: 'Active here', actions: [] }]);
+  }
+});
+
+test('forSite: in incognito the full words keep " (this incognito session)"', () => {
+  const v = site(status(['paused-by-you'], { incognito: true }));
+  assert.equal(v.reasons[0].text, 'Paused on zara.com (this incognito session)');
+});

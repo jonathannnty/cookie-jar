@@ -72,6 +72,14 @@ const CookieJarPolicy = (() => {
     return !!(prefs.simple && prefs.simple.optional === true);
   }
 
+  // The two reasons the preferences alone give, in the policy's order (spec 5.4).
+  function settingsReasons(prefs) {
+    const out = [];
+    if (!(prefs.autoConsent && prefs.autoConsent.enabled)) out.push('banners-off-by-you');
+    if (cookiesOffByYou(prefs)) out.push('cookies-off-by-you');
+    return out;
+  }
+
   // The top site's automatic records, {standDown?, banners?}. Phase 1 stored one record,
   // {kind: 'banner', reason, since, until}: it reads as the banners one.
   function autoRecords(input) {
@@ -133,6 +141,7 @@ const CookieJarPolicy = (() => {
       || CookieJarSigninList.isProviderHost(CookieJarSite.hostOf(topUrl));
     const structuralSignin = !listedSignin && input.structuralSignin === true && !suppressed(suppress.signin, now);
 
+    const settings = settingsReasons(prefs);
     const has = {
       'needs-reload': !!(tab && tab.needsReload),
       'snoozed': lasts(input.snoozeUntil, now),
@@ -149,8 +158,8 @@ const CookieJarPolicy = (() => {
       'live-session': !!input.live && lastsOrOpen(input.live.until, now) && !suppressed(suppress.live, now),
       'presenting': !!input.presenting && lastsOrOpen(input.presenting.until, now),
       'site-banners-off-by-you': onEitherSite(input.bannersOffSites),
-      'banners-off-by-you': !(prefs.autoConsent && prefs.autoConsent.enabled),
-      'cookies-off-by-you': cookiesOffByYou(prefs),
+      'banners-off-by-you': settings.includes('banners-off-by-you'),
+      'cookies-off-by-you': settings.includes('cookies-off-by-you'),
     };
     return result(ORDER.filter((reason) => has[reason]).map((reason) => ({
       reason,
@@ -179,5 +188,5 @@ const CookieJarPolicy = (() => {
   // cookies-off-by-you sets none.
   const setsMode = (reason) => STAND_DOWN.has(reason) || BANNERS_OFF.has(reason);
 
-  return { decide, cookieHeld, setsMode, ACTIONS };
+  return { decide, cookieHeld, setsMode, settingsReasons, ACTIONS };
 })();

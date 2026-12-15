@@ -43,5 +43,53 @@ const CookieJarStatusView = (() => {
     };
   }
 
-  return { forPopup };
+  const SETTINGS_LINES = {
+    'banners-off-by-you': { text: 'Banners left to you on all sites', action: 'banners-on' },
+    'cookies-off-by-you': { text: 'Trackers are not deleted on any site (your settings)', action: 'turn-on' },
+  };
+  // Never in the full page's reason rows either: Keep paused is the popup's, and Something
+  // broken? is its own link.
+  const NOT_IN_ROWS = new Set(['keep-paused', 'something-broken']);
+
+  // What the full page's This site view lists (spec 5.4): every reason in its full words with
+  // all its buttons, the settings lines, and every note. status: the worker's reply, or null
+  // when there is none. settingsReasons: CookieJarPolicy.settingsReasons(prefs). opts:
+  // {handles(action): can this page run it, now, now}.
+  function forSite(status, settingsReasons, { handles, now }) {
+    const button = (action) => ({ action, label: S.actionLabel(action) });
+    const settings = settingsReasons.filter((r) => SETTINGS_LINES[r]).map((reason) => ({
+      reason, text: SETTINGS_LINES[reason].text, action: button(SETTINGS_LINES[reason].action),
+    }));
+    if (!status) return { site: null, reasons: [], settings, notes: [] };
+
+    const shown = status.reasons.filter((r) => !S.SETTINGS_REASONS.has(r.reason));
+    const offered = [];
+    const reasons = shown.map((r) => {
+      const actions = status.actions
+        .filter((a) => a.reason === r.reason && !NOT_IN_ROWS.has(a.action) && handles(a.action)
+          // A button that would do what one on a row above does shows only there.
+          && !offered.some((o) => o.action === a.action && S.remainingAfter(o, [r]).length === 0))
+        .map((a) => a.action);
+      offered.push(...actions.map((action) => ({ reason: r.reason, action })));
+      return {
+        reason: r.reason,
+        text: S.text(r.reason, { site: status.site, incognito: status.incognito, others: shown.length > 1, until: r.until, now }),
+        actions: actions.map(button),
+      };
+    });
+
+    const notes = status.notes.filter((n) => S.noteText(n)).map((n) => ({
+      text: S.noteText(n),
+      action: n.kind === 'answered' && handles('choose-again') ? button('choose-again') : null,
+    }));
+
+    return {
+      site: status.site,
+      reasons: reasons.length ? reasons : [{ reason: 'active', text: 'Active here', actions: [] }],
+      settings,
+      notes,
+    };
+  }
+
+  return { forPopup, forSite };
 })();

@@ -421,3 +421,17 @@ test('pausedSites may be an array or a Set, in decide and in cookieHeld', () => 
     assert.equal(P.cookieHeld({ domain: '.ads.example' }, held), false);
   }
 });
+
+test('settingsReasons: the settings reasons from the preferences alone, as decide gives them for a web page', () => {
+  const cases = [
+    [prefsWith(), []],
+    [prefsWith({ autoConsent: { enabled: false } }), ['banners-off-by-you']],
+    [prefsWith({ autoApply: false }), ['cookies-off-by-you']],
+    [prefsWith({ autoConsent: { enabled: false }, autoApply: false }), ['banners-off-by-you', 'cookies-off-by-you']],
+  ];
+  for (const [prefs, expected] of cases) {
+    assert.deepEqual(plain(P.settingsReasons(prefs)), expected);
+    const fromDecide = names(P.decide({ ...base, prefs })).filter((r) => r === 'banners-off-by-you' || r === 'cookies-off-by-you');
+    assert.deepEqual(plain(P.settingsReasons(prefs)), fromDecide);
+  }
+});
