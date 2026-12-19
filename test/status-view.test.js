@@ -115,6 +115,15 @@ test('forPopup: a 63-character site is shortened in text, and fullText keeps it'
   assert.equal(v.fullText, `Paused on ${site}`);
 });
 
+test('forPopup: shorten gives the form of the site the text and the Also holding note draw; fullText keeps every name whole', () => {
+  const shorten = (site) => `${site.slice(0, 2)}…`;
+  const v = view(status(['paused-by-you'], { notes: [{ kind: 'also-holding', sites: ['alpha.test', 'beta.test', 'gamma.test'] }] }), { shorten });
+  assert.equal(v.text, 'Paused on za…');
+  assert.equal(v.fullText, 'Paused on zara.com');
+  assert.equal(v.note.text, 'Also holding: al…, be… and 1 more');
+  assert.equal(v.note.fullText, 'Also holding: alpha.test, beta.test, gamma.test');
+});
+
 test('forPopup: Also holding with five sites shows two and "and 3 more", and fullText names all five', () => {
   const sites = ['a.test', 'b.test', 'c.test', 'd.test', 'e.test'];
   const v = view(status(['paused-by-you'], { notes: [{ kind: 'also-holding', sites }] }));

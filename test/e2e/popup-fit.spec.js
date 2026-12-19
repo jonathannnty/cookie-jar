@@ -11,8 +11,45 @@ import { prepareExtension, launch } from './harness.js';
 
 const WIDTH = 374;
 const HEIGHT = 353;
-const LONG_SITE = 'a'.repeat(30) + 'b'.repeat(28) + '.test';
-const SHORT_SITE = 'zara.com';
+// The site names, which paused-by-you's text and the Also holding note show (no other text
+// names the site). The popup draws a name at most its window's cap wide in the status font
+// (popup.js's SITE_WIDTHS and fitSite), shortened in the middle when it is wider. Two names
+// bound every one it can draw; each is built once the status font has loaded, from widths
+// measured in it:
+// - whole: the widest name the popup draws whole in that window (wholeSiteOf), within 1 px
+//   of the cap (the test checks both), with no place in it where a line can break;
+// - long: 58 of the widest character a host name can have (a to z, 0 to 9, "-") and
+//   ".test", 63 characters, which the popup shortens to "head…tail", at most the cap wide.
+// Any name the popup draws is at most the cap wide, so within 1 px of whole, and can break
+// at least where whole can (a shortened name's "…" and a "-" are places to break). Lines
+// break greedily, so a narrower name, or one with more places to break, never takes more
+// lines: these cases bound every real site name, to that 1 px (popup.js leaves each cap
+// about 6 px below what fits).
+const longSiteOf = (char) => `${char.repeat(58)}.test`;
+// In the popup: the widest name of a to z and 0 to 9, then ".test", of at most 30
+// characters, whose width(name) is at most cap: the widest character while four more of it
+// would fit, after the widest set of up to four characters that fits in what is left (in
+// front, so the widest character, not one that kerns with it, comes before ".test").
+const wholeSiteOf = ([char, cap]) => {
+  const context = document.createElement('canvas').getContext('2d');
+  const style = getComputedStyle(document.querySelector('.status-text'));
+  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const width = (text) => context.measureText(text).width;
+  const fits = (name) => name.length <= 30 && width(name) <= cap;
+  let stem = '';
+  while (fits(`${stem}${char.repeat(4)}.test`)) stem += char;
+  const ends = ['', ...'abcdefghijklmnopqrstuvwxyz0123456789'];
+  let best = { name: `${stem}.test`, width: width(`${stem}.test`) };
+  for (let a = 0; a < ends.length; a++) for (let b = a; b < ends.length; b++) {
+    for (let c = b; c < ends.length; c++) for (let d = c; d < ends.length; d++) {
+      const name = `${ends[a]}${ends[b]}${ends[c]}${ends[d]}${stem}.test`;
+      if (name.length > 30) continue;
+      const w = width(name);
+      if (w <= cap && w > best.width) best = { name, width: w };
+    }
+  }
+  return best;
+};
 const FIT_ONLY = process.env.FIT_ONLY || '';
 // The fields of the status that a case writes.
 const STUBBED = ['site', 'incognito', 'mode', 'reasons', 'actions', 'notes', 'paused', 'split'];
@@ -35,12 +72,15 @@ const REASONS = [
   'auto-page-covered', 'auto-page-locked', 'tab-unknown', 'local-site', 'signin-page', 'signin-page:structural',
   'signin-hold', 'live-session', 'presenting', 'site-banners-off-by-you', 'not-web', 'no-access',
 ];
-const NOTES = [
+// [name, note]: the cases' notes. Also holding names its first two sites, the case's site
+// twice here (the long site where the page has none), so the popup draws both, then
+// " and 3 more".
+const notesFor = (site) => [
   ['none', null],
   ...['typing', 'paused', 'snoozed', 'holding'].map((why) => [`left-alone-${why}`, { kind: 'left-alone', why }]),
   ['answered', { kind: 'answered', at: Date.UTC(2026, 11, 12, 12), platform: 'x', action: 'choose-again' }],
   ['no-banner-back', { kind: 'no-banner-back' }],
-  ['also-holding', { kind: 'also-holding', sites: ['one.test', 'two.test', LONG_SITE, 'four.test', 'five.test'] }],
+  ['also-holding', { kind: 'also-holding', sites: [site, site, 'three.test', 'four.test', 'five.test'] }],
   ['incognito-reset', { kind: 'incognito-reset' }],
 ];
 
@@ -61,16 +101,20 @@ after(async () => {
 });
 
 // The cases of one rows state, each {name, status, more, hasMore}: every reason, incognito
-// or not, short site or long, note, with More or without. actionsOf: CookieJarPolicy.ACTIONS.
-function casesFor(actionsOf, tomorrow) {
+// or not, the whole site or the long one, note, with More or without. actionsOf:
+// CookieJarPolicy.ACTIONS. worst: {end, long, whole: {regular, incognito}}, the test's widest
+// end time and site names.
+function casesFor(actionsOf, worst) {
+  const tomorrow = worst.end;
   const cases = [];
   for (const key of REASONS) {
     const [reason, flavour] = key.split(':');
     const structural = flavour === 'structural';
     const webless = reason === 'not-web' || reason === 'no-access';
     for (const incognito of [false, true]) {
-      for (const [siteName, site] of webless ? [['no-site', null]] : [['short', SHORT_SITE], ['long', LONG_SITE]]) {
-        for (const [noteName, note] of NOTES) {
+      const whole = worst.whole[incognito ? 'incognito' : 'regular'];
+      for (const [siteName, site] of webless ? [['no-site', null]] : [['whole', whole], ['long', worst.long]]) {
+        for (const [noteName, note] of notesFor(site || worst.long)) {
           for (const withMore of webless ? [false] : [false, true]) {
             const entry = (r, extra = {}) => ({ reason: r, ...(TIMED.has(r) ? { until: tomorrow } : {}), ...(AUTOS.has(r) ? { shown: false } : {}), ...extra });
             const reasons = reason === 'active' ? [] : [entry(reason, structural ? { structural: true } : {})];
@@ -138,7 +182,7 @@ const measure = ([want, STUBBED]) => (async () => {
   const row = document.querySelector('#statusRows .status-row');
   const broken = document.getElementById('btnBroken');
   const twin = row.querySelector('.status-broken-space');
-  const view = CookieJarStatusView.forPopup(status, { keptPaused, handles: hasButton, now: Date.now() });
+  const view = statusView();
   const settingsTexts = [...CookieJarStatus.SETTINGS_REASONS].flatMap((reason) => [true, false]
     .map((others) => CookieJarStatus.text(reason, { site: status.site, others })));
   const shown = body.innerText.toLowerCase();
@@ -196,12 +240,12 @@ function check(m, c, inactive) {
 }
 
 // The whole matrix, once with the rows active and once with Apply automatically off.
-async function sweep(popup, actionsOf, tomorrow, inactive, failures) {
+async function sweep(popup, actionsOf, worst, inactive, failures) {
   await ctx.sw.evaluate(async (off) => {
     const { preferences } = await chrome.storage.sync.get('preferences');
     await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), autoApply: !off } });
   }, inactive);
-  const cases = casesFor(actionsOf, tomorrow);
+  const cases = casesFor(actionsOf, worst);
   const started = Date.now();
   for (const c of cases) {
     await ctx.sw.evaluate((s) => { self.__fitStatus = s; }, c.status);
@@ -246,10 +290,12 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
   // ("Wed 14:32", CookieJarStatus.clock) is the widest in the status text's own font: the
   // weekday and the digits change width, so any other end could pass on one day and fail on
   // another. This is the worst case of every end a timed reason can show on another day.
+  // The site names are made of the widest characters a host name can have, in the same
+  // font, for the same reason: see longSiteOf and wholeSiteOf.
   // The status font is a web font (Fredoka, font-display: swap): neither a canvas nor the
   // first measures wait for it, so it is loaded first, and the test fails if it is not, as
   // a fallback font would make every width here, and the proof, meaningless.
-  const tomorrow = await popup.evaluate(async () => {
+  const widest = await popup.evaluate(async () => {
     const style = getComputedStyle(document.querySelector('.status-text'));
     const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
     const faces = await document.fonts.load(font);
@@ -262,19 +308,40 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
     context.font = font;
     const now = Date.now();
     const start = Math.ceil(now / 60000) * 60000;
-    let widest = { width: -1, at: 0 };
+    let end = { width: -1, at: 0 };
     for (let minute = 0; minute < 8 * 24 * 60; minute++) {
       const at = start + minute * 60000;
       if (new Date(at).toDateString() === new Date(now).toDateString()) continue;
       const width = context.measureText(CookieJarStatus.clock(at, now)).width;
-      if (width > widest.width) widest = { width, at };
+      if (width > end.width) end = { width, at };
     }
-    return widest.at;
+    // Each character as it sits among its own kind, 58 of it: what the long site is made of.
+    let letter = { width: -1, char: '' };
+    for (const char of 'abcdefghijklmnopqrstuvwxyz0123456789-') {
+      const width = context.measureText(char.repeat(58)).width / 58;
+      if (width > letter.width) letter = { width, char };
+    }
+    return { font, end, letter };
   });
-  console.log(`popup-fit: timed reasons end ${new Date(tomorrow).toString()}`);
+  const long = longSiteOf(widest.letter.char);
+  // The whole site of each window, at its cap (popup.js's SITE_WIDTHS), which the popup must
+  // draw whole.
+  const caps = await popup.evaluate(() => ({ ...SITE_WIDTHS }));
+  const whole = {};
+  for (const [kind, cap] of Object.entries(caps)) {
+    const built = await popup.evaluate(wholeSiteOf, [widest.letter.char, cap]);
+    const drawn = await popup.evaluate(([name, incognito]) => fitSite(name, incognito), [built.name, kind === 'incognito']);
+    assert.equal(drawn, built.name, `the popup draws the ${kind} whole site whole`);
+    assert.ok(cap - built.width < 1, `the ${kind} whole site, ${built.width} px, is within 1 px of the cap, ${cap} px`);
+    whole[kind] = built.name;
+    console.log(`popup-fit: the whole site in ${kind === 'incognito' ? 'incognito' : 'a regular window'} is ${built.name} (${built.width.toFixed(3)} px; the cap is ${cap} px)`);
+  }
+  console.log(`popup-fit: timed reasons end ${new Date(widest.end.at).toString()}`);
+  console.log(`popup-fit: the widest host name character in ${widest.font} is "${widest.letter.char}" (${widest.letter.width.toFixed(3)} px); the long site is ${long}`);
+  const worst = { end: widest.end.at, long, whole };
   const failures = [];
-  await sweep(popup, actionsOf, tomorrow, false, failures);
-  await sweep(popup, actionsOf, tomorrow, true, failures);
+  await sweep(popup, actionsOf, worst, false, failures);
+  await sweep(popup, actionsOf, worst, true, failures);
   for (const e of errors) failures.push(`popup error: ${e}`);
   // The failures by kind first (their numbers stripped), then each.
   const kinds = new Map();

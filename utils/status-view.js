@@ -12,8 +12,9 @@ const CookieJarStatusView = (() => {
   const NEVER_BUTTONS = new Set(['something-broken', 'clear-and-reload']);
 
   // status: the worker's reply. opts: {keptPaused: Set of reasons whose Keep paused was
-  // clicked, handles(action): can this page run it, now}.
-  function forPopup(status, { keptPaused, handles, now }) {
+  // clicked, handles(action): can this page run it, now, shorten(site): the form of a site
+  // the text and the note draw (the popup's fitSite; CookieJarStatus.shortSite by default)}.
+  function forPopup(status, { keptPaused, handles, now, shorten = S.shortSite }) {
     const site = status.site;
     const shown = status.reasons.filter((r) => !S.SETTINGS_REASONS.has(r.reason));
     const first = shown[0];
@@ -31,13 +32,13 @@ const CookieJarStatusView = (() => {
 
     const withText = status.notes.filter((n) => S.noteText(n));
     const note = withText.length
-      ? { note: withText[0], text: S.popupNoteText(withText[0]), fullText: S.noteText(withText[0]) }
+      ? { note: withText[0], text: S.popupNoteText(withText[0], shorten), fullText: S.noteText(withText[0]) }
       : null;
 
     return {
       mode: status.mode,
       reason,
-      text: S.popupText(reason, { ...ctx, site: S.shortSite(site) }),
+      text: S.popupText(reason, { ...ctx, site: shorten(site) }),
       fullText: S.popupText(reason, { ...ctx, site }),
       actions: buttons,
       note,

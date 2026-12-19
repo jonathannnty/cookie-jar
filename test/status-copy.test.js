@@ -294,11 +294,47 @@ test('shortSite: up to 30 characters a site stays; a longer one keeps its first 
   assert.equal(S.shortSite(null), null);
 });
 
+// A width in the test's units: 1 a character, 2 for "m" and "w", 1 for "…".
+const unitWidth = (text) => [...text].reduce((sum, c) => sum + ('mw'.includes(c) ? 2 : 1), 0);
+
+test('fitSite: shortSite\'s form when it fits the cap; a whole name wider than the cap is shortened in the middle, about 11 of its start to 18 of its end', () => {
+  assert.equal(S.fitSite('zara.com', unitWidth, 9), 'zara.com', 'a name exactly as wide as the cap fits');
+  assert.equal(S.fitSite('x'.repeat(30), unitWidth, 30), 'x'.repeat(30));
+  const site = 'abcdefghijklmnopqrstuvwxyz.test'.slice(1); // 30 characters
+  assert.equal(site.length, 30);
+  const fitted = S.fitSite(site, unitWidth, 20);
+  assert.ok(unitWidth(fitted) <= 20, fitted);
+  assert.equal(fitted, 'bcdefgh…uvwxyz.test');
+  assert.ok(site.endsWith(fitted.split('…')[1]), 'the end stays');
+  assert.equal(S.fitSite(null, unitWidth, 20), null);
+});
+
+test('fitSite: a site over 30 characters keeps shortSite\'s 11 and 18 when they fit, and fewer of each, the end kept, when they do not', () => {
+  const long = 'a'.repeat(30) + 'b'.repeat(28) + '.test';
+  assert.equal(S.fitSite(long, unitWidth, 30), S.shortSite(long));
+  const fitted = S.fitSite(long, unitWidth, 19);
+  assert.equal(fitted, 'aaaaaaa…bbbbbb.test');
+  assert.equal(unitWidth(fitted), 19);
+  // Wide characters take more room, so fewer of them stay.
+  const wide = 'm'.repeat(58) + '.test';
+  const drawn = S.fitSite(wide, unitWidth, 30);
+  assert.equal(drawn, 'mmmmmm…mmmmmm.test');
+  assert.ok(unitWidth(drawn) <= 30 && unitWidth(`m${drawn}`) > 30, drawn);
+  assert.ok(drawn.endsWith('.test'));
+});
+
+test('fitSite: the narrowest form it makes is one character at each end of "…"', () => {
+  assert.equal(S.fitSite('example.test', unitWidth, 1), 'e…t');
+});
+
 test('popupNoteText: Also holding names at most two sites, then "and N more"; every other note reads as noteText does', () => {
   assert.equal(S.popupNoteText({ kind: 'also-holding', sites: ['a.test', 'b.test', 'c.test', 'd.test'] }), 'Also holding: a.test, b.test and 2 more');
   assert.equal(S.popupNoteText({ kind: 'also-holding', sites: ['a.test', 'b.test'] }), 'Also holding: a.test, b.test');
   const long = 'a'.repeat(30) + 'b'.repeat(28) + '.test';
   assert.equal(S.popupNoteText({ kind: 'also-holding', sites: [long, 'b.test'] }), `Also holding: ${S.shortSite(long)}, b.test`);
+  // The popup's own form of each site, when it gives one.
+  assert.equal(S.popupNoteText({ kind: 'also-holding', sites: [long, 'b.test', 'c.test'] }, (site) => `<${site.length}>`),
+    'Also holding: <63>, <6> and 1 more');
   for (const note of [{ kind: 'left-alone', why: 'typing' }, { kind: 'answered', at: at(12, 9, 0), platform: 'x', action: 'choose-again' },
     { kind: 'no-banner-back' }, { kind: 'incognito-reset' }]) {
     assert.equal(S.popupNoteText(note), S.noteText(note), note.kind);

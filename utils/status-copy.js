@@ -100,10 +100,28 @@ const CookieJarStatus = (() => {
     return `${site.slice(0, 11)}…${site.slice(-18)}`;
   }
 
-  // noteText for the popup: Also holding names at most two sites, each short.
-  function popupNoteText(note) {
+  // The popup's status row and note draw a site at most cap wide, width(text) being the
+  // text's width in the status font: shortSite's form when that fits; else the site
+  // shortened further in the middle, as shortSite does it (about 11 characters of its start
+  // to 18 of its end around "…"), one character at a time until it fits. The end of the
+  // name stays.
+  function fitSite(site, width, cap) {
+    const short = shortSite(site);
+    if (typeof short !== 'string' || width(short) <= cap) return short;
+    let fitted = short;
+    for (let kept = Math.min(site.length - 1, 29); kept >= 2; kept--) {
+      const head = Math.round((kept * 11) / 29);
+      fitted = `${site.slice(0, head)}…${site.slice(site.length - (kept - head))}`;
+      if (width(fitted) <= cap) break;
+    }
+    return fitted;
+  }
+
+  // noteText for the popup: Also holding names at most two sites, each short (shorten: the
+  // popup's form of a site; shortSite by default).
+  function popupNoteText(note, shorten = shortSite) {
     if (!note || note.kind !== 'also-holding') return noteText(note);
-    const named = note.sites.slice(0, 2).map(shortSite).join(', ');
+    const named = note.sites.slice(0, 2).map((site) => shorten(site)).join(', ');
     const more = note.sites.length - 2;
     return `Also holding: ${named}${more > 0 ? ` and ${more} more` : ''}`;
   }
@@ -175,5 +193,5 @@ const CookieJarStatus = (() => {
     return after.startsWith('Done.') ? DONE[action] + after.slice('Done.'.length) : `${DONE[action]} ${after}`;
   }
 
-  return { text, clock, actionLabel, popupActionLabel, noteText, remainingAfter, afterText, SETTINGS_REASONS, popupText, shortSite, popupNoteText, doneText };
+  return { text, clock, actionLabel, popupActionLabel, noteText, remainingAfter, afterText, SETTINGS_REASONS, popupText, shortSite, fitSite, popupNoteText, doneText };
 })();

@@ -269,6 +269,45 @@ function keepFocus(reason) {
 // right, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
 
+// ── A site's name in the status row and its note (spec 5.1) ──────────
+// They draw it at most this wide, in px of the status font: a wider name is shortened in
+// the middle, its end kept (CookieJarStatus.fitSite). As measured in the popup, the row's
+// second line holds a name of up to 182 px with Resume and More in a regular window, and
+// of up to 120 px in incognito, where " (incognito)" follows it; each cap leaves about 6 px
+// of that to spare, and the fit test (popup-fit.spec.js) draws a name at each cap. Everywhere
+// else the full name shows: the site bar's title, the This site views and the text screen
+// readers read.
+const SITE_WIDTHS = Object.freeze({ regular: 176, incognito: 114 });
+// The status font, as the status row's text has it. It is a web font (font-display: swap):
+// until it has loaded, Chrome draws, and a canvas measures, a fallback, so render() waits
+// for it (statusFontLoaded) before it draws a name.
+const STATUS_FONT = (() => {
+  const text = make('span', { className: 'status-text' });
+  const row = make('div', { className: 'status-row' }, text);
+  document.body.append(row);
+  const style = getComputedStyle(text);
+  const font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  row.remove();
+  return font;
+})();
+const statusFontLoaded = document.fonts.load(STATUS_FONT).catch(() => []);
+const siteMeasure = document.createElement('canvas').getContext('2d');
+
+// The popup's form of site in the status row and its note, in a window that is incognito
+// or not.
+function fitSite(site, incognito) {
+  siteMeasure.font = STATUS_FONT;
+  return CookieJarStatus.fitSite(site, (text) => siteMeasure.measureText(text).width,
+    incognito ? SITE_WIDTHS.incognito : SITE_WIDTHS.regular);
+}
+
+// What the status area shows now (CookieJarStatusView.forPopup).
+function statusView() {
+  return CookieJarStatusView.forPopup(status, {
+    keptPaused, handles: hasButton, now: Date.now(), shorten: (site) => fitSite(site, status.incognito),
+  });
+}
+
 // A text that may be shortened (a site's name cut in the middle): its span, and, when it is
 // shortened, that span `aria-hidden` with the whole text after it in an `.sr-only` span
 // (fullId). Gives {nodes, describedBy}: what to append, and the id a button is described by.
@@ -320,7 +359,7 @@ async function openFullPage(extra = {}) {
 // focus on one of its buttons (More included) goes back to the same button, else to the
 // first, else to "Something broken?". The row is in a live region.
 function renderStatus() {
-  const view = CookieJarStatusView.forPopup(status, { keptPaused, handles: hasButton, now: Date.now() });
+  const view = statusView();
   const { note, ...rowView } = view;
   const rowKey = JSON.stringify(rowView);
   const list = byId('statusRows');
@@ -426,7 +465,9 @@ async function siteLabel({ site, url }) {
 // shows: it can pause the site all the same.
 async function render() {
   const seq = ++renders;
-  const [next] = await Promise.all([bg({ type: 'GET_SITE_STATUS', tabId, session: SESSION }), renderRows(), renderSnooze()]);
+  const [next] = await Promise.all([
+    bg({ type: 'GET_SITE_STATUS', tabId, session: SESSION }), renderRows(), renderSnooze(), statusFontLoaded,
+  ]);
   if (seq !== renders) return;
   if (!next) {
     byId('btnBroken').classList.remove('hidden');
