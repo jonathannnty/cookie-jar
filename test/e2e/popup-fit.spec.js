@@ -1,6 +1,7 @@
-// The popup's fit (spec 5.2): in every state its status area can show, the 374x353 popup's
-// body does not scroll, the rows stay 8 px apart, nothing passes x = 330, the owner's
-// alignments hold, and the status and its note take at most two lines each. The worker's
+// The popup's fit (spec 5.2): in every state its status area can show, with the rows active
+// or inactive or a one-time notice in their place, the 374x353 popup's body does not scroll,
+// the rows stay 8 px apart, nothing passes x = 330, the owner's alignments hold, and the
+// status and its note take at most two lines each. The worker's
 // GET_SITE_STATUS reply is stubbed, as snooze.spec.js's popup-unhandled-action does, with
 // each case's reasons, actions and notes. FIT_ONLY (a substring of a case's name) runs a
 // slice of the matrix while it is built; the full matrix is the default.
@@ -147,6 +148,18 @@ function casesFor(actionsOf, worst) {
   return cases.filter((c) => c.name.includes(FIT_ONLY));
 }
 
+// The states each case is measured in: the rows active; the rows inactive (Apply
+// automatically off); and each one-time notice in place of the rows (popup.js's
+// renderNotices): the first-open view, while notices.firstOpen is unset, and the notice that
+// banners stay visible, while notices.bannersVisible is 'pending'. notices: what the state
+// stores; notice: the id of the notice it shows.
+const STATES = [
+  { name: 'active', inactive: false, notices: { firstOpen: 'shown' }, notice: null },
+  { name: 'inactive', inactive: true, notices: { firstOpen: 'shown' }, notice: null },
+  { name: 'first-open', inactive: false, notices: {}, notice: 'firstOpen' },
+  { name: 'banners-notice', inactive: false, notices: { firstOpen: 'shown', bannersVisible: 'pending' }, notice: 'noticeBanners' },
+];
+
 // Measured in the popup after render(): everything a case checks, as numbers and lists.
 // The popup renders by itself too, and a render the previous case began can overtake ours:
 // render until the status on screen is the case's (want: everything the stub writes, in
@@ -209,21 +222,44 @@ const measure = ([want, STUBBED]) => (async () => {
     more: Boolean(document.getElementById('btnMore')),
     view: { text: view.text, actions: view.actions, more: view.more },
     settingsShown: settingsTexts.filter((s) => shown.includes(s.toLowerCase())),
+    // The one-time notice that shows, if one does: its id, its height, and the height its
+    // content needs (its children, the gaps between them and its padding).
+    notice: (() => {
+      const el = [...document.querySelectorAll('.notice')].find((n) => !n.classList.contains('hidden'));
+      if (!el) return null;
+      const style = getComputedStyle(el);
+      const kids = [...el.children];
+      const need = kids.reduce((sum, kid) => sum + box(kid).height, 0) + parseFloat(style.rowGap) * (kids.length - 1)
+        + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+      return { id: el.id, height: box(el).height, need };
+    })(),
+    rowsShown: !document.getElementById('rows').classList.contains('hidden'),
+    snoozeShown: !document.getElementById('snoozeRow').classList.contains('hidden'),
     stale: !same(),
   };
 })();
 
-function check(m, c, inactive) {
+function check(m, c, state) {
   const problems = [];
   if (m.stale) return ['stale (the popup never showed this case)'];
   const near = (value, want, what) => { if (Math.abs(value - want) > 0.5) problems.push(`${what} ${value}, wanted ${want}`); };
   if (m.scroll > 0) problems.push(`body scrolls ${m.scroll} px`);
-  m.gaps.forEach((gap, i) => { if (gap < 8) problems.push(`rows ${i + 1} and ${i + 2} are ${gap} px apart`); });
+  if (state.notice) {
+    // A notice shows in place of the rows and Snooze, which are hidden: the 8 px between the
+    // rows, their looks and Snooze's place do not apply while it shows.
+    if (m.notice?.id !== state.notice) problems.push(`shows notice ${m.notice?.id}, wanted ${state.notice}`);
+    if (m.rowsShown || m.snoozeShown) problems.push('the rows or Snooze show beside the notice');
+  } else {
+    if (m.notice) problems.push(`notice ${m.notice.id} shows`);
+    m.gaps.forEach((gap, i) => { if (gap < 8) problems.push(`rows ${i + 1} and ${i + 2} are ${gap} px apart`); });
+    near(m.snooze, 44, 'Snooze left');
+    if (JSON.stringify(m.inactive) !== JSON.stringify(state.inactive ? [false, true, true] : [false, false, false])) problems.push(`rows inactive: ${m.inactive}`);
+    if (state.inactive) m.heights.forEach((h, i) => { if (Math.abs(h - m.heights[0]) > 0.5) problems.push(`row ${i + 1} is ${h} px, the banners row ${m.heights[0]}`); });
+  }
   if (m.past.length) problems.push(`passes x = 330: ${m.past.join(', ')}`);
   if (m.sideways > 0) problems.push(`scrolls sideways ${m.sideways} px`);
   near(m.dot, 44, 'dot left');
   near(m.broken, 330, 'Something broken? right');
-  near(m.snooze, 44, 'Snooze left');
   near(m.brokenTop, m.rowTop, 'Something broken? top vs the first line');
   if (m.twinWidth === null) problems.push('no hidden twin');
   else near(m.twinWidth, m.brokenWidth, 'twin width vs Something broken?');
@@ -234,25 +270,31 @@ function check(m, c, inactive) {
   if (m.more !== m.view.more) problems.push(`More ${m.more}, forPopup says ${m.view.more}`);
   if (c.withMore && !m.view.more) problems.push('a More case that forPopup gives no More');
   if (m.settingsShown.length) problems.push(`settings text shows: ${m.settingsShown.join('; ')}`);
-  if (JSON.stringify(m.inactive) !== JSON.stringify(inactive ? [false, true, true] : [false, false, false])) problems.push(`rows inactive: ${m.inactive}`);
-  if (inactive) m.heights.forEach((h, i) => { if (Math.abs(h - m.heights[0]) > 0.5) problems.push(`row ${i + 1} is ${h} px, the banners row ${m.heights[0]}`); });
   return problems;
 }
 
-// The whole matrix, once with the rows active and once with Apply automatically off.
-async function sweep(popup, actionsOf, worst, inactive, failures) {
-  await ctx.sw.evaluate(async (off) => {
+// The whole matrix in one of STATES. For a notice, it logs how tall the notice was at the
+// least, and how much room it had to spare at the least (its height less what it needs).
+async function sweep(popup, actionsOf, worst, state, failures) {
+  await ctx.sw.evaluate(async ([off, notices]) => {
     const { preferences } = await chrome.storage.sync.get('preferences');
     await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), autoApply: !off } });
-  }, inactive);
+    await chrome.storage.local.set({ notices });
+  }, [state.inactive, state.notices]);
+  await popup.evaluate(() => renderNotices());
   const cases = casesFor(actionsOf, worst);
   const started = Date.now();
+  let tightest = null;
   for (const c of cases) {
     await ctx.sw.evaluate((s) => { self.__fitStatus = s; }, c.status);
     const m = await popup.evaluate(measure, [JSON.stringify(STUBBED.map((key) => c.status[key])), STUBBED]);
-    for (const problem of check(m, c, inactive)) failures.push(`[${inactive ? 'inactive' : 'active'}] ${c.name}: ${problem}`);
+    for (const problem of check(m, c, state)) failures.push(`[${state.name}] ${c.name}: ${problem}`);
+    if (m.notice && (!tightest || m.notice.height - m.notice.need < tightest.room)) {
+      tightest = { room: m.notice.height - m.notice.need, height: m.notice.height, need: m.notice.need, name: c.name };
+    }
   }
-  console.log(`popup-fit rows ${inactive ? 'inactive' : 'active'}: ${cases.length} cases in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+  const notice = tightest ? `; the notice needs ${tightest.need.toFixed(1)} px, and at the least is ${tightest.height.toFixed(1)} px tall, ${tightest.room.toFixed(1)} px to spare (${tightest.name})` : '';
+  console.log(`popup-fit ${state.name}: ${cases.length} cases in ${((Date.now() - started) / 1000).toFixed(0)} s${notice}`);
 }
 
 test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 px apart, nothing passes x = 330, the alignments hold, and the status and its note take at most two lines each', { timeout: 600000 }, async (t) => {
@@ -339,14 +381,15 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
   console.log(`popup-fit: timed reasons end ${new Date(widest.end.at).toString()}`);
   console.log(`popup-fit: the widest host name character in ${widest.font} is "${widest.letter.char}" (${widest.letter.width.toFixed(3)} px); the long site is ${long}`);
   const worst = { end: widest.end.at, long, whole };
+  const notices = await ctx.sw.evaluate(async () => (await chrome.storage.local.get('notices')).notices);
+  t.after(() => ctx.sw.evaluate((n) => (n ? chrome.storage.local.set({ notices: n }) : chrome.storage.local.remove('notices')), notices));
   const failures = [];
-  await sweep(popup, actionsOf, worst, false, failures);
-  await sweep(popup, actionsOf, worst, true, failures);
+  for (const state of STATES) await sweep(popup, actionsOf, worst, state, failures);
   for (const e of errors) failures.push(`popup error: ${e}`);
   // The failures by kind first (their numbers stripped), then each.
   const kinds = new Map();
   for (const f of failures) {
-    const kind = f.replace(/^\[\w+\] .*?(?:more=(?:true|false))?: /, '').replace(/[\d.]+/g, '#');
+    const kind = f.replace(/^\[[\w-]+\] .*?(?:more=(?:true|false))?: /, '').replace(/[\d.]+/g, '#');
     kinds.set(kind, (kinds.get(kind) || 0) + 1);
   }
   if (kinds.size) console.log([...kinds].map(([k, n]) => `${n} x ${k}`).join('\n'));
