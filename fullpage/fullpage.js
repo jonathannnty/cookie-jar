@@ -1138,13 +1138,14 @@ const SITE_INCOGNITO = "The tab you came from is in an incognito window. What Co
 const SITE_UNREAD = 'This site could not be read. Try again.';
 
 // The worker's status the card shows: null when it shows none (the tab is closed or
-// incognito, or its status could not be read). What the card is about, and what the result
-// line was about, so that a result goes once the card is about something else. Each read's
+// incognito, or its status could not be read). The result line's text while it waits for
+// the draw after its action (sitePending), and what the card drew when the line was written
+// (siteResultDrawn), so that the line goes once the card draws anything else. Each read's
 // token, so that a read a later one overtook draws nothing; the timer of the next end the
 // card shows; and the timer of a burst of stored changes.
 let siteStatusShown = null;
-let siteSubject = null;
-let siteResultSubject = null;
+let sitePending = null;
+let siteResultDrawn = null;
 let siteRead = 0;
 let siteTimer = null;
 let siteSoonTimer = null;
@@ -1203,13 +1204,21 @@ async function renderSite() {
   const [shown, prefs] = await Promise.all([readSiteTab(), sitePrefs()]);
   if (read !== siteRead) return;
   siteStatusShown = shown.status;
-  siteSubject = shown.subject;
-  if (siteResultSubject !== shown.subject && siteResult.textContent) siteResult.textContent = '';
   if (siteHeading.textContent !== shown.heading) siteHeading.textContent = shown.heading;
   showMessage('siteMessage', shown.message);
   const now = Date.now();
   const model = CookieJarStatusView.forSite(shown.status, CookieJarPolicy.settingsReasons(prefs), { handles: siteHandles, now });
   CookieJarSiteView.render(siteView, model, { onAction: runSiteAction, buttonClass: 'cust-add-btn', heading: siteHeading });
+  // An action's result is written by the first draw after it, which read what the action
+  // left; it stays while the card draws the same, and goes when it draws anything else.
+  const drawn = JSON.stringify([shown.subject, model]);
+  if (sitePending !== null) {
+    siteResult.textContent = sitePending;
+    siteResultDrawn = drawn;
+    sitePending = null;
+  } else if (siteResult.textContent && siteResultDrawn !== drawn) {
+    siteResult.textContent = '';
+  }
   clearTimeout(siteTimer);
   const ends = (shown.status?.reasons || []).map((r) => r.until).filter((until) => typeof until === 'number' && until > now);
   if (ends.length) siteTimer = setTimeout(renderSite, Math.min(Math.min(...ends) - now + 1000, 2 ** 31 - 1));
@@ -1228,8 +1237,8 @@ function renderSiteSoon() {
 // line, say) goes to the heading.
 async function runSiteAction(action, reason) {
   const shown = siteStatusShown;
-  const subject = siteSubject;
   siteResult.textContent = '';
+  sitePending = null;
   let done;
   try {
     done = await siteActions[action](reason);
@@ -1237,12 +1246,12 @@ async function runSiteAction(action, reason) {
     done = false;
   }
   if (done !== CookieJarActions.QUIET) {
-    siteResultSubject = subject;
-    siteResult.textContent = done
+    sitePending = done
       ? CookieJarStatus.doneText(action, CookieJarStatus.remainingAfter({ reason, action }, shown?.reasons || []),
         { site: shown?.site ?? null, incognito: shown?.incognito ?? false, now: Date.now() })
       : NOT_SAVED;
   }
+  // Its own read again, which a later read can overtake: the one that draws writes the line.
   await renderSite();
   if (!document.activeElement || document.activeElement === document.body) siteHeading.focus();
 }

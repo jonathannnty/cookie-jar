@@ -494,6 +494,12 @@ async function render() {
 // by hand: the view draws again only when its model changes, and a sheet opened again
 // shows what it showed, drawn again at once when the status has changed since.
 const siteSheet = byId('siteSheet');
+// The result line's text while it waits for the draw after its action, what the sheet drew
+// when the line was written, and what it draws now: the line goes once the sheet draws
+// anything else, as the full page's This site card's does.
+let sheetPending = null;
+let sheetResultDrawn = null;
+let sheetDrawn = null;
 
 function renderSiteSheet() {
   if (!siteSheet.open || !status) return;
@@ -503,16 +509,31 @@ function renderSiteSheet() {
   const settings = status.reasons.map((r) => r.reason).filter((r) => CookieJarStatus.SETTINGS_REASONS.has(r));
   const model = CookieJarStatusView.forSite(status, settings, { handles: hasButton, now: Date.now() });
   CookieJarSiteView.render(byId('siteSheetView'), model, { onAction: runSheetAction, buttonClass: 'status-action', heading: title });
+  sheetDrawn = JSON.stringify([text, model]);
+  const result = byId('siteSheetResult');
+  if (sheetPending !== null) writeSheetResult();
+  else if (result.textContent && sheetResultDrawn !== sheetDrawn) result.textContent = '';
 }
 
-function runSheetAction(action, reason) {
-  const result = byId('siteSheetResult');
-  result.textContent = '';
-  return runAction(action, reason, (text) => { result.textContent = text; });
+function writeSheetResult() {
+  byId('siteSheetResult').textContent = sheetPending;
+  sheetResultDrawn = sheetDrawn;
+  sheetPending = null;
+}
+
+// An action's result is written by the sheet's first draw after it (runAction's render),
+// which read what the action left; if no draw came (the worker did not answer), against
+// what the sheet shows.
+async function runSheetAction(action, reason) {
+  byId('siteSheetResult').textContent = '';
+  sheetPending = null;
+  await runAction(action, reason, (text) => { sheetPending = text; });
+  if (sheetPending !== null) writeSheetResult();
 }
 
 function openSiteSheet() {
   byId('siteSheetResult').textContent = '';
+  sheetPending = null;
   siteSheet.showModal();
   renderSiteSheet();
   byId('siteSheetTitle').focus();

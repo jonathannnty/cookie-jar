@@ -2325,6 +2325,32 @@ test('popup-site-sheet: a button in the sheet says what happened in the sheet, n
   t.after(() => ctx.sw.evaluate(() => chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes'])));
 });
 
+test('popup-site-sheet: a result stays while the sheet draws what its action left, and goes once the sheet draws anything else', { timeout: 90000 }, async (t) => {
+  const { page } = await openPage(t, 'sheet.test', '/plain.html', { settled: false });
+  await stubIncognitoStatus(t, 'zara.com');
+  t.after(() => ctx.sw.evaluate(() => chrome.storage.session.remove(['incognitoPauses', 'incognitoResumes'])));
+  const popup = await openPopup(t, page);
+  await popup.locator('#btnMore').waitFor();
+  await popup.click('#btnMore');
+  await popup.locator('#siteSheet[open]').waitFor();
+  const resultOf = () => popup.evaluate(() => document.getElementById('siteSheetResult').textContent);
+
+  await popup.locator('#siteSheetView li[data-reason="paused-by-you"] button', { hasText: 'Resume' }).click();
+  await popup.waitForFunction(() => document.getElementById('siteSheetResult').textContent === 'Done.');
+  // Drawn again with what the action left (the stub's status), the result stays.
+  await popup.evaluate(() => render());
+  assert.equal(await resultOf(), 'Done.');
+
+  // The status changes, and the sheet draws it: the result goes.
+  await ctx.sw.evaluate(() => {
+    const s = self.__sheetStatus;
+    self.__sheetStatus = { ...s, reasons: s.reasons.filter((r) => r.reason !== 'auto-redirect-loop'), actions: s.actions.filter((a) => a.reason !== 'auto-redirect-loop') };
+  });
+  await popup.evaluate(() => render());
+  assert.deepEqual((await sheetOf(popup)).reasons.map((r) => r.text), ['Paused on zara.com (this incognito session)']);
+  assert.equal(await resultOf(), '', 'the result went with the change');
+});
+
 test('popup-site-sheet: a failed save is told in the sheet at once, in view with Close, while only the sheet\'s own part scrolls', { timeout: 90000 }, async (t) => {
   const { page } = await openPage(t, 'sheet.test', '/plain.html', { settled: false });
   await stubIncognitoStatus(t, 'zara.com');

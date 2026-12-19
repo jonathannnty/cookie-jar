@@ -1186,6 +1186,37 @@ test("fullpage-site-actions: Clear this site's cookies signs the site out and re
   assert.equal((await autoPausesOf())['loop.test'], undefined, 'the automatic pause is gone');
 });
 
+const resultOf = (page) => page.evaluate(() => document.getElementById('siteResult').textContent);
+
+test('fullpage-site-result: a result stays while the card draws what its action left, and goes once the card draws anything else', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume(['result.test']), resetPrefs()]));
+  await setPrefs({ autoConsent: { enabled: false } });
+  const { tabId } = await openWebPage(t, 'result.test');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const page = await openSiteView(t, tabId);
+  await untilCard(page, 'the pause shows', (c) => same(c.reasons, [['Paused on result.test', ['Resume']]]));
+
+  await page.locator('#siteCard').getByRole('button', { name: 'Resume' }).click();
+  await waitForResult(page, 'Done.');
+  await untilCard(page, 'Active here shows', (c) => same(c.reasons, [['Active here', []]]));
+  // The card draws again for the action's own change (the stored pause it follows, after
+  // 200 ms): what it draws is the same, so the result stays.
+  await sleep(1000);
+  assert.equal(await resultOf(page), 'Done.');
+
+  // A later change the card shows (Apply automatically off, from elsewhere): the result goes.
+  await setPrefs({ autoApply: false });
+  await untilCard(page, 'the trackers line shows', (c) => same(c.settings.map(([text]) => text), [BANNERS_OFF, TRACKERS_OFF]));
+  assert.equal(await resultOf(page), '', 'the result went with the change');
+
+  // So does an action's result once the card is about another page of another site.
+  await page.locator('#siteView .site-settings .site-line', { hasText: TRACKERS_OFF }).getByRole('button', { name: 'Turn on' }).click();
+  await waitForResult(page, 'Done.');
+  await ctx.sw.evaluate(async ([id, url]) => { await chrome.tabs.update(id, { url }); }, [tabId, server.url('other.test', '/plain.html')]);
+  await untilCard(page, 'the card shows other.test', (c) => c.heading === 'This site: other.test');
+  assert.equal(await resultOf(page), '');
+});
+
 test("fullpage-site-settings: each Turn on writes what the popup's switch, or its Turn on, writes", { timeout: 90000 }, async (t) => {
   t.after(resetPrefs);
   await setPrefs({ autoApply: false, autoConsent: { enabled: false } });
