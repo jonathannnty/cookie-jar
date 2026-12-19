@@ -902,9 +902,9 @@ the recommended option.
   for an incognito tab, shows every active reason. Each action says what will still apply after it.
   One "Resume" clears everything the person can clear. The reload and redirect rules (F2, B10) ignore events while the
   site is already standing down. The toolbar title is set per tab (`action.setTitle`).
-- **Check:** unit `status-copy`: a pause plus a hold shows both; "Resume" on a site paused both by the person and
-  automatically clears both. Unit `status-view`: the popup shows the top reason and More, and the This site view lists
-  every reason. Unit `breakage`: no trip is recorded while the site is standing down.
+- **Check:** unit `status-copy`: with a pause plus a hold, the This site view shows both; "Resume" on a site paused
+  both by the person and automatically clears both. Unit `status-view`: the popup shows the top reason and More, and
+  the This site view lists every reason. Unit `breakage`: no trip is recorded while the site is standing down.
 
 ### G7. The status line says when tracker deletion is off everywhere
 - **Who:** someone who switched off a category or "Apply automatically" months ago, or a 1.1.2 user who allowed

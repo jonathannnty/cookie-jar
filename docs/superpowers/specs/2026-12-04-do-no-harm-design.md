@@ -854,7 +854,8 @@ limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 
 status row: the top reason (order in section 5.3), at most two of its buttons (Keep paused first), and below it at most
 one note. "More" (accessible name "More about this site") shows whenever the popup leaves anything out: another reason,
 a button or another note. More opens the This site view, which shows every reason that applies, top first, in its full
-words with all its buttons, then "Your settings" and every note (design: `2026-12-12-popup-fits-design.md`). The popup
+words with its buttons, then "Your settings" and every note (design: `2026-12-12-popup-fits-design.md`). It leaves out
+Keep paused and "Something broken?", which are the popup's, and a button that a line above already offers. The popup
 never shows `banners-off-by-you`, `cookies-off-by-you` or "Clear this site's cookies and reload": the rows below show
 those settings, and the view says them in words.
 
@@ -896,8 +897,10 @@ those settings, and the view says them in words.
   - "Also holding: {sites}", when the person's pause covers frame sites (G4). In the popup it names at most two sites,
     then " and N more".
   - The popup shows the first note only. The This site view shows every note.
-  - In the popup, a site name over 30 characters is shortened to its first 11 and last 18 characters around "…". Its full
-    name stays in the text screen readers read, in the site bar's title and in the This site view.
+  - In the popup, a site name over 30 characters is shortened to its first 11 and last 18 characters around "…". In the
+    status row and its note, a name still wider than its room (176 px of the status font; 114 px in incognito) keeps
+    fewer of each, about 11 to 18, until it fits. Its full name stays in the text screen readers read, in the site bar's
+    title and in the This site view.
 - `action.setTitle` gives each tab a toolbar title that names its top reason (G6).
 - In incognito the text adds "(this incognito session)"; in the popup, " (incognito)". On an incognito tab, More opens the
   This site view as a sheet in the popup and opens no tab (H3, H8).
@@ -964,9 +967,10 @@ Third-party rows are removed: Session and Auth are always kept, and third-party 
 **Full page**
 - **This site.** With a `?from=<tabId>`, the first card on Home, `#siteCard`, is the This site view for that tab. More
   opens the page with `&panel=site`, which scrolls to the card and focuses its heading. It lists every reason that
-  applies, in its full words, each with all its buttons (Clear this site's cookies and reload included), then "Your
-  settings" (`banners-off-by-you` and `cookies-off-by-you`, each with "Turn on") and every note. After a button, a
-  result line says what was done and what still applies. For an incognito tab the page never asks the worker for its
+  applies, in its full words, each with its buttons (Clear this site's cookies and reload included; Keep paused,
+  "Something broken?" and a button that a line above already offers left out), then "Your settings"
+  (`banners-off-by-you` and `cookies-off-by-you`, each with "Turn on") and every note. After a button, a result line
+  says what was done and what still applies. For an incognito tab the page never asks the worker for its
   status and names no site (H3, H8); the popup shows the view in a sheet instead. Design:
   `2026-12-12-popup-fits-design.md`.
 - **Paused sites.** The Customize panel gains a "Paused sites" section. Each site has one row with all its reasons

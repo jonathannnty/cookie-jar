@@ -1614,7 +1614,7 @@ test('popup-states: an automatic pause for a redirect loop shows [Keep paused] [
   await waitForStatus(popup, [text]);
 });
 
-test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on here] ends it; the tracker the page sets afterwards goes', { timeout: 120000 }, async (t) => {
+test('popup-states: a sign-in hold, and the real [Not signing in? Turn back on] ends it; the tracker the page sets afterwards goes', { timeout: 120000 }, async (t) => {
   const page = await ctx.context.newPage();
   t.after(() => page.close());
   await page.goto(server.url('pwpop.test', '/signin/login.html'));

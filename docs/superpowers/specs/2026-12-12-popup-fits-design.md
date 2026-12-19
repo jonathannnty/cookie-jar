@@ -148,16 +148,24 @@ shows. It sits in `utils/`, where unit tests can cover every combination. `rende
 
   So on an inactive row the note takes the place of "all sites", on one line (my call). The row stays
   two lines, as an active row is. Its switch is still described by both: the scope and the note.
-- The popup's wording changes in two ways (5.3). A site name longer than 30 characters is shortened in
-  the popup to its first 11 and last 18 characters around an ellipsis, so the end of the name stays. Its full name stays in the text
-  that screen readers read, in the site bar's title, and in the This site view. The same applies to the
-  sites in "Also holding", which names at most two and then "and N more".
-- **The guarantee is a test** (5.8). It covers every reason, in a regular and an incognito tab, with a
-  short site and a 63-character one, with no note and with each kind of note, with More and without it,
-  and with the rows active and inactive.
-  In each case the popup's body does not scroll, the rows are at least 8 px apart, nothing overflows
-  sideways, and the owner's alignments hold. If a case fails, the builder shortens that case's popup
-  wording, and lists each change for the owner.
+- The popup's wording changes only where its two lines need it, in the eight ways of 5.3: shorter
+  words for four reasons (for one of them only in incognito), a shorter incognito suffix and sign-in
+  button, shortened site names, and at most two sites in "Also holding", then "and N more".
+- A site name is shortened in the middle, around an ellipsis, so the end of the name stays. In the
+  popup a name over 30 characters keeps its first 11 and last 18 characters. In the status row and its
+  note, a name still wider than its room keeps fewer of each, about 11 to 18, until it fits: 176 px of
+  the status font in a regular window, 114 px in incognito. That room is about 6 px under the most a
+  name can take on a line of its own with Resume and More after it (about 182 px; in incognito, with
+  " (incognito)" too, about 120 px). Its full name stays in the text that screen readers read, in the
+  site bar's title, and in the This site view. The same applies to the sites in "Also holding".
+- **The guarantee is a test** (5.8). It covers every reason, in a regular and an incognito tab, with the
+  widest whole site name that fits that room and a 63-character one of the widest character a host name
+  can have; with no note and with each kind of note, the answered note on its widest date; with More
+  and without it; with the rows active and inactive; and with each of the two one-time notices, the
+  first-open notice and the banners notice, in place of the rows.
+  In each case the popup's body does not scroll, the rows are at least 8 px apart (while they show),
+  nothing overflows sideways, and the owner's alignments hold. If a case fails, the builder shortens
+  that case's popup wording, and lists each change for the owner.
 
 Sketch of the heaviest common state, an automatic pause seen for the first time with the answered note:
 
@@ -191,7 +199,7 @@ paused sites.
 | `signin-page` | "Sign-in page: Cookie Jar stays out of the way" | "Sign-in page: staying out of the way", in every window |
 | incognito suffix | " (this incognito session)" | " (incognito)" |
 | button for `not-signing-in` | "Not signing in? Turn back on here" | "Not signing in? Turn back on" |
-| a site name over 30 characters | the full name | its first 11 and last 18 characters around "…" |
+| a site name over 30 characters, or wider than its room in the status row and its note (176 px of the status font; 114 px in incognito) | the full name | over 30 characters, its first 11 and last 18 characters around "…"; wider than its room, fewer of each, about 11 to 18, until it fits |
 | "Also holding" | every site | at most two sites, then " and N more" |
 
 The fit test (5.8) found that the first two rows and the incognito suffix were not enough: the incognito
@@ -316,9 +324,11 @@ The changes:
 - **Unit** (`npm test`): the budget function (5.1) for every reason, every pair of reasons, each note
   kind and the More rule; the popup wordings (5.3); the settings reasons never chosen for the popup;
   site-name shortening.
-- **E2e, the fit matrix** (new): the cases of 5.2, the inactive rows included. It stubs
-  `GET_SITE_STATUS` in the worker, as the existing `popup-unhandled-action` test does, and measures the
-  popup at 374×353.
+- **E2e, the fit matrix** (new): the cases of 5.2, the inactive rows and the two notices included. It
+  stubs `GET_SITE_STATUS` in the worker, as the existing `popup-unhandled-action` test does, and
+  measures the popup at 374×353. It finds its widest cases in the popup's own fonts, by canvas: the
+  widest character a host name can have, the widest whole name that fits the room of 5.2, the widest end
+  time and the widest answered date of a year.
 - **E2e, This site:**
   - More on a regular tab opens the full page with every reason, button and note;
   - Resume, Clear this site's cookies and reload, and Choose again (with its question) do there what
