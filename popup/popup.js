@@ -532,12 +532,9 @@ function renderSoon() {
 
 // While the tab waits for content.js (tab-unknown), the status line follows the tab's
 // record (session `tabs`, by tab id), which content.js's report changes with no load
-// event.
+// event. The This site card follows it the same way.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'session' || !changes.tabs || !reasonsOf().includes('tab-unknown')) return;
-  const key = String(tabId);
-  if (JSON.stringify(changes.tabs.oldValue?.[key]) === JSON.stringify(changes.tabs.newValue?.[key])) return;
-  renderSoon();
+  if (reasonsOf().includes('tab-unknown') && CookieJarStatusView.recordChanged(changes, area, tabId)) renderSoon();
 });
 
 // ── Snooze (every tab of this Chrome profile) ──────────
@@ -955,8 +952,8 @@ byId('btnFullPage').addEventListener('click', () => openFullPage());
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   tabId = tab ? tab.id : null;
   // From here on, with the tab known, a change to what the popup shows renders it again
-  // (renderSoon; the keys are CookieJarStatusView's, which the This site view follows too).
-  // A change before this shows in the render below.
+  // (renderSoon; the keys are CookieJarStatusView's, which the This site card follows too,
+  // with the paused list's own). A change before this shows in the render below.
   CookieJarSettings.follow(CookieJarStatusView.FOLLOWED_KEYS, () => renderSoon());
   await Promise.all([renderNotices(), render()]);
 })();

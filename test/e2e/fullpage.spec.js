@@ -1288,13 +1288,55 @@ test('fullpage-site-none: the full page opened with no from shows no This site c
   }), ['Tailor your cookies!', '24px']);
 });
 
-test('fullpage-site-follows: the card follows its tab: a pause from elsewhere, a snooze that ends, the tab going to another site, and the tab closing', { timeout: 90000 }, async (t) => {
+// The tab's top frame reports a call, as content.js's LIVE_STATE does; it lasts 30 s with no
+// heartbeat (CJLive).
+const startCall = (tabId) => ctx.sw.evaluate(async (id) => {
+  const tab = await chrome.tabs.get(id);
+  const top = (await chrome.webNavigation.getAllFrames({ tabId: id })).find((frame) => frame.frameId === 0);
+  await CJLive.onLiveState({ tab, documentId: top.documentId, documentLifecycle: 'active' }, { active: true, kinds: ['media'], display: false });
+}, tabId);
+// The tab waits for content.js, as after an update; then its top document reports, which
+// changes only the tab's record, with no load event (as popup.spec.js's tab-unknown test does).
+const markWaiting = (tabId) => ctx.sw.evaluate((id) => CJTabs.flagPages([{ tabId: id, page: null, flags: { unknown: true } }]), tabId);
+const reportReady = (tabId) => ctx.sw.evaluate(async (id) => {
+  const main = (await chrome.webNavigation.getAllFrames({ tabId: id })).find((f) => f.frameId === 0);
+  await CJTabs.recordContentReady(
+    { tab: { id, incognito: false }, frameId: 0, documentId: main.documentId, documentLifecycle: 'active' },
+    { top: true, url: main.url, legacyTraces: false },
+  );
+}, tabId);
+
+test('fullpage-site-follows: the card follows its tab: a call that starts and ends, its record while it waits for content.js, a pause from elsewhere, a snooze that ends, the tab going to another site, and the tab closing', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([resume(['follow.test', 'other.test']), asPopup({ type: 'UNSNOOZE' }), resetPrefs()]));
   await setPrefs({ autoConsent: { enabled: false } });
   const { page: site, tabId } = await openWebPage(t, 'follow.test');
   const page = await openSiteView(t, tabId);
   await untilCard(page, 'the card shows follow.test', (c) => c.heading === 'This site: follow.test' && same(c.reasons, [['Active here', []]]));
-  await page.evaluate(() => { window.__notReloaded = true; });
+  await page.evaluate((id) => {
+    window.__notReloaded = true;
+    // The tab events the card draws on (it loaded, or went to another page).
+    window.__loads = [];
+    chrome.tabs.onUpdated.addListener((tab, info) => {
+      if (tab === id && (info.status === 'complete' || 'url' in info)) window.__loads.push(info);
+    });
+  }, tabId);
+
+  // A call in the tab, and its end from elsewhere (the popup's "Not in a call?"): each shows
+  // within a second, from what the worker stores (the live states and the holds'
+  // suppressions, which the paused list follows too), with no tab event.
+  await startCall(tabId);
+  await untilCard(page, 'the call shows', (c) => same(c.reasons, [['Call or fullscreen: holding still', ['Not in a call? Turn back on here']]]), 1000);
+  assert.equal((await asPopup({ type: 'TURN_BACK_ON', tabId, reason: 'live-session' })).ok, true);
+  await untilCard(page, 'the call has gone', (c) => same(c.reasons, [['Active here', []]]), 1000);
+  assert.deepEqual(await page.evaluate(() => window.__loads), [], 'no tab event');
+
+  // The tab waits for content.js: a card that shows it so follows the tab's own record, and
+  // content.js's report, which loads nothing, takes the wait away.
+  await markWaiting(tabId);
+  const waiting = await openSiteView(t, tabId);
+  await untilCard(waiting, 'the card shows the tab waiting', (c) => same(c.reasons, [['Cookie Jar just updated: waiting for this tab', ['Reload this tab']]]));
+  await reportReady(tabId);
+  await untilCard(waiting, 'the wait has gone', (c) => same(c.reasons, [['Active here', []]]), 2000);
 
   // A pause from elsewhere (the popup's ‖ button) shows within a second.
   await asPopup({ type: 'PAUSE_SITE', tabId });

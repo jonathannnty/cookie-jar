@@ -1113,8 +1113,9 @@ CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersO
   if (customizeVisible) renderCustomize();
 });
 // So does any other change to the paused sites: a pause kept while sync was full, an
-// automatic one, a site's record, a sign-in hold, a call.
-CookieJarSettings.follow(['pausedDomains', 'unsyncedPauses', 'unsyncedBannersOff', 'autoPauses', 'breakage', 'holds', 'holdSuppress', 'live'], () => {
+// automatic one, a site's record, a sign-in hold, a call. The This site card follows the
+// same keys (CookieJarStatusView.SITE_KEYS).
+CookieJarSettings.follow(CookieJarStatusView.SITE_KEYS, () => {
   if (customizeVisible) renderPaused();
 });
 
@@ -1247,12 +1248,17 @@ async function runSiteAction(action, reason) {
 }
 
 // With a from, the card shows, and draws once; then again on each change to what it
-// shows: the stored values it follows, the tab loading or going to another page, and the
-// tab closing. Opened by More (?panel=site), the page shows Home with the card in view and
-// focus on its heading.
+// shows: the stored values it and the paused list follow (SITE_KEYS), the tab's own record
+// while the tab waits for content.js (tab-unknown: content.js's report fires no load
+// event), the tab loading or going to another page, and the tab closing. Opened by More
+// (?panel=site), the page shows Home with the card in view and focus on its heading.
 if (siteFrom !== null && siteCard) {
   siteCard.classList.remove('fp-hidden');
-  CookieJarSettings.follow(CookieJarStatusView.FOLLOWED_KEYS, () => renderSiteSoon());
+  CookieJarSettings.follow(CookieJarStatusView.SITE_KEYS, () => renderSiteSoon());
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const waiting = (siteStatusShown?.reasons || []).some((r) => r.reason === 'tab-unknown');
+    if (waiting && CookieJarStatusView.recordChanged(changes, area, siteFrom)) renderSiteSoon();
+  });
   chrome.tabs.onUpdated.addListener((id, changeInfo) => {
     if (id === siteFrom && (changeInfo.status === 'complete' || 'url' in changeInfo)) renderSite();
   });

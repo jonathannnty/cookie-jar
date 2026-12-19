@@ -110,5 +110,21 @@ const CookieJarStatusView = (() => {
     'incognitoPauses', 'incognitoResumes', 'autoPauses', 'incognitoAutoPauses',
     'bannersOffSites', 'unsyncedBannersOff', 'incognitoBannersOff', 'incognitoBannersOn', 'answered', 'incognitoAnswered'];
 
-  return { forPopup, forSite, FOLLOWED_KEYS };
+  // What the full page's This site card and its list of paused sites both follow (spec 5.4):
+  // the popup's keys, and those the paused list shows besides: the breakage records, the
+  // sign-in holds and their suppressions (CJHolds), and the live states (CJLive). One list, so
+  // the card reads again whenever the list could show something new.
+  const SITE_KEYS = [...FOLLOWED_KEYS, 'breakage', 'holds', 'holdSuppress', 'live'];
+
+  // Whether a storage change (chrome.storage.onChanged's changes and area) changes the record
+  // of the tab tabId: session `tabs`, by tab id, which content.js's report changes with no
+  // load event. The popup and the This site card follow it while the tab waits for content.js
+  // (tab-unknown).
+  function recordChanged(changes, area, tabId) {
+    if (area !== 'session' || !changes.tabs) return false;
+    const key = String(tabId);
+    return JSON.stringify(changes.tabs.oldValue?.[key]) !== JSON.stringify(changes.tabs.newValue?.[key]);
+  }
+
+  return { forPopup, forSite, FOLLOWED_KEYS, SITE_KEYS, recordChanged };
 })();

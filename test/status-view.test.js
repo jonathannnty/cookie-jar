@@ -211,3 +211,24 @@ test('forSite: in incognito the full words keep " (this incognito session)"', ()
   const v = site(status(['paused-by-you'], { incognito: true }));
   assert.equal(v.reasons[0].text, 'Paused on zara.com (this incognito session)');
 });
+
+test('SITE_KEYS: the This site card and the paused list follow the popup\'s keys, the breakage records, the sign-in holds and their suppressions, and the live states, each once', () => {
+  const keys = Array.from(V.SITE_KEYS);
+  for (const key of [...V.FOLLOWED_KEYS, 'breakage', 'holds', 'holdSuppress', 'live']) assert.ok(keys.includes(key), key);
+  assert.equal(new Set(keys).size, keys.length);
+  // What the paused list followed before the card shared its keys.
+  for (const key of ['pausedDomains', 'unsyncedPauses', 'unsyncedBannersOff', 'autoPauses']) assert.ok(keys.includes(key), key);
+});
+
+test('recordChanged: a change to the session tab record of that tab, and nothing else', () => {
+  const tabs = (oldValue, newValue) => ({ tabs: { oldValue, newValue } });
+  const waiting = { docs: {}, topDocumentId: null };
+  const ready = { docs: { d1: { contentReady: true } }, topDocumentId: 'd1' };
+  assert.equal(V.recordChanged(tabs({ 7: waiting }, { 7: ready }), 'session', 7), true);
+  assert.equal(V.recordChanged(tabs(undefined, { 7: ready }), 'session', 7), true, 'a record that appears');
+  assert.equal(V.recordChanged(tabs({ 7: ready }, {}), 'session', 7), true, 'a record that goes');
+  assert.equal(V.recordChanged(tabs({ 7: ready, 8: waiting }, { 7: ready, 8: ready }), 'session', 7), false, 'another tab\'s');
+  assert.equal(V.recordChanged(tabs({ 7: ready }, { 7: { ...ready } }), 'session', 7), false, 'the same record');
+  assert.equal(V.recordChanged(tabs({ 7: waiting }, { 7: ready }), 'local', 7), false, 'another area');
+  assert.equal(V.recordChanged({ live: { newValue: {} } }, 'session', 7), false, 'another key');
+});
