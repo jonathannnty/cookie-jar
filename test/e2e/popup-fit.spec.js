@@ -73,13 +73,13 @@ const REASONS = [
   'auto-page-covered', 'auto-page-locked', 'tab-unknown', 'local-site', 'signin-page', 'signin-page:structural',
   'signin-hold', 'live-session', 'presenting', 'site-banners-off-by-you', 'not-web', 'no-access',
 ];
-// [name, note]: the cases' notes. Also holding names its first two sites, the case's site
-// twice here (the long site where the page has none), so the popup draws both, then
-// " and 3 more".
-const notesFor = (site) => [
+// [name, note]: the cases' notes. The answered note is of answeredAt, the day whose note is
+// the widest (the test's). Also holding names its first two sites, the case's site twice here
+// (the long site where the page has none), so the popup draws both, then " and 3 more".
+const notesFor = (site, answeredAt) => [
   ['none', null],
   ...['typing', 'paused', 'snoozed', 'holding'].map((why) => [`left-alone-${why}`, { kind: 'left-alone', why }]),
-  ['answered', { kind: 'answered', at: Date.UTC(2026, 11, 12, 12), platform: 'x', action: 'choose-again' }],
+  ['answered', { kind: 'answered', at: answeredAt, platform: 'x', action: 'choose-again' }],
   ['no-banner-back', { kind: 'no-banner-back' }],
   ['also-holding', { kind: 'also-holding', sites: [site, site, 'three.test', 'four.test', 'five.test'] }],
   ['incognito-reset', { kind: 'incognito-reset' }],
@@ -103,8 +103,8 @@ after(async () => {
 
 // The cases of one rows state, each {name, status, more, hasMore}: every reason, incognito
 // or not, the whole site or the long one, note, with More or without. actionsOf:
-// CookieJarPolicy.ACTIONS. worst: {end, long, whole: {regular, incognito}}, the test's widest
-// end time and site names.
+// CookieJarPolicy.ACTIONS. worst: {end, answered, long, whole: {regular, incognito}}, the
+// test's widest end time, answered date and site names.
 function casesFor(actionsOf, worst) {
   const tomorrow = worst.end;
   const cases = [];
@@ -115,7 +115,7 @@ function casesFor(actionsOf, worst) {
     for (const incognito of [false, true]) {
       const whole = worst.whole[incognito ? 'incognito' : 'regular'];
       for (const [siteName, site] of webless ? [['no-site', null]] : [['whole', whole], ['long', worst.long]]) {
-        for (const [noteName, note] of notesFor(site || worst.long)) {
+        for (const [noteName, note] of notesFor(site || worst.long, worst.answered)) {
           for (const withMore of webless ? [false] : [false, true]) {
             const entry = (r, extra = {}) => ({ reason: r, ...(TIMED.has(r) ? { until: tomorrow } : {}), ...(AUTOS.has(r) ? { shown: false } : {}), ...extra });
             const reasons = reason === 'active' ? [] : [entry(reason, structural ? { structural: true } : {})];
@@ -333,7 +333,10 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
   // weekday and the digits change width, so any other end could pass on one day and fail on
   // another. This is the worst case of every end a timed reason can show on another day.
   // The site names are made of the widest characters a host name can have, in the same
-  // font, for the same reason: see longSiteOf and wholeSiteOf.
+  // font, for the same reason: see longSiteOf and wholeSiteOf. And the answered note is of
+  // the day, of every day of a year (a leap year, at noon), whose note ("... (rejected,
+  // 12 Dec)", CookieJarStatus.noteText, as the popup formats it) is the widest in the font the
+  // note is drawn in; the widest in the status font is logged too.
   // The status font is a web font (Fredoka, font-display: swap): neither a canvas nor the
   // first measures wait for it, so it is loaded first, and the test fails if it is not, as
   // a fallback font would make every width here, and the proof, meaningless.
@@ -363,7 +366,28 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
       const width = context.measureText(char.repeat(58)).width / 58;
       if (width > letter.width) letter = { width, char };
     }
-    return { font, end, letter };
+    // The note's own font, from a note drawn for the purpose and gone at once.
+    const probe = document.createElement('p');
+    probe.className = 'status-note';
+    document.getElementById('statusNotes').append(probe);
+    const noteStyle = getComputedStyle(probe);
+    const noteFont = `${noteStyle.fontStyle} ${noteStyle.fontWeight} ${noteStyle.fontSize} ${noteStyle.fontFamily}`;
+    probe.remove();
+    if (!(await document.fonts.load(noteFont)).some((face) => face.family.includes('Fredoka') && face.status === 'loaded')) {
+      throw new Error(`the note font is not loaded: ${noteFont}`);
+    }
+    const noteContext = document.createElement('canvas').getContext('2d');
+    noteContext.font = noteFont;
+    const days = { note: { width: -1, at: 0 }, status: { width: -1, at: 0 } };
+    for (let day = 0; day < 366; day++) {
+      const at = new Date(2028, 0, 1 + day, 12).getTime();
+      const text = CookieJarStatus.noteText({ kind: 'answered', at, platform: 'x', action: 'choose-again' });
+      const inNote = noteContext.measureText(text).width;
+      const inStatus = context.measureText(text).width;
+      if (inNote > days.note.width) days.note = { width: inNote, at, text };
+      if (inStatus > days.status.width) days.status = { width: inStatus, at, text };
+    }
+    return { font, end, letter, noteFont, days };
   });
   const long = longSiteOf(widest.letter.char);
   // The whole site of each window, at its cap (popup.js's SITE_WIDTHS), which the popup must
@@ -379,8 +403,9 @@ test('popup-fit (5.2): in every state the body does not scroll, the rows stay 8 
     console.log(`popup-fit: the whole site in ${kind === 'incognito' ? 'incognito' : 'a regular window'} is ${built.name} (${built.width.toFixed(3)} px; the cap is ${cap} px)`);
   }
   console.log(`popup-fit: timed reasons end ${new Date(widest.end.at).toString()}`);
+  console.log(`popup-fit: the widest answered note in ${widest.noteFont} is "${widest.days.note.text}" (${widest.days.note.width.toFixed(3)} px); in the status font, "${widest.days.status.text}"`);
   console.log(`popup-fit: the widest host name character in ${widest.font} is "${widest.letter.char}" (${widest.letter.width.toFixed(3)} px); the long site is ${long}`);
-  const worst = { end: widest.end.at, long, whole };
+  const worst = { end: widest.end.at, answered: widest.days.note.at, long, whole };
   const notices = await ctx.sw.evaluate(async () => (await chrome.storage.local.get('notices')).notices);
   t.after(() => ctx.sw.evaluate((n) => (n ? chrome.storage.local.set({ notices: n }) : chrome.storage.local.remove('notices')), notices));
   const failures = [];
