@@ -1279,6 +1279,47 @@ test('popup-status (5.1): a site of 63 characters is shortened in the middle in 
   assert.ok(!row.label.includes(site), 'the bar shows it short');
 });
 
+test('popup-status (5.1): a second click while a status button\'s action runs does nothing: its message goes once, focus stays, and one toast says what it did', { timeout: 90000 }, async (t) => {
+  t.after(() => resume('busy.test'));
+  const { page, tabId } = await openPage(t, 'busy.test', '/plain.html', { settled: false });
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Paused on busy.test']);
+  // The worker counts the Resume messages, and answers each 500 ms late, so that a second
+  // click comes while the first one's action runs.
+  await ctx.sw.evaluate(() => {
+    self.__slowHandle = self.__slowHandle || CJMessages.handle;
+    const real = self.__slowHandle;
+    self.__slowCount = 0;
+    CJMessages.handle = async (msg, sender) => {
+      if (msg && msg.type === 'RESUME_SITE') {
+        self.__slowCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return real(msg, sender);
+    };
+  });
+  t.after(() => ctx.sw.evaluate(() => {
+    if (self.__slowHandle) CJMessages.handle = self.__slowHandle;
+    delete self.__slowHandle;
+    delete self.__slowCount;
+  }));
+  // Every text the toast shows.
+  await popup.evaluate(() => {
+    window.__toasts = [];
+    new MutationObserver(() => window.__toasts.push(document.getElementById('toast').textContent))
+      .observe(document.getElementById('toast'), { childList: true, characterData: true, subtree: true });
+  });
+
+  await action(popup, 'Resume').dblclick();
+  assert.equal(await popup.evaluate(() => document.activeElement.textContent), 'Resume', 'focus stays on the button');
+  await waitForToast(popup, 'Done.');
+  await waitForStatus(popup, ['Active here']);
+  await sleep(1000);
+  assert.equal(await ctx.sw.evaluate(() => self.__slowCount), 1, 'one Resume message');
+  assert.deepEqual(await popup.evaluate(() => window.__toasts), ['Done.'], 'one toast');
+});
+
 test('popup-ask (5.6): a split question with two 63-character sites that differ only at the end shows two one-line labels that differ visibly, with full accessible names', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([failNothing(), resume('left.test'), resume('right.test')]));
   const left = await openPage(t, 'left.test', '/plain.html', { settled: false });

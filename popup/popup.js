@@ -234,8 +234,13 @@ const ACTIONS = {
 // with no status from the worker too: then nothing else is known to apply. A note's action
 // (Choose again) has no reason. say(text) says what happened: the toast, or, for a button
 // of the This site sheet, the sheet's result line (runSheetAction); focus left on nothing
-// then goes to the sheet's title.
+// then goes to the sheet's title. While one runs, until the status shows again, a click on
+// any action's button (a second click on the same one included) does nothing (acting):
+// no second message, nothing said. The buttons stay as they are, and so does focus.
+let acting = false;
 async function runAction(action, reason, say = toast) {
+  if (acting) return;
+  acting = true;
   const shown = status || { reasons: [], site: null, incognito: false };
   try {
     const done = await ACTIONS[action](reason);
@@ -247,11 +252,15 @@ async function runAction(action, reason, say = toast) {
     const remaining = CookieJarStatus.remainingAfter({ reason, action }, shown.reasons);
     say(CookieJarStatus.doneText(action, remaining, { site: shown.site, incognito: shown.incognito, now: Date.now() }));
   } finally {
-    await render();
-    if (siteSheet.open) {
-      if (!siteSheet.contains(document.activeElement)) byId('siteSheetTitle').focus();
-    } else {
-      keepFocus(reason);
+    try {
+      await render();
+      if (siteSheet.open) {
+        if (!siteSheet.contains(document.activeElement)) byId('siteSheetTitle').focus();
+      } else {
+        keepFocus(reason);
+      }
+    } finally {
+      acting = false;
     }
   }
 }
@@ -525,6 +534,7 @@ function writeSheetResult() {
 // which read what the action left; if no draw came (the worker did not answer), against
 // what the sheet shows.
 async function runSheetAction(action, reason) {
+  if (acting) return;
   byId('siteSheetResult').textContent = '';
   sheetPending = null;
   await runAction(action, reason, (text) => { sheetPending = text; });

@@ -1217,6 +1217,50 @@ test('fullpage-site-result: a result stays while the card draws what its action 
   assert.equal(await resultOf(page), '');
 });
 
+// From now on the worker counts the messages of type it is sent, and answers each 500 ms
+// late, so that a second click comes while the first one's action runs. Undone when the
+// test ends. Gives a read of the count.
+async function countSlowly(t, type) {
+  await ctx.sw.evaluate((kind) => {
+    self.__slowHandle = self.__slowHandle || CJMessages.handle;
+    const real = self.__slowHandle;
+    self.__slowCount = 0;
+    CJMessages.handle = async (msg, sender) => {
+      if (msg && msg.type === kind) {
+        self.__slowCount += 1;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      return real(msg, sender);
+    };
+  }, type);
+  t.after(() => ctx.sw.evaluate(() => {
+    if (self.__slowHandle) CJMessages.handle = self.__slowHandle;
+    delete self.__slowHandle;
+    delete self.__slowCount;
+  }));
+  return () => ctx.sw.evaluate(() => self.__slowCount);
+}
+
+test('fullpage-site-busy: a second click while a button\'s action runs does nothing: its message goes once, and the result says what that action did', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([resume(['busy.test']), resetPrefs()]));
+  await setPrefs({ autoConsent: { enabled: false } });
+  const { tabId } = await openWebPage(t, 'busy.test');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const page = await openSiteView(t, tabId);
+  await untilCard(page, 'the pause shows', (c) => same(c.reasons, [['Paused on busy.test', ['Resume']]]));
+  const resumes = await countSlowly(t, 'RESUME_SITE');
+
+  const button = page.locator('#siteCard').getByRole('button', { name: 'Resume' });
+  await button.dblclick();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Resume', 'focus stays on the button');
+  await waitForResult(page, 'Done.');
+  await untilCard(page, 'Active here shows', (c) => same(c.reasons, [['Active here', []]]));
+  assert.equal(await resumes(), 1, 'one Resume message');
+  await sleep(1000);
+  assert.equal(await resumes(), 1, 'still one');
+  assert.equal(await resultOf(page), 'Done.');
+});
+
 test("fullpage-site-settings: each Turn on writes what the popup's switch, or its Turn on, writes", { timeout: 90000 }, async (t) => {
   t.after(resetPrefs);
   await setPrefs({ autoApply: false, autoConsent: { enabled: false } });

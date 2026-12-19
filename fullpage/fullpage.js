@@ -1234,26 +1234,36 @@ function renderSiteSoon() {
 // (CookieJarStatus.doneText, from the status its button was on); not done, that the change
 // was not saved; Choose again, which asks its own question, says nothing. Then the card is
 // drawn again. Focus left on nothing (the question closed after its button went with its
-// line, say) goes to the heading.
+// line, say) goes to the heading. While one runs, until the card is drawn again, a click on
+// any of its buttons (a second click on the same one included) does nothing (siteActing): no
+// second message, and the result line stays as it is. The buttons, and focus, stay as they
+// are.
+let siteActing = false;
 async function runSiteAction(action, reason) {
-  const shown = siteStatusShown;
-  siteResult.textContent = '';
-  sitePending = null;
-  let done;
+  if (siteActing) return;
+  siteActing = true;
   try {
-    done = await siteActions[action](reason);
-  } catch {
-    done = false;
+    const shown = siteStatusShown;
+    siteResult.textContent = '';
+    sitePending = null;
+    let done;
+    try {
+      done = await siteActions[action](reason);
+    } catch {
+      done = false;
+    }
+    if (done !== CookieJarActions.QUIET) {
+      sitePending = done
+        ? CookieJarStatus.doneText(action, CookieJarStatus.remainingAfter({ reason, action }, shown?.reasons || []),
+          { site: shown?.site ?? null, incognito: shown?.incognito ?? false, now: Date.now() })
+        : NOT_SAVED;
+    }
+    // Its own read again, which a later read can overtake: the one that draws writes the line.
+    await renderSite();
+    if (!document.activeElement || document.activeElement === document.body) siteHeading.focus();
+  } finally {
+    siteActing = false;
   }
-  if (done !== CookieJarActions.QUIET) {
-    sitePending = done
-      ? CookieJarStatus.doneText(action, CookieJarStatus.remainingAfter({ reason, action }, shown?.reasons || []),
-        { site: shown?.site ?? null, incognito: shown?.incognito ?? false, now: Date.now() })
-      : NOT_SAVED;
-  }
-  // Its own read again, which a later read can overtake: the one that draws writes the line.
-  await renderSite();
-  if (!document.activeElement || document.activeElement === document.body) siteHeading.focus();
 }
 
 // With a from, the card shows, and draws once; then again on each change to what it
