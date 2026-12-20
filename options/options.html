@@ -168,6 +168,27 @@
     }
     .global-row-label { font-size: 15px; font-weight: 500; color: var(--c-fg); }
     .global-row-desc  { font-size: 13px; color: var(--c-muted); font-family: var(--font-body); }
+
+    /* Import preview: what a file would change, before anything is written (H11) */
+    .import-preview {
+      margin-top: 16px;
+      padding: 16px;
+      border-radius: var(--r-md);
+      background: white;
+      border: 1.5px solid var(--c-border);
+      font-family: var(--font-body);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .import-preview[hidden], .import-row[hidden] { display: none; }
+    .import-intro { color: var(--c-muted); }
+    .import-area  { font-size: 14px; font-weight: 600; color: var(--c-fg); margin: 12px 0 4px; }
+    .import-list  { margin: 0; padding-left: 20px; }
+    .import-matches { color: var(--c-muted); font-size: 12px; margin: 0; }
+    .import-matches ul { margin: 0; padding-left: 18px; }
+    .import-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    .import-row .btn[aria-pressed="true"], .import-list .btn[aria-pressed="true"] { background: var(--c-primary); border-color: var(--c-primary); color: #fff; }
+    .import-question { margin: 4px 0; }
   </style>
 </head>
 <body>
@@ -209,6 +230,16 @@
           <span class="toggle-track"></span>
         </label>
       </div>
+      <div class="global-row">
+        <div>
+          <div class="global-row-label">Run on local development sites</div>
+          <div class="global-row-desc">Local sites are localhost, loopback, private and link-local addresses, single-label names and .local names. Cookie Jar stays out of the way on them unless this is on. Local sites never get an automatic pause, even with this on.</div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="runOnLocalSites">
+          <span class="toggle-track"></span>
+        </label>
+      </div>
     </section>
 
     <!-- Cookie consent banners -->
@@ -220,7 +251,7 @@
       <div class="global-row">
         <div>
           <div class="global-row-label">Automatically reject cookie consent banners</div>
-          <div class="global-row-desc">When a cookie consent popup appears, Cookie Jar automatically rejects it for you (falls back to hiding it when this is off).</div>
+          <div class="global-row-desc">When a cookie consent popup appears, Cookie Jar automatically rejects it for you. When this is off, banners stay visible for you to answer.</div>
         </div>
         <label class="toggle">
           <input type="checkbox" id="autoConsentEnabled">
@@ -239,7 +270,7 @@
         <div class="mode-card selected" id="modeSimpleCard" data-mode="simple">
           <div class="mode-card-icon">🍪</div>
           <div class="mode-card-name">Simple</div>
-          <div class="mode-card-desc">One toggle for Necessary and one for Optional. Great for most users.</div>
+          <div class="mode-card-desc">Necessary cookies are always kept. One toggle for Optional cookies and one for Site preferences. Great for most users.</div>
         </div>
         <div class="mode-card" id="modeAdvancedCard" data-mode="advanced">
           <div class="mode-card-icon">🔬</div>
@@ -262,7 +293,7 @@
           <div>
             <div class="pref-name">Necessary Cookies</div>
             <div class="pref-desc">Login, session, security, core functionality. Always required.</div>
-            <span class="tag tag-required">Always on</span>
+            <span class="tag tag-required">Always kept</span>
           </div>
         </div>
         <label class="toggle">
@@ -276,12 +307,26 @@
           <div class="pref-icon" style="background:#FDECEA">⚙️</div>
           <div>
             <div class="pref-name">Optional Cookies</div>
-            <div class="pref-desc">Analytics, tracking, advertising, functional preferences.</div>
+            <div class="pref-desc">Analytics, tracking and advertising.</div>
             <div class="pref-lookout">Turn off to block cross-site tracking and ad profiling.</div>
           </div>
         </div>
         <label class="toggle">
           <input type="checkbox" id="simpleOptional">
+          <span class="toggle-track"></span>
+        </label>
+      </div>
+
+      <div class="pref-row">
+        <div class="pref-row-info">
+          <div class="pref-icon" style="background:#E8F8F5">⚙️</div>
+          <div>
+            <div class="pref-name" id="simpleFunctionalName">Site preferences</div>
+            <div class="pref-desc">Remember settings like language and layout (functional cookies).</div>
+          </div>
+        </div>
+        <label class="toggle">
+          <input type="checkbox" id="simpleFunctional" aria-labelledby="simpleFunctionalName">
           <span class="toggle-track"></span>
         </label>
       </div>
@@ -310,19 +355,40 @@
         <button class="btn btn-outline" id="btnImport">Import settings</button>
         <input type="file" id="importFile" accept=".json" style="display:none">
       </div>
+      <!-- What a chosen file would change; options.js fills it, and nothing is written before Import. -->
+      <div class="import-preview" id="importPreview" hidden>
+        <p class="import-intro">Importing this file would make these changes. Nothing changes until you choose Import.</p>
+        <div id="importChanges"></div>
+        <div class="import-row" id="importPauses">
+          <span>The file's paused sites:</span>
+          <button class="btn btn-outline btn-sm" id="importMerge" aria-pressed="true">Merge</button>
+          <button class="btn btn-outline btn-sm" id="importReplace" aria-pressed="false">Replace</button>
+          <span class="import-intro">Merge adds them to yours. Replace keeps only the file's.</span>
+        </div>
+        <div class="import-row">
+          <button class="btn btn-primary" id="importConfirm">Import</button>
+          <button class="btn btn-outline" id="importCancel">Cancel</button>
+        </div>
+      </div>
     </section>
 
   </div><!-- .page -->
 
   <!-- Save bar -->
   <div class="save-bar">
-    <span class="save-status" id="saveStatus"></span>
+    <span class="save-status" id="saveStatus" role="status"></span>
     <button class="btn btn-outline" id="btnReset">Reset to defaults</button>
     <button class="btn btn-primary" id="btnSave">Save preferences</button>
   </div>
 
   <script src="../utils/cookie-classifier.js"></script>
   <script src="../utils/prefs.js"></script>
+  <script src="../utils/settings.js"></script>
+  <script src="../vendor/tldts/tldts.bundle.js"></script>
+  <script src="../utils/site.js"></script>
+  <script src="../utils/cookie-rules.js"></script>
+  <script src="../utils/settings-file.js"></script>
+  <script src="../utils/settings-file-ui.js"></script>
   <script src="options.js"></script>
 </body>
 </html>

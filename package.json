@@ -6,15 +6,21 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build-autoconsent.mjs",
-    "test": "node --test test/**/*.test.js",
+    "test": "node --test \"test/**/*.test.js\"",
+    "test:e2e": "node --test --test-concurrency=1 \"test/e2e/*.spec.js\"",
     "test:integration": "node test-consent-banners.cjs",
     "package": "node scripts/package.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "gen:auth": "node scripts/gen-auth-hosts.mjs"
   },
   "devDependencies": {
     "@duckduckgo/autoconsent": "18.14.0",
+    "@fontsource-variable/fredoka": "5.3.0",
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource/fredoka-one": "5.3.0",
     "archiver": "^7.0.0",
     "esbuild": "^0.23.0",
-    "playwright": "^1.45.0"
+    "playwright": "^1.45.0",
+    "tldts": "7.6.4"
   }
 }

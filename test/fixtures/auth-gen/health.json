@@ -1,0 +1,13 @@
+{
+  "format": 1,
+  "hosts": {
+    "gone.example.test": { "nx": 7, "nxWeek": "2026-W49", "lastOk": "2026-10-05", "proposedAt": null }
+  },
+  "sources": {
+    "https://beta.test/.well-known/openid-configuration": {
+      "etag": "\"beta-7\"",
+      "lastModified": "Mon, 23 Nov 2026 08:00:00 GMT",
+      "lastGood": ["https://tenant.beta-idp.test/oauth2/authorize"]
+    }
+  }
+}

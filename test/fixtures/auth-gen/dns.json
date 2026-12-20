@@ -1,0 +1,7 @@
+{
+  "login.carried.test": "ok",
+  "dead.carried.test": "ENOTFOUND",
+  "login.alpha.test": "ok",
+  "id.delta.test": "ENODATA",
+  "gone.example.test": "ENOTFOUND"
+}

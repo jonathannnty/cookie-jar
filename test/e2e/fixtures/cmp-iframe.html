@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Daily paper</title>
+<!-- A news page whose consent notice lives in a Sourcepoint-style frame
+     (cmp.test/index.html?message_id=1), next to an unrelated widget frame
+     (widget.test/widget.html). While the notice shows, the page locks scrolling
+     itself: after DOMContentLoaded its script adds style#scroll-lock with
+     html{overflow:hidden}. When the notice frame posts 'sp-reject', the page sets
+     window.__spRejected, removes its lock at once and removes the frame 500 ms later
+     (so the frame's engine can report 'done' first). The page is three screens tall.
+     Like a live page, it changes the DOM every 100 ms. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { min-height: 300vh; padding: 24px; box-sizing: border-box; }
+  #widget { width: 320px; height: 140px; border: 1px solid #999; }
+  #sp-notice { position: fixed; left: 0; bottom: 0; width: 100%; height: 160px; border: 0; border-top: 1px solid #999; background: #fff; z-index: 1000; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Daily paper</h1>
+  <p>Last update: <span id="tick">0</span></p>
+  <iframe id="widget" title="Weather"></iframe>
+</main>
+<iframe id="sp-notice" title="Privacy notice"></iframe>
+<script>
+  const noticeOrigin = `http://cmp.test:${location.port}`;
+  document.getElementById('sp-notice').src = `${noticeOrigin}/index.html?message_id=1`;
+  document.getElementById('widget').src = `http://widget.test:${location.port}/widget.html`;
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const lock = document.createElement('style');
+    lock.id = 'scroll-lock';
+    lock.textContent = 'html{overflow:hidden}';
+    document.head.appendChild(lock);
+  });
+
+  window.addEventListener('message', (event) => {
+    if (event.origin !== noticeOrigin || event.data !== 'sp-reject') return;
+    window.__spRejected = true;
+    document.getElementById('scroll-lock')?.remove();
+    setTimeout(() => document.getElementById('sp-notice')?.remove(), 500);
+  });
+
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

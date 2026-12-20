@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Assessment</title>
+<!-- The incident: the app root carries a class containing "cookie-banner",
+     and a live editor mutates the DOM every 100 ms. -->
+<style>
+  #root { min-height: 100vh; padding: 24px; box-sizing: border-box; color: #eee; font: 16px/1.5 sans-serif; }
+  #editor { background: #fff; color: #111; min-height: 160px; padding: 8px; font-family: monospace; white-space: pre; }
+  #run { margin-top: 12px; }
+</style>
+</head>
+<body style="margin:0;background:#111">
+<div id="root" class="root-container show-cookie-banner">
+  <h1>Question 1: Two Sum</h1>
+  <p>Given an array of integers and a target, return the indices of the two numbers that add up to the target.</p>
+  <div id="editor" contenteditable="true">function twoSum(nums, target) {
+}</div>
+  <button id="run">Run code</button>
+  <span id="tick">0</span>
+</div>
+<script>
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

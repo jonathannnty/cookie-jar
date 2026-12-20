@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>IdP</title>
+<!-- The provider of oauth-redirect (story B2), on idp.test, opened at its authorize URL
+     (?response_type=code&client_id=x&state=y). As it loads it sets a tracker-named cookie
+     of its own, _gcl_au (window.__setAt: when), and its way back needs it: Allow goes
+     through /_/needs, to the app's return on a.test (?code=z&state=y, which redirects to
+     app.html?view=home) when the request carries the cookie, else to app.html?view=failed. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Sign in to Acme</h1>
+  <p>Acme would like to know who you are.</p>
+  <button id="allow" type="button">Allow</button>
+</main>
+<script>
+  document.cookie = `_gcl_au=1.1.idp; path=/; max-age=${60 * 60 * 24 * 365}`;
+  window.__setAt = Date.now();
+  const app = `http://a.test:${location.port}`;
+  const ok = `${app}/_/redirect?code=z&state=y&to=${encodeURIComponent('/signin/app.html?view=home')}`;
+  const fail = `${app}/signin/app.html?view=failed`;
+  document.getElementById('allow').addEventListener('click', () => {
+    location.href = `/_/needs?cookie=_gcl_au&ok=${encodeURIComponent(ok)}&fail=${encodeURIComponent(fail)}`;
+  });
+</script>
+</body>
+</html>

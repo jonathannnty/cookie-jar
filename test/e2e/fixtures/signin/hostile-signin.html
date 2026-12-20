@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Win a prize</title>
+<!-- hostile-signin (story B12): a page, on hostile.test, that fakes the sign-in shapes
+     Cookie Jar trusts, with no person signing in:
+     - two hidden iframes at sign-in URLs, on ads.test (response_type with client_id) and
+       social.test (a SAMLRequest); this page at ?view=frame;
+     - as the page loads, a popup window to a "provider" that answers 204, so the popup
+       never commits, and a popup window left open: this page on promo.test, at
+       ?view=popup, which is no sign-in URL. That one holds a login form whose password
+       field is filled in, as autofill would leave it, and is never submitted; it loads
+       itself again every ?reload=<ms> (60 s by default), and each new page has the field;
+     - ?post=<ms> after load (3 s by default), the page submits its own form, which holds a
+       filled password field, with requestSubmit() and no click: a POST that 302s to
+       tracker.test (this page at ?view=landed). -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  label { display: block; margin: 8px 0; }
+</style>
+</head>
+<body>
+<main id="offer" hidden>
+  <h1>You have won a prize</h1>
+  <form id="claim" method="post">
+    <label>Email <input name="email" autocomplete="username" value="winner@example.test"></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" value="hunter2"></label>
+    <button type="submit">Claim it</button>
+  </form>
+  <iframe id="ads" hidden title="ads"></iframe>
+  <iframe id="social" hidden title="social"></iframe>
+</main>
+<main id="frame" hidden>
+  <h1>Sign in</h1>
+</main>
+<main id="popup" hidden>
+  <h1>Sign in to keep your prize</h1>
+  <form id="keep" method="post">
+    <label>Email <input name="email" autocomplete="username" value="winner@example.test"></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" value="hunter2"></label>
+    <button type="submit">Keep it</button>
+  </form>
+</main>
+<main id="landed" hidden>
+  <h1>Thanks for signing up</h1>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  const view = params.get('view');
+  const enc = encodeURIComponent;
+  const at = (host, query) => `http://${host}:${location.port}/signin/hostile-signin.html?${query}`;
+  const msOr = (name, fallback) => (Number(params.get(name)) > 0 ? Number(params.get(name)) : fallback);
+
+  if (!view) {
+    document.getElementById('offer').hidden = false;
+    document.getElementById('ads').src = at('ads.test', 'view=frame&response_type=code&client_id=x&state=y');
+    document.getElementById('social').src = at('social.test', 'view=frame&SAMLRequest=fZJNT8MwDIb&RelayState=r');
+    const form = document.getElementById('claim');
+    form.action = `/_/post?status=302&to=${enc(at('tracker.test', 'view=landed'))}`;
+    addEventListener('load', () => {
+      window.open(`http://provider.test:${location.port}/_/status?code=204`, 'provider', 'width=500,height=600');
+      window.open(at('promo.test', `view=popup&reload=${msOr('reload', 60000)}`), 'promo', 'width=500,height=600');
+      setTimeout(() => form.requestSubmit(), msOr('post', 3000));
+    });
+  }
+  if (view === 'frame') document.getElementById('frame').hidden = false;
+  if (view === 'popup') {
+    document.getElementById('popup').hidden = false;
+    setTimeout(() => location.reload(), msOr('reload', 60000));
+  }
+  if (view === 'landed') document.getElementById('landed').hidden = false;
+</script>
+</body>
+</html>

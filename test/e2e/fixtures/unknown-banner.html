@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Field notes</title>
+<!-- A home-made consent banner that no engine rule knows: a fixed div.cookie-banner
+     with Accept and Reject buttons. Reject sets window.__rejected and removes the
+     banner. The page sets a tracking cookie (_fbp) and records in __fbpSet that it
+     was set. Like a live page, it changes the DOM every 100 ms. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  .cookie-banner { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Field notes</h1>
+  <p>Notes from the trail, posted as they come in.</p>
+  <p>Last update: <span id="tick">0</span></p>
+</main>
+<div class="cookie-banner">
+  <p>We use cookies to see how this site is used.</p>
+  <button type="button">Accept</button>
+  <button type="button">Reject</button>
+</div>
+<script>
+  document.cookie = '_fbp=fb.1.1700000000000.1234567890; path=/; max-age=7776000';
+  window.__fbpSet = document.cookie.split('; ').some((c) => c.startsWith('_fbp='));
+
+  const banner = document.querySelector('.cookie-banner');
+  const [accept, reject] = banner.querySelectorAll('button');
+  accept.addEventListener('click', () => { window.__accepted = true; banner.remove(); });
+  reject.addEventListener('click', () => { window.__rejected = true; banner.remove(); });
+
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

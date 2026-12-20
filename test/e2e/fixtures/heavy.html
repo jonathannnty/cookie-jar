@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Editor</title>
+<!-- A heavy, busy app: an editor view of 20,000 elements (5,000 lines, each a div
+     and 3 spans) and a mutation every 50 ms (one line replaced and the cursor's
+     class toggled), like typing next to a blinking cursor. -->
+<style>
+  body { margin: 0; background: #1e1e1e; color: #ddd; }
+  .line { font: 12px/16px monospace; white-space: pre; }
+  .kw { color: #c678dd; }
+  .str { color: #98c379; }
+  .cursor { border-left: 1px solid #fff; }
+  .cursor.blink { border-color: transparent; }
+</style>
+</head>
+<body>
+<div id="editor"></div>
+<script>
+  const LINES = 5000;
+  const editor = document.getElementById('editor');
+
+  function line(i, text) {
+    const div = document.createElement('div');
+    div.className = 'line';
+    const kw = document.createElement('span');
+    kw.className = 'kw';
+    kw.textContent = 'const';
+    const name = document.createElement('span');
+    name.textContent = ` x${i} = `;
+    const str = document.createElement('span');
+    str.className = 'str';
+    str.textContent = text;
+    div.append(kw, name, str);
+    return div;
+  }
+
+  const lines = document.createDocumentFragment();
+  for (let i = 0; i < LINES; i++) lines.append(line(i, `"v${i}";`));
+  editor.append(lines);
+
+  // The first line's name span is the cursor; that line is never replaced.
+  const cursor = editor.firstChild.children[1];
+  cursor.classList.add('cursor');
+
+  let n = 0;
+  setInterval(() => {
+    n++;
+    const i = 1 + (n % (LINES - 1));
+    editor.children[i].replaceWith(line(i, `"t${n}";`));
+    cursor.classList.toggle('blink');
+  }, 50);
+</script>
+</body>
+</html>

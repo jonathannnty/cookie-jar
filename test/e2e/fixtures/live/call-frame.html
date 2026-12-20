@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Call</title>
+<!-- A call SDK's frame (call.html?frame=1, on another site, granted camera and microphone):
+     its [Join] starts a call on Chrome's fake camera, whose video plays here, and tells the
+     page it is framed in. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  video { display: block; width: 320px; height: 200px; background: #000; }
+</style>
+</head>
+<body>
+<button id="join">Join</button>
+<script>
+  document.getElementById('join').addEventListener('click', async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    const video = document.createElement('video');
+    video.muted = true;
+    video.width = 320;
+    video.height = 200;
+    video.srcObject = stream;
+    document.body.append(video);
+    await video.play();
+    parent.postMessage('joined', '*');
+  });
+</script>
+</body>
+</html>

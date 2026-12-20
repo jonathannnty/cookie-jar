@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "exportedAt": "<img src=x onerror=alert(1)>",
+  "__proto__": { "polluted": "file" },
+  "constructor": { "prototype": { "polluted": "file.constructor" } },
+  "preferences": {
+    "__proto__": { "autoApply": false, "polluted": "preferences" },
+    "constructor": { "prototype": { "polluted": "preferences.constructor" } },
+    "mode": "<b>advanced</b>",
+    "autoApply": "false",
+    "runOnLocalSites": 1,
+    "categories": {
+      "__proto__": { "polluted": "categories" },
+      "necessary": false,
+      "session": false,
+      "authentication": false,
+      "tracking": false,
+      "advertising": "off",
+      "analytics": true,
+      "functional": null
+    },
+    "simple": { "necessary": false, "optional": true, "functional": "yes" },
+    "autoConsent": { "__proto__": { "polluted": "autoConsent" }, "enabled": false },
+    "script": "<script>alert(1)</script>"
+  },
+  "customRules": {
+    "__proto__": { "polluted": "customRules" },
+    "constructor": { "prototype": { "polluted": "customRules.constructor" } },
+    "domains": [
+      { "domain": "co.uk", "overrides": { "tracking": false } },
+      { "domain": "*.wild.example", "overrides": { "tracking": false } },
+      {
+        "domain": "https://www.Hostile.example/login?next=/",
+        "overrides": { "__proto__": { "polluted": "overrides" }, "constructor": false, "tracking": false, "session": false, "authentication": false, "necessary": false }
+      },
+      { "domain": "<img src=x onerror=alert(1)>", "overrides": {} },
+      "not a rule",
+      null
+    ],
+    "maxAgeDays": -5,
+    "blockedPatterns": [
+      "*session*", "*token*", "*sid*", "*_id",
+      "<img src=x onerror=alert(1)>",
+      "*", ".*", "ab*", 42, null, { "pattern": "x" },
+      "remember_me"
+    ],
+    "floorOverrides": ["*session*", "*", 42, "PHPSESSID", "remember_me", "remember_me"]
+  },
+  "pausedSites": ["co.uk", "https://www.Paused.example/path", "*", "<img src=x onerror=alert(1)>", 7],
+  "pausedDomains": ["www.legacy.example", ""]
+}

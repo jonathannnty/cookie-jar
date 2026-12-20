@@ -30,7 +30,7 @@
       <img class="header-jar-icon" src="../icons/icon128.png" alt="Cookie Jar">
     </div>
     <div class="widget-header-right">
-      <button class="header-btn" id="btnFullPage" title="Open full page">
+      <button type="button" class="header-btn" id="btnFullPage" title="Open full page" aria-label="Open full page">
         <img src="../figma/svg/OpenNewLinkIcon.svg" alt="">
       </button>
     </div>
@@ -39,7 +39,8 @@
   <!-- ══ Site info bar — below header, above jar body ══ -->
   <div class="site-info-bar">
     <span id="siteLabel" class="header-site-label"></span>
-    <button class="site-pause-btn" id="btnPause" title="Pause protection on this site" style="display:none">
+    <!-- Its label names the site it pauses or resumes (popup.js) -->
+    <button type="button" class="site-pause-btn hidden" id="btnPause" title="Pause protection on this site" aria-label="Pause protection on this site">
       <svg class="pause-icon" width="14" height="14" viewBox="0 0 20 20" fill="currentColor" xmlns="http://www.w3.org/2000/svg">
         <rect x="4" y="3" width="4" height="14" rx="2"/>
         <rect x="12" y="3" width="4" height="14" rx="2"/>
@@ -50,192 +51,132 @@
     </button>
   </div>
 
-  <!-- ══ Jar body (cookie list) ══ -->
+  <!-- ══ Jar body: what Cookie Jar does on this tab, then the rows that act on all sites ══ -->
   <div class="widget-body" id="widgetBody">
-    <!-- Auto-consent quick toggle -->
-    <div class="autoconsent-row" id="autoConsentRow">
-      <span class="autoconsent-label">Auto-reject banners</span>
-      <label class="autoconsent-toggle">
-        <input type="checkbox" id="autoConsentToggle">
-        <span class="autoconsent-track"></span>
-      </label>
-    </div>
-    <div class="toggle-list">
-      <!-- Row: Session Cookies -->
-      <div class="toggle-row" data-cat="session">
-        <label class="cookie-toggle" data-flavor="choc">
-          <input type="checkbox" id="tog-session">
-          <div class="cookie-track">
-            <div class="cookie-thumb"><img src="../icons/cookie-choc.svg" alt=""></div>
-          </div>
-        </label>
-        <span class="toggle-label">Session Cookies</span>
-        <button class="info-btn" data-cat="session"><img src="../figma/svg/InfoIcon.svg" alt="Info"></button>
-      </div>
-
-      <div class="toggle-divider"></div>
-
-      <!-- Row: Auth Cookies -->
-      <div class="toggle-row" data-cat="authentication">
-        <label class="cookie-toggle" data-flavor="matcha">
-          <input type="checkbox" id="tog-auth">
-          <div class="cookie-track">
-            <div class="cookie-thumb"><img src="../icons/cookie-matcha.svg" alt=""></div>
-          </div>
-        </label>
-        <span class="toggle-label">Auth Cookies</span>
-        <button class="info-btn" data-cat="authentication"><img src="../figma/svg/InfoIcon.svg" alt="Info"></button>
-      </div>
-
-      <div class="toggle-divider"></div>
-
-      <!-- Row: Tracking Cookies -->
-      <div class="toggle-row" data-cat="tracking">
-        <label class="cookie-toggle" data-flavor="mm">
-          <input type="checkbox" id="tog-tracking">
-          <div class="cookie-track">
-            <div class="cookie-thumb"><img src="../icons/cookie-mm.svg" alt=""></div>
-          </div>
-        </label>
-        <span class="toggle-label">Tracking Cookies</span>
-        <button class="info-btn" data-cat="tracking"><img src="../figma/svg/InfoIcon.svg" alt="Info"></button>
-      </div>
-
-      <div class="toggle-divider"></div>
-
-      <!-- Row: Third-Party Cookies -->
-      <div class="toggle-row" data-cat="third-party">
-        <label class="cookie-toggle" data-flavor="redvelvet">
-          <input type="checkbox" id="tog-thirdparty">
-          <div class="cookie-track">
-            <div class="cookie-thumb"><img src="../icons/cookie-redvelvet.png" alt=""></div>
-          </div>
-        </label>
-        <span class="toggle-label">Third-Party Cookies</span>
-        <button class="info-btn" data-cat="third-party"><img src="../figma/svg/InfoIcon.svg" alt="Info"></button>
+    <!-- Status line: one row per reason, from GET_SITE_STATUS. "Something broken?" sits
+         on the right of the first row: popup.js puts it after that row, so focus meets
+         it where it shows. -->
+    <div class="status-line" id="statusLine" aria-live="polite">
+      <div class="status-rows" id="statusRows">
+        <button type="button" class="status-link hidden" id="btnBroken"></button>
       </div>
     </div>
+    <div class="status-notes" id="statusNotes"></div>
+
+    <!-- The three rows (CookieJarRows.ROWS), rendered by popup.js -->
+    <div class="toggle-list" id="rows"></div>
+
+    <!-- The fourth row: Snooze, in every tab of this Chrome profile. Its menu sits right
+         after its button; popup.js places it, shows the snooze's end on the button, and
+         labels Resume now. -->
+    <div class="snooze-row" id="snoozeRow">
+      <button type="button" class="snooze-btn" id="btnSnooze" aria-haspopup="menu" aria-expanded="false" popovertarget="snoozeMenu">Snooze…</button>
+      <div class="snooze-menu" id="snoozeMenu" popover="auto" role="menu" aria-labelledby="btnSnooze">
+        <button type="button" role="menuitem" tabindex="-1" data-choice="1h">1 hour</button>
+        <button type="button" role="menuitem" tabindex="-1" data-choice="3h">3 hours</button>
+        <button type="button" role="menuitem" tabindex="-1" data-choice="tomorrow">Until tomorrow</button>
+        <button type="button" role="menuitem" tabindex="-1" class="snooze-resume hidden" id="snoozeResume"></button>
+      </div>
+    </div>
+
+    <!-- First open: in place of the rows until "Got it" -->
+    <section class="notice hidden" id="firstOpen" aria-labelledby="firstOpenTitle">
+      <h2 class="notice-title" id="firstOpenTitle">Welcome to Cookie Jar</h2>
+      <p class="notice-text">Cookie Jar rejects cookie banners it recognises and deletes tracking cookies. It stays out of the way on sign-in pages, local sites and any site you pause.</p>
+      <button type="button" class="btn btn-save" id="btnGotIt">Got it</button>
+    </section>
+
+    <!-- After the update, with auto-reject off: in place of the rows until "OK" -->
+    <section class="notice hidden" id="noticeBanners">
+      <p class="notice-text">Auto-reject is off, so cookie banners now stay visible. Cookie Jar no longer hides them.</p>
+      <button type="button" class="btn btn-save" id="btnNoticeOk">OK</button>
+    </section>
   </div><!-- .widget-body -->
 
-  <!-- ══ Settings modal ══ -->
-  <div class="settings-overlay" id="settingsOverlay">
+  <!-- ══ "Something broken?" sheet (non-modal; the old settings overlay's look) ══ -->
+  <dialog class="settings-overlay" id="brokenSheet" aria-labelledby="brokenTitle" aria-describedby="brokenText">
     <div class="settings-inner">
-      <div class="settings-title">Settings</div>
-      <div class="settings-subtitle">Set Your Cookie Preferences</div>
-
-      <!-- Basic 2-column grid -->
-      <div class="settings-grid" id="settingsBasicGrid">
-        <!-- Session -->
-        <div class="settings-row">
-          <label class="settings-toggle" data-flavor="choc">
-            <input type="checkbox" data-cat="session">
-            <div class="settings-track">
-              <div class="settings-thumb"><img src="../icons/cookie-choc.svg" alt=""></div>
-            </div>
-          </label>
-          <span class="settings-row-label">Session Cookies</span>
-        </div>
-        <!-- Tracking -->
-        <div class="settings-row">
-          <label class="settings-toggle" data-flavor="mm">
-            <input type="checkbox" data-cat="tracking">
-            <div class="settings-track">
-              <div class="settings-thumb"><img src="../icons/cookie-mm.svg" alt=""></div>
-            </div>
-          </label>
-          <span class="settings-row-label">Tracking Cookies</span>
-        </div>
-        <!-- Auth -->
-        <div class="settings-row">
-          <label class="settings-toggle" data-flavor="matcha">
-            <input type="checkbox" data-cat="authentication">
-            <div class="settings-track">
-              <div class="settings-thumb"><img src="../icons/cookie-matcha.svg" alt=""></div>
-            </div>
-          </label>
-          <span class="settings-row-label">Authentication Cookies</span>
-        </div>
-        <!-- Third-party -->
-        <div class="settings-row">
-          <label class="settings-toggle" data-flavor="redvelvet">
-            <input type="checkbox" data-cat="third-party">
-            <div class="settings-track">
-              <div class="settings-thumb"><img src="../icons/cookie-redvelvet.png" alt=""></div>
-            </div>
-          </label>
-          <span class="settings-row-label">Third-Party Cookies</span>
-        </div>
-      </div>
-
-      <!-- Advanced Settings collapsible -->
-      <button class="advanced-toggle-btn" id="advancedToggleBtn">
-        Advanced Settings <span class="chevron">▲</span>
-      </button>
-      <div class="advanced-section" id="advancedSection">
-        <div class="settings-grid" style="margin-top:10px">
-          <!-- Analytics -->
-          <div class="settings-row">
-            <label class="settings-toggle" data-flavor="matcha">
-              <input type="checkbox" data-cat="analytics">
-              <div class="settings-track">
-                <div class="settings-thumb"><img src="../icons/cookie-matcha.svg" alt=""></div>
-              </div>
-            </label>
-            <span class="settings-row-label">Analytics Cookies</span>
-          </div>
-          <!-- Advertising -->
-          <div class="settings-row">
-            <label class="settings-toggle" data-flavor="redvelvet">
-              <input type="checkbox" data-cat="advertising">
-              <div class="settings-track">
-                <div class="settings-thumb"><img src="../icons/cookie-redvelvet.png" alt=""></div>
-              </div>
-            </label>
-            <span class="settings-row-label">Advertising Cookies</span>
-          </div>
-          <!-- Functional -->
-          <div class="settings-row">
-            <label class="settings-toggle" data-flavor="matcha">
-              <input type="checkbox" data-cat="functional" checked>
-              <div class="settings-track">
-                <div class="settings-thumb"><img src="../icons/cookie-matcha.svg" alt=""></div>
-              </div>
-            </label>
-            <span class="settings-row-label">Functional Cookies</span>
-          </div>
-          <!-- Unknown -->
-          <div class="settings-row">
-            <label class="settings-toggle" data-flavor="choc">
-              <input type="checkbox" data-cat="unknown">
-              <div class="settings-track">
-                <div class="settings-thumb"><img src="../icons/cookie-choc.svg" alt=""></div>
-              </div>
-            </label>
-            <span class="settings-row-label">Unknown Cookies</span>
-          </div>
-        </div>
-      </div>
-    </div><!-- .settings-inner -->
-
-    <div class="settings-footer">
-      <button class="btn btn-cancel" id="btnSettingsCancel">Cancel</button>
-      <button class="btn btn-save"   id="btnSettingsSave">Save</button>
+      <h2 class="settings-title" id="brokenTitle"></h2>
+      <p class="settings-subtitle" id="brokenText"></p>
     </div>
-  </div><!-- .settings-overlay -->
+    <div class="settings-footer">
+      <button type="button" class="btn btn-save" id="btnSheetPause">Pause on this site</button>
+      <button type="button" class="btn btn-save" id="btnSheetReload">Reload page</button>
+      <button type="button" class="btn btn-cancel" id="btnSheetReport">Report this site</button>
+      <button type="button" class="btn btn-cancel" id="btnSheetCancel">Cancel</button>
+      <button type="button" class="btn btn-cancel" id="btnSheetDone">Done</button>
+    </div>
+  </dialog>
+
+  <!-- ══ "Report this site" sheet (non-modal, over the one above, which it makes inert while
+         it shows): the report's exact text, as the worker builds it (BUILD_REPORT). Nothing
+         leaves the browser until the person picks a route: Open on GitHub (after a second
+         step), Send privately (not for an incognito tab: the line says why) or Copy. ══ -->
+  <dialog class="settings-overlay report-sheet" id="reportSheet" aria-labelledby="reportTitle">
+    <div class="settings-inner report-inner">
+      <div class="report-head">
+        <h2 class="report-title" id="reportTitle">Report this site</h2>
+        <button type="button" class="status-link" id="btnReportBack">Back</button>
+      </div>
+      <pre class="report-preview" id="reportPreview" tabindex="0" role="region" aria-label="Report preview"></pre>
+      <label class="report-check" id="reportSiteRow"><input type="checkbox" id="reportSite"><span id="reportSiteLabel"></span></label>
+      <label class="report-check"><input type="checkbox" id="reportNames"><span>Include cookie names</span></label>
+      <label class="report-what" for="reportWhat">What happened (optional)</label>
+      <textarea class="report-what-box" id="reportWhat" rows="2" maxlength="1000"></textarea>
+      <p class="report-note hidden" id="reportPrivateNote">Send privately isn't available in incognito, because Cookie Jar's form opens in a regular window.</p>
+    </div>
+    <div class="settings-footer report-buttons">
+      <button type="button" class="btn btn-save" id="btnReportGithub">Open on GitHub</button>
+      <button type="button" class="btn btn-cancel" id="btnReportPrivate">Send privately</button>
+      <button type="button" class="btn btn-cancel" id="btnReportCopy">Copy</button>
+    </div>
+  </dialog>
+
+  <!-- ══ This site, on an incognito tab (spec 5.4): the full page never shows an incognito tab,
+         so More opens its This site view here: every reason with its buttons, Your settings
+         and every note (utils/site-view.js). Modal; it scrolls inside itself. ══ -->
+  <dialog class="settings-overlay site-sheet" id="siteSheet" aria-labelledby="siteSheetTitle">
+    <div class="settings-inner">
+      <h2 class="settings-title" id="siteSheetTitle" tabindex="-1"></h2>
+      <div id="siteSheetView"></div>
+    </div>
+    <!-- Outside the scrolling part, so what a button did is always in view. -->
+    <p class="site-sheet-result" id="siteSheetResult" role="status"></p>
+    <div class="settings-footer">
+      <button type="button" class="btn btn-cancel" id="btnSiteSheetClose">Close</button>
+    </div>
+  </dialog>
+
+  <!-- ══ The popup's questions (popup/ask.js): G7's "Only this site?", G2's mixed row,
+         and which pane's site to pause in split view. Modal: one answer, or Escape. ══ -->
+  <dialog class="settings-overlay ask-sheet" id="askSheet" aria-labelledby="askText">
+    <div class="settings-inner">
+      <p class="ask-text" id="askText"></p>
+    </div>
+    <div class="settings-footer ask-buttons" id="askButtons"></div>
+  </dialog>
 
 </div><!-- .widget -->
 </div>
 
 
 <!-- Info popover lives outside .widget so overflow:hidden never clips it -->
-<div class="info-popover" id="infoPopover">
+<div class="info-popover" id="infoPopover" role="tooltip">
   <div id="infoBody"></div>
 </div>
 
-<div class="toast" id="toast"></div>
+<div class="toast" id="toast" role="status"></div>
 
 <script src="../utils/cookie-classifier.js"></script>
 <script src="../utils/prefs.js"></script>
+<script src="../utils/settings.js"></script>
+<script src="../utils/status-copy.js"></script>
+<script src="../utils/status-view.js"></script>
+<script src="../utils/pref-rows.js"></script>
+<script src="../utils/status-actions.js"></script>
+<script src="../utils/site-view.js"></script>
+<script src="../utils/snooze.js"></script>
+<script src="ask.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>

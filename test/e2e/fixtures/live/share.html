@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Slides</title>
+<!-- A presentation shared in a call (story A7): [Share] captures a screen with
+     getDisplayMedia (Chrome's fake media flags pick one; the page's origin must be treated
+     as secure), and plays it here. 4 s after the share starts, a Truyo-shaped consent
+     banner, which the engine's "truyo" rule knows, comes in. stopShare() ends the capture:
+     its tracks stop and its video goes. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  video { display: block; width: 320px; height: 180px; background: #000; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Quarterly review</h1>
+  <button id="share">Share</button>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  let stream = null;
+  let video = null;
+
+  function insertBanner() {
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  }
+
+  async function share() {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+    video = document.createElement('video');
+    video.muted = true;
+    video.width = 320;
+    video.height = 180;
+    video.srcObject = stream;
+    document.querySelector('main').append(video);
+    await video.play();
+    window.__sharingAt = Date.now();
+    setTimeout(insertBanner, 4000);
+  }
+
+  function stopShare() {
+    for (const track of stream.getTracks()) track.stop();
+    video.srcObject = null;
+    video.remove();
+  }
+
+  document.getElementById('share').addEventListener('click', share);
+</script>
+</body>
+</html>

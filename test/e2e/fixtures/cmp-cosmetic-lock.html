@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hardware store</title>
+<!-- D2: the cookie warning the engine's cosmetic "cwarn" rule recognises (#cwarn-box
+     holding #cwarn-button, as in cwarn.html). Its script locks scrolling once the page
+     is parsed (body overflow, after DOMContentLoaded), as consent platforms do while
+     their banner shows. The rule's opt-out hides only the box, so the lock is left. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; min-height: 200vh; }
+  #cwarn-box { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Hardware store</h1>
+  <p>Tools, parts and paint.</p>
+</main>
+<div id="cwarn-box">
+  <p>This site uses cookies.</p>
+  <button type="button" id="cwarn-button">OK</button>
+</div>
+<script>
+  document.addEventListener('DOMContentLoaded', () => { document.body.style.overflow = 'hidden'; });
+</script>
+</body>
+</html>

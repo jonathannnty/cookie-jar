@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "exportedAt": "2026-12-09T12:00:00.000Z",
+  "customRules": {
+    "domains": [],
+    "maxAgeDays": null,
+    "blockedPatterns": ["*session*"]
+  }
+}

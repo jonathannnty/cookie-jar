@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sign in</title>
+<!-- A site whose login lives on its own host (stories B5, B6, B9, B13). Signed out, a
+     password form. Its submit (the page's own handler sets _gcl_au, a conversion tag's
+     cookie) posts to /_/post, which goes on through /_/cookie to ?view=home:
+     - by default the login sets an HttpOnly session cookie, pw_session, and the way in
+       needs _gcl_au (/_/needs): without it the login lands on ?view=failed;
+     - with ?names=facebook it sets Facebook's cookies instead: c_user, xs, datr, sb and fr.
+     Every 2 s the page writes _ga (analytics) and _fbp (tracking), as its tags would.
+     window.__lost: the names the page found missing at a write, after it had written them.
+     Signed out only:
+     - ?shadow=1: the form is inside an open shadow root;
+     - ?filled=1: the password field is filled in already;
+     - ?autofocus=1: the password field has focus as the page loads;
+     - ?autosubmit=<ms>: the page's own script submits the form with requestSubmit(), ms
+       after load, with no click (window.__autoSubmittedAt: when). -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  label { display: block; margin: 8px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Sign in</h1>
+  <div id="host"></div>
+</main>
+<template id="login-form">
+  <form id="login" method="post">
+    <label>Email <input name="email" autocomplete="username" value="maya@example.test"></label>
+    <label>Password <input id="password" type="password" name="password" autocomplete="current-password"></label>
+    <button id="signin" type="submit">Sign in</button>
+  </form>
+</template>
+<script>
+  const params = new URLSearchParams(location.search);
+  const view = params.get('view');
+  const names = params.get('names');
+  const YEAR = 60 * 60 * 24 * 365;
+  const has = (name) => document.cookie.split('; ').some((pair) => pair.startsWith(`${name}=`));
+  const setCookie = (name, value) => { document.cookie = `${name}=${value}; path=/; max-age=${YEAR}`; };
+
+  const written = new Set();
+  window.__lost = [];
+  function writeTags() {
+    for (const [name, value] of [['_ga', 'GA1.1.111.222'], ['_fbp', 'fb.1.1700000000000.333']]) {
+      if (written.has(name) && !has(name) && !window.__lost.includes(name)) window.__lost.push(name);
+      setCookie(name, value);
+      written.add(name);
+    }
+  }
+  writeTags();
+  setInterval(writeTags, 2000);
+
+  const state = document.getElementById('state');
+  if (view === 'home') state.textContent = 'Signed in';
+  if (view === 'failed') state.textContent = 'Sign-in failed';
+  if (!view) {
+    const host = document.getElementById('host');
+    const root = params.get('shadow') === '1' ? host.attachShadow({ mode: 'open' }) : host;
+    root.append(document.getElementById('login-form').content.cloneNode(true));
+    const form = root.querySelector('#login');
+    const password = root.querySelector('#password');
+    const enc = encodeURIComponent;
+    const home = `/signin/login.html?view=home${names ? `&names=${enc(names)}` : ''}`;
+    const landing = names === 'facebook'
+      ? `/_/cookie?set=c_user=100001&set=xs=x1&set=datr=d1&set=sb=s1&set=fr=f1&to=${enc(home)}`
+      : `/_/cookie?set=pw_session=s1&httponly=1&to=${enc(`/_/needs?cookie=_gcl_au&ok=${enc(home)}&fail=${enc('/signin/login.html?view=failed')}`)}`;
+    form.action = `/_/post?status=303&to=${enc(landing)}`;
+    form.addEventListener('submit', () => setCookie('_gcl_au', '1.1.login'));
+    if (params.get('filled') === '1') password.value = 'correct horse';
+    if (params.get('autofocus') === '1') password.focus();
+    const autosubmit = Number(params.get('autosubmit'));
+    if (autosubmit > 0) {
+      addEventListener('load', () => setTimeout(() => {
+        window.__autoSubmittedAt = Date.now();
+        password.value = 'correct horse';
+        form.requestSubmit();
+      }, autosubmit));
+    }
+  }
+</script>
+</body>
+</html>

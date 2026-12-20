@@ -1,6 +1,6 @@
 /* Cookie Jar — Popup. Matches Figma WidgetPanel design. */
 
-@import url('https://fonts.googleapis.com/css2?family=Fredoka+One&family=Fredoka:wght@400;500;600;700&display=swap');
+@import url('../styles/fonts.css');
 
 :root {
   --c-primary:   #8B5A2B;
@@ -27,7 +27,10 @@ body {
   margin: 0;
   padding: 0;
   -webkit-font-smoothing: antialiased;
-  overflow: hidden;
+  /* At 200% zoom Chrome gives the popup 400×300 CSS px: the jar is reached by scrolling
+     down, never sideways (G5). At normal zoom it fits, with no scrollbar. */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 /* ── Outer shell: no padding, no background — widget fills full window ── */
@@ -162,13 +165,185 @@ body {
 .widget-body {
   position: relative;
   background: transparent;
-  padding: 16px 28px;
+  /* It reaches down to the jar's floor, so the rows have room between them. */
+  padding: 16px 28px 10px;
   margin-top: 28px;
-  height: 242px;
+  height: 250px;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
+  /* The status area is one row and one note, and the fit test (popup-fit.spec.js) shows
+     nothing scrolls at 100%. This is for 200% zoom and Chrome's reflow (story G5): the
+     rows stay reachable then. */
+  overflow-y: auto;
 }
+
+/* ── Status line: the top reason's row. "Something broken?" sits at its top right,
+      out of the flow; a hidden twin of it floats right at the start of the row's text,
+      so the first line keeps clear of it and the lines under it take the whole width. ── */
+.status-line {
+  position: relative;
+  /* Room for "Something broken?" while no row shows. */
+  min-height: 16px;
+  /* The rows' own inset (.toggle-row): the dot lines up with the switches, and
+     "Something broken?" ends where the ⓘ buttons do. */
+  padding: 0 16px;
+}
+.status-line #btnBroken { position: absolute; top: 0; right: 16px; }
+.status-broken-space {
+  float: right;
+  margin-left: 8px;
+  visibility: hidden;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.status-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--c-fg);
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.status-dot--active      { background: #889643; }
+.status-dot--banners-off { background: #D09A3E; }
+.status-dot--stand-down  { background: #C86A4A; }
+.status-body { min-width: 0; overflow-wrap: anywhere; }
+.status-text { margin-right: 6px; }
+/* A label wraps rather than pushing the line wider (G5). */
+.status-action {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  margin: 2px 4px 0 0;
+  padding: 0 8px;
+  text-align: start;
+  border: none;
+  border-radius: 999px;
+  background: #EDE0C8;
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--c-fg);
+  cursor: pointer;
+}
+.status-action::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 1px solid #665747;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: url('#hd');
+}
+.status-action:hover { background: #E4D3B4; }
+/* A row's main action (Keep paused): the main button's colours, as .btn-save has them. */
+.status-action--main { background: var(--c-primary); color: #fff; }
+.status-action--main:hover { background: #7B4B1F; }
+/* Focus shows on every control a keyboard reaches (G5). */
+.status-action:focus-visible,
+.status-link:focus-visible,
+.info-btn:focus-visible,
+.header-btn:focus-visible,
+.site-pause-btn:focus-visible,
+.snooze-btn:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+.cookie-toggle:has(input:focus-visible) {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 3px;
+  border-radius: 15px;
+}
+.status-link {
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--c-muted);
+  text-decoration: underline;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.status-link:hover { color: var(--c-fg); }
+/* More follows the row's buttons on their line, with their vertical rhythm. */
+.status-more { display: inline-block; margin-top: 2px; }
+/* Text for screen readers only: out of sight, still read (a shortened text's full form). */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.status-notes {
+  padding: 0 16px;
+}
+.status-note {
+  margin: 2px 0 0 14px;
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--c-muted);
+}
+
+/* ── One-time notices, in place of the rows ── */
+.notice {
+  position: relative;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: rgba(255, 248, 238, 0.75);
+}
+.notice::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid #665747;
+  border-radius: 16px;
+  pointer-events: none;
+  filter: url('#hd');
+}
+.notice-title {
+  margin: 0;
+  font-family: 'Fredoka One', cursive;
+  font-size: 17px;
+  font-weight: 400;
+  color: #7A6350;
+}
+.notice-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-fg);
+}
+.notice .btn { padding: 5px 16px; font-size: 13px; }
 
 /* ── Toggle list wrapper ── */
 .toggle-list {
@@ -176,7 +351,8 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: space-evenly;
+  margin-top: 8px;
 }
 
 /* ── Cookie toggle rows ── */
@@ -191,17 +367,32 @@ body {
   z-index: 1;
 }
 
-.toggle-label {
+/* The row's label, and under it what it acts on ("all sites") and, while the row is
+   inactive, why. */
+.toggle-text {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.toggle-scope,
+.toggle-note {
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--c-muted);
+}
+/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
+.toggle-row.inactive .cookie-toggle,
+.toggle-row.inactive .toggle-label { opacity: 0.55; }
+.toggle-row.inactive .cookie-toggle { cursor: not-allowed; }
+.toggle-label {
   font-family: 'Fredoka One', cursive;
   font-size: 18px;
   font-weight: 400;
   color: #7A6350;
   white-space: normal;
   line-height: 1;
-  text-shadow:
-    0 2px 4px rgba(74, 48, 24, 0.45),
-    0 -1px 1px rgba(255, 255, 255, 0.2);
 }
 
 /* ── Info button ── */
@@ -255,10 +446,8 @@ body {
   pointer-events: none;
 }
 .cookie-toggle[data-flavor="choc"]      .cookie-track::before { background: linear-gradient(to right, #A7855F 0%, #7D4D1E 100%); }
-.cookie-toggle[data-flavor="choc-dark"] .cookie-track::before { background: linear-gradient(135deg, #7A4820 0%, #3A1808 100%); }
 .cookie-toggle[data-flavor="matcha"]    .cookie-track::before { background: linear-gradient(to right, #BEC987 0%, #889643 85%); }
-.cookie-toggle[data-flavor="mm"]        .cookie-track::before { background: linear-gradient(to right, #A7855F 0%, #7D4D1E 100%); }
-.cookie-toggle[data-flavor="redvelvet"] .cookie-track::before { background: linear-gradient(to right, #E8B5AD 0%, #dc7d6f 100%); }
+.cookie-toggle[data-flavor="redvelvet"] .cookie-track::before { background: linear-gradient(to right, #D98B80 0%, #9E3B34 100%); }
 .cookie-toggle input:checked ~ .cookie-track::before { opacity: 1; }
 /* Hand-drawn border overlay — tight to fill */
 .cookie-toggle::after {
@@ -299,9 +488,15 @@ body {
   transform: rotate(18deg);
 }
 
+/* Mixed: the categories behind the row disagree (G2). The thumb stands in the middle. */
+.cookie-toggle input:indeterminate ~ .cookie-track::before { opacity: 0.5; }
+.cookie-toggle input:indeterminate ~ .cookie-track .cookie-thumb {
+  transform: translateX(13px) translateY(-50%);
+}
+
 /* Flavor-specific border colors */
 .cookie-toggle[data-flavor="matcha"]::after    { border-color: #465114; }
-.cookie-toggle[data-flavor="redvelvet"]::after { border-color: #9a4b58; }
+.cookie-toggle[data-flavor="redvelvet"]::after { border-color: #6B2D25; }
 
 /* Disabled (always-on) state */
 .cookie-toggle input:disabled ~ .cookie-track { opacity: 0.6; cursor: not-allowed; }
@@ -313,6 +508,97 @@ body {
   margin: 0 20px;
   position: relative;
   z-index: 1;
+}
+
+/* ── Snooze: the fourth row, for every tab of this Chrome profile ── */
+.snooze-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  /* The rows' own inset: the button lines up with the switches above it. */
+  padding: 0 16px;
+}
+.snooze-btn {
+  position: relative;
+  flex-shrink: 0;
+  padding: 2px 10px;
+  border: none;
+  border-radius: 999px;
+  /* Caramel: the label's #4A3018 on it is 5.4:1 (WCAG AA needs 4.5:1). */
+  background: #D4A373;
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--c-fg);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.snooze-btn::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 1px solid #665747;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: url('#hd');
+}
+/* Hovered, and while its menu shows. */
+.snooze-btn:hover,
+.snooze-btn[aria-expanded="true"] { background: #C99A6B; } /* 4.8:1 */
+
+/* The snooze menu: in the top layer, above its button (popup.js sets left, bottom and
+   max-height as it opens). */
+.snooze-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  min-width: 140px;
+  box-sizing: border-box;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(90deg, #f4d6be 0%, #f2dcca 100%);
+  box-shadow: 0 4px 12px rgba(74, 48, 24, 0.3);
+  color: var(--c-fg);
+  overflow-y: auto;
+}
+.snooze-menu:popover-open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.snooze-menu [role="menuitem"] {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  font-family: var(--font);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--c-fg);
+  text-align: start;
+  cursor: pointer;
+}
+.snooze-menu [role="menuitem"]:hover,
+.snooze-menu [role="menuitem"]:focus { background: #E4D3B4; }
+.snooze-menu [role="menuitem"]:focus { outline: none; }
+.snooze-menu [role="menuitem"]:focus-visible { outline: 2px solid #8B5A2B; outline-offset: -2px; }
+/* Resume now, set apart from the lengths by a line. */
+.snooze-menu .snooze-resume {
+  position: relative;
+  margin-top: 5px;
+}
+.snooze-menu .snooze-resume::before {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: 6px;
+  right: 6px;
+  border-top: 1px solid rgba(102,87,71,0.25);
 }
 
 /* ── Info popover ── */
@@ -369,17 +655,37 @@ body {
   z-index: 2;
 }
 
-/* ── Settings modal overlay ── */
+/* ── "Something broken?" sheet: a card in the look of the notices (rounded, hand-drawn
+      outline, cream), on a non-modal <dialog> (shown with show(), so not in the top layer).
+      It is opaque, so nothing under it shows through, and the sheets share one size, so
+      "Report this site" hides the one beneath it completely. ── */
 .settings-overlay {
   position: absolute;
-  inset: 0;
-  background: rgba(250,240,220,0.97);
+  inset: 6px;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  color: var(--c-fg);
+  background: rgb(250,240,220);
+  border-radius: 16px;
   z-index: 100;
-  display: none;
   flex-direction: column;
   overflow: hidden;
 }
-.settings-overlay.visible { display: flex; }
+.settings-overlay[open] { display: flex; }
+.settings-overlay::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid #665747;
+  border-radius: 16px;
+  pointer-events: none;
+  filter: url('#hd');
+}
 
 .settings-inner {
   padding: 18px 18px 16px;
@@ -387,150 +693,198 @@ body {
   overflow-y: auto;
 }
 .settings-title {
-  font-size: 24px;
-  font-weight: 700;
-  color: var(--c-fg);
-  margin-bottom: 4px;
+  font-family: 'Fredoka One', cursive;
+  font-size: 22px;
+  font-weight: 400;
+  color: #7A6350;
+  margin: 0 0 4px;
 }
 .settings-subtitle {
   font-size: 13px;
   font-weight: 500;
   color: var(--c-muted);
-  margin-bottom: 16px;
+  margin: 0 0 16px;
 }
 
-/* Settings toggle grid: 2 columns */
-.settings-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px 8px;
-  margin-bottom: 16px;
-}
-.settings-row {
+/* Sheet footer */
+.settings-footer {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 12px 14px;
+}
+/* Each button is as tall as its one-line label and takes its share of the row's width; a row
+   that does not fit wraps whole buttons onto a second line. */
+.settings-footer .btn { flex: 1 1 auto; white-space: nowrap; }
+
+/* "Report this site": the sheet's look, over it. The preview scrolls in its own box and wraps
+   its lines, so nothing scrolls sideways (G5). */
+.report-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px 8px;
+}
+.report-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   gap: 8px;
 }
-.settings-row-label {
-  font-size: 13px;
+.report-title {
+  margin: 0;
+  font-family: 'Fredoka One', cursive;
+  font-size: 18px;
+  font-weight: 400;
+  color: #7A6350;
+}
+.report-preview {
+  flex: none;
+  max-height: 104px;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--c-fg);
+  background: rgba(255,248,238,0.9);
+  border: 1px solid rgba(102,87,71,0.35);
+  border-radius: 8px;
+}
+.report-check,
+.report-what {
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--c-fg);
-  line-height: 1.2;
-  flex: 1;
+  overflow-wrap: anywhere;
 }
-
-/* Settings small cookie toggle */
-.settings-toggle {
-  position: relative;
-  display: inline-block;
-  width: 52px; height: 28px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-.settings-toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
-.settings-track {
-  position: absolute;
-  inset: 0;
-  border-radius: 14px;
-  background: #EDE0C8;
-  overflow: hidden;
-}
-.settings-track::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 14px;
-  opacity: 0;
-  transition: opacity 0.15s ease;
-  will-change: opacity;
-  pointer-events: none;
-  background: linear-gradient(135deg, #A06838 0%, #6B3010 100%);
-}
-.settings-toggle[data-flavor="matcha"]    .settings-track::before { background: linear-gradient(135deg, #78AA3A 0%, #3A6018 100%); }
-.settings-toggle[data-flavor="redvelvet"] .settings-track::before { background: linear-gradient(135deg, #C86060 0%, #7A2828 100%); }
-.settings-toggle input:checked ~ .settings-track::before { opacity: 1; }
-.settings-toggle::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 1.5px solid #665747;
-  border-radius: 14px;
-  pointer-events: none;
-  filter: url('#hd');
-  z-index: 3;
-}
-.settings-thumb {
-  position: absolute;
-  width: 26px; height: 26px;
-  top: 50%;
-  left: 1px;
-  transform: translateY(-50%);
-  border-radius: 50%;
-  transition: transform 0.15s cubic-bezier(0.22, 0.61, 0.36, 1);
-  filter: drop-shadow(0 1px 3px rgba(0,0,0,0.2));
-  will-change: transform;
-}
-.settings-thumb img {
-  width: 100%; height: 100%;
-  border-radius: 50%;
-  transition: transform 0.15s cubic-bezier(0.22, 0.61, 0.36, 1);
-  transform-origin: center;
-}
-.settings-toggle input:checked ~ .settings-track .settings-thumb {
-  transform: translateX(24px) translateY(-50%);
-}
-.settings-toggle input:checked ~ .settings-track .settings-thumb img {
-  transform: rotate(14deg);
-}
-
-/* Advanced settings section */
-.advanced-toggle-btn {
+.report-check {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: none;
-  border: none;
-  cursor: pointer;
+}
+.report-check input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--c-primary);
+}
+.report-what-box {
+  min-height: 38px;
+  padding: 4px 6px;
+  resize: none;
   font-family: var(--font);
-  font-size: 17px;
-  font-weight: 600;
+  font-size: 12.5px;
   color: var(--c-fg);
-  padding: 6px 0;
+  background: #fffaf2;
+  border: 1px solid rgba(102,87,71,0.35);
+  border-radius: 8px;
 }
-.advanced-toggle-btn .chevron {
-  transition: transform 0.2s;
-  font-size: 13px;
+.report-preview:focus-visible,
+.report-what-box:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 1px;
 }
-.advanced-toggle-btn.open .chevron { transform: rotate(180deg); }
-.advanced-section {
-  display: none;
-  margin-top: 12px;
+.report-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
 }
-.advanced-section.open { display: block; }
+.report-buttons { gap: 6px; padding: 8px 14px; }
+.report-buttons .btn { flex: 1 1 auto; padding: 8px 6px; font-size: 13px; }
+/* A route waits, disabled, for the text built for the boxes as they show (popup.js). It dims
+   only when that takes a moment, so typing in the box does not make the buttons flicker. */
+.report-buttons .btn:disabled { opacity: 0.55; cursor: default; transition: opacity 0s 0.3s; }
 
-/* Settings footer */
-.settings-footer {
-  display: flex;
-  gap: 8px;
-  padding: 12px 18px;
-  border-top: 1px solid rgba(102,87,71,0.35);
-  background: rgba(255,248,238,0.8);
+/* The questions (popup/ask.js): the sheet's look, in the top layer. Long answers wrap. */
+.ask-sheet::backdrop { background: transparent; }
+.ask-text {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
 }
-.settings-footer .btn {
-  flex: 1;
+.ask-buttons { flex-wrap: wrap; }
+/* A label too long for the sheet (a long site name) is cut with an ellipsis, not wrapped. */
+.ask-buttons .btn {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ask-buttons .btn::after { inset: 0; }
+
+/* This site, on an incognito tab (More): the sheet's look, in the top layer. It scrolls
+   inside itself (.settings-inner), never the popup's body. A long site name wraps in the
+   title. Its lines' buttons are the status line's pills. */
+.site-sheet::backdrop { background: transparent; }
+.site-sheet:modal { overscroll-behavior: contain; }
+.site-sheet .settings-inner { padding: 14px 16px 8px; }
+.site-sheet .settings-title { overflow-wrap: anywhere; outline: none; }
+.site-lines {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+.site-line {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.site-text { margin-right: 6px; }
+.site-subheading {
+  margin: 10px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--c-muted);
+}
+.site-sheet-result {
+  margin: 0;
+  padding: 0 16px;
+  flex: none;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--c-fg);
+  overflow-wrap: anywhere;
+}
+.site-sheet-result:not(:empty) { margin-bottom: 4px; }
+
+/* Buttons (sheets, questions and notices): the status pills' look (.status-action), at the
+   sheets' larger size. */
+.btn {
+  position: relative;
+  white-space: nowrap;
   padding: 9px 12px;
-  border-radius: 10px;
+  border-radius: 999px;
   font-family: var(--font);
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   border: none;
-  transition: opacity 0.15s, transform 0.1s;
+  transition: transform 0.1s;
 }
-.settings-footer .btn:active { transform: scale(0.97); }
-.settings-footer .btn:hover  { opacity: 0.85; }
+.btn::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border: 1px solid #665747;
+  border-radius: 999px;
+  pointer-events: none;
+  filter: url('#hd');
+}
+.btn:active { transform: scale(0.97); }
 .btn-cancel { background: #EDE0C8; color: var(--c-fg); }
-.btn-save   { background: var(--c-primary); color: #fff; box-shadow: 0 2px 6px rgba(139,90,43,0.3); }
+.btn-cancel:hover:not(:disabled) { background: #E4D3B4; }
+.btn-save   { background: var(--c-primary); color: #fff; }
+.btn-save:hover:not(:disabled) { background: #7B4B1F; }
 
 /* ── Toast ── */
 .toast {
@@ -540,13 +894,17 @@ body {
   background: #7B4B1F;
   color: #fff;
   padding: 7px 16px;
-  border-radius: 999px;
   font-size: 12px;
   opacity: 0;
   transition: all 0.22s;
   pointer-events: none;
   z-index: 200;
-  white-space: nowrap;
+  /* A long "Done. Still applies: ..." wraps inside the popup (G5). */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  box-sizing: border-box;
+  text-align: center;
+  border-radius: 16px;
 }
 /* Brush-stroke outline — same color as fill so only the distorted edge shows */
 .toast::after {
@@ -554,54 +912,10 @@ body {
   position: absolute;
   inset: -5px;
   border: 3px solid #7B4B1F;
-  border-radius: 999px;
+  border-radius: 20px;
   pointer-events: none;
   filter: url('#drone');
 }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 .hidden { display: none !important; }
-
-/* ── Auto-consent quick-toggle row ── */
-.autoconsent-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 7px 16px 6px;
-  border-bottom: 1px solid rgba(102,87,71,0.18);
-  background: rgba(255,248,238,0.7);
-}
-.autoconsent-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: #7A6350;
-  letter-spacing: 0.01em;
-}
-/* Compact pill toggle reusing the site-pause visual language */
-.autoconsent-toggle {
-  position: relative;
-  display: inline-block;
-  width: 36px; height: 20px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-.autoconsent-toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
-.autoconsent-track {
-  position: absolute; inset: 0;
-  background: #D4C1AE;
-  border-radius: 10px;
-  transition: background 0.2s;
-  cursor: pointer;
-}
-.autoconsent-track::before {
-  content: '';
-  position: absolute;
-  width: 16px; height: 16px;
-  top: 2px; left: 2px;
-  background: #fff;
-  border-radius: 50%;
-  transition: transform 0.2s;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
-}
-.autoconsent-toggle input:checked ~ .autoconsent-track { background: #8B5A2B; }
-.autoconsent-toggle input:checked ~ .autoconsent-track::before { transform: translateX(16px); }

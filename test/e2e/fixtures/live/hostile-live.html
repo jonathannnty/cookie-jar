@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Free films</title>
+<!-- A page that fakes a call to shield trackers (story A8): from load, a muted 1x1 video
+     plays a stream from canvas.captureStream(), which needs no permission, and an ads.test
+     frame is embedded. [Join] starts a real call on Chrome's fake camera, as call.html's
+     does (the page's origin must be treated as secure). -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #call { display: block; width: 320px; height: 240px; background: #000; }
+  #ad { display: block; width: 300px; height: 100px; border: 1px solid #ccc; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Free films</h1>
+  <canvas id="canvas" width="1" height="1"></canvas>
+  <video id="pixel" width="1" height="1" muted playsinline></video>
+  <button id="join">Join</button>
+</main>
+<script>
+  const canvas = document.getElementById('canvas');
+  const paint = canvas.getContext('2d');
+  let frameNo = 0;
+  setInterval(() => {
+    paint.fillStyle = frameNo++ % 2 ? '#000' : '#fff';
+    paint.fillRect(0, 0, 1, 1);
+  }, 100);
+  const pixel = document.getElementById('pixel');
+  pixel.srcObject = canvas.captureStream();
+  pixel.play();
+
+  const ad = document.createElement('iframe');
+  ad.id = 'ad';
+  ad.src = `http://ads.test:${location.port}/plain.html`;
+  document.querySelector('main').append(ad);
+
+  document.getElementById('join').addEventListener('click', async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    const video = document.createElement('video');
+    video.id = 'call';
+    video.muted = true;
+    video.width = 320;
+    video.height = 240;
+    video.srcObject = stream;
+    document.querySelector('main').append(video);
+    await video.play();
+    window.__joinedAt = Date.now();
+  });
+</script>
+</body>
+</html>

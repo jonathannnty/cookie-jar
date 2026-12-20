@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>University sign-in</title>
+<!-- The IdP of saml-post (story B3), on idp.test, opened with a SAMLRequest. As it loads it
+     sets a tracker-named cookie of its own, _gcl_au (window.__setAt: when), which its
+     sign-in needs: 6 s after load, past the deletion grace, it posts the SAMLResponse back
+     to the service provider's /_/post with form.submit(), which fires no submit event, if
+     the cookie is still there; else it says the sign-in failed and posts nothing. The
+     service provider is sp.test, or the host ?acs=<host> names. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Signing you in</h1>
+  <form id="saml" method="post">
+    <input type="hidden" name="SAMLResponse" value="PHNhbWxwOlJlc3BvbnNlIC8+">
+    <input type="hidden" name="RelayState" value="courses">
+  </form>
+</main>
+<script>
+  const form = document.getElementById('saml');
+  const sp = new URLSearchParams(location.search).get('acs') || 'sp.test';
+  form.action = `http://${sp}:${location.port}/_/post?status=303&to=${encodeURIComponent('/signin/saml-sp.html?view=home')}`;
+  document.cookie = `_gcl_au=1.1.idp; path=/; max-age=${60 * 60 * 24 * 365}`;
+  window.__setAt = Date.now();
+  setTimeout(() => {
+    if (!document.cookie.split('; ').some((pair) => pair.startsWith('_gcl_au='))) {
+      document.getElementById('state').textContent = 'Sign-in failed: the IdP lost its cookie';
+      return;
+    }
+    form.submit();
+  }, 6000);
+</script>
+</body>
+</html>

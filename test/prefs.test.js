@@ -23,3 +23,20 @@ test('mergePrefs preserves a user-disabled autoConsent', () => {
   const merged = CookiePrefs.mergePrefs({ autoConsent: { enabled: false } });
   assert.equal(merged.autoConsent.enabled, false);
 });
+
+test('mergePrefs backfills runOnLocalSites and simple.functional for 1.1.2 prefs', () => {
+  const m = CookiePrefs.mergePrefs({ mode: 'simple', simple: { necessary: true, optional: false } });
+  assert.equal(m.runOnLocalSites, false); assert.equal(m.simple.functional, true); assert.equal(m.simple.optional, false);
+});
+
+test('mergePrefs keeps a saved runOnLocalSites', () => {
+  assert.equal(CookiePrefs.mergePrefs({ runOnLocalSites: true }).runOnLocalSites, true);
+});
+
+test('mergePrefs turns an unknown mode into simple', () => {
+  assert.equal(CookiePrefs.mergePrefs({ mode: 'bogus' }).mode, 'simple');
+  assert.equal(CookiePrefs.mergePrefs({ mode: 7 }).mode, 'simple');
+  assert.equal(CookiePrefs.mergePrefs({}).mode, 'simple');
+  assert.equal(CookiePrefs.mergePrefs(undefined).mode, 'simple');
+  assert.equal(CookiePrefs.mergePrefs({ mode: 'advanced' }).mode, 'advanced');
+});

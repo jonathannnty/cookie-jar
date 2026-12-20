@@ -1,0 +1,40 @@
+{
+  "format": 1,
+  "carried": {
+    "hosts": ["login.carried.test", "dead.carried.test"],
+    "suffixes": ["carried-idp.test"]
+  },
+  "providers": [
+    {
+      "id": "alpha",
+      "entityDomains": ["alpha.test"],
+      "discovery": ["https://login.alpha.test/.well-known/openid-configuration"],
+      "canaries": ["https://login.alpha.test/authorize?client_id=x"],
+      "m365": { "instances": ["Worldwide"], "endpointSetIds": { "Worldwide": [56] } }
+    },
+    {
+      "id": "beta",
+      "entityDomains": ["beta.test", "beta-idp.test"],
+      "discovery": ["https://beta.test/.well-known/openid-configuration"],
+      "suffixes": ["beta-idp.test"]
+    },
+    {
+      "id": "gamma",
+      "entityDomains": ["gamma.test", "web.test"],
+      "discovery": ["https://www.gamma.test/.well-known/openid-configuration"],
+      "productHosts": ["www.gamma.test"],
+      "hostSuffixes": ["web.test"],
+      "pathRules": [{ "hostSuffixes": ["web.test"], "prefixes": ["/__/auth/"] }]
+    },
+    {
+      "id": "delta",
+      "entityDomains": ["delta.test", "carried-idp.test"],
+      "fedcm": ["delta.test"],
+      "staticHosts": ["sso.carried-idp.test"]
+    },
+    {
+      "id": "legacy-dead-entries-for-health-demo",
+      "entityDomains": ["example.test"]
+    }
+  ]
+}

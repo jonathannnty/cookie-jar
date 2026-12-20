@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Bank</title>
+<!-- login-loop (story B10): a sign-in that marks the session with a tracker-named cookie,
+     _fbp, and then needs it. The page sets _fbp as it loads; "Continue" (#continue) goes to
+     /_/loop on this host, which 302s to ?other=<host> (portal.test by default) and back,
+     until the browser gives up, while the request lacks _fbp, and answers "Signed in" once
+     it carries it. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Bank</h1>
+  <p>Signing you in.</p>
+  <p><a id="continue" href="/_/loop">Continue</a></p>
+</main>
+<script>
+  document.cookie = `_fbp=fb.1.${Date.now()}.1; path=/; max-age=${60 * 60 * 24 * 365}`;
+  const other = new URLSearchParams(location.search).get('other') || 'portal.test';
+  document.getElementById('continue').href = `/_/loop?other=${encodeURIComponent(other)}&cookie=_fbp`;
+</script>
+</body>
+</html>

@@ -78,24 +78,43 @@ const CookieClassifier = (() => {
     },
   };
 
+  // The consent-state names (isConsentCookie): where a consent platform keeps the person's
+  // answer to its banner. "Choose again on this site" deletes these and nothing else. Each is
+  // necessary too, so automatic deletion keeps it (the floor). The rest of the necessary list
+  // is not consent state: deleting those could sign people out, or trip a bot, queue or fraud
+  // check.
+  const CONSENT_STATE = [
+    /^CookieConsent$/i, /^cookie_?consent$/i, /^cookiefirst-/i,
+    /^CONSENT$/, /^euconsent(-v2)?$/, /^cmapi_cookie_privacy/,
+    /^OptanonConsent$/, /^OptanonAlertBoxClosed$/,
+    // Didomi consent record
+    /^didomi_token$/, /^didomi_dcs$/,
+    // Google Additional Consent (rides alongside euconsent-v2)
+    /^addtl_consent$/,
+    // TrustArc consent record
+    /^notice_gdpr_prefs$/, /^notice_preferences$/, /^TAconsentID$/, /^cmapi_gtm_bl$/,
+    /^gdpr/i, /^usprivacy$/, /^cc_cookie$/,
+  ];
+
   const PATTERNS = {
     necessary: [
-      /^CookieConsent$/i, /^cookie_?consent$/i, /^cookiefirst-/i,
-      /^CONSENT$/, /^euconsent(-v2)?$/, /^cmapi_cookie_privacy/,
+      ...CONSENT_STATE,
       /^__Secure-/, /^__Host-/,
       /^cf_clearance$/, /^__cfduid$/, /^cf_ob_info$/, /^__cf_bm$/, /^_cfuvid$/, /^__cfruid$/,
       /^AWSALB$/, /^AWSALBCORS$/, /^AWSELBCORS$/,
       /^incap_ses_/, /^nlbi_/, /^visid_incap_/,
-      /^OptanonConsent$/, /^OptanonAlertBoxClosed$/,
-      // Didomi consent record
-      /^didomi_token$/, /^didomi_dcs$/,
-      // Google Additional Consent (rides alongside euconsent-v2)
-      /^addtl_consent$/,
-      // TrustArc consent record
-      /^notice_gdpr_prefs$/, /^notice_preferences$/, /^TAconsentID$/, /^cmapi_gtm_bl$/,
-      /^gdpr/i, /^usprivacy$/, /^cc_cookie$/,
+      // Akamai Bot Manager sensor and session cookies (bot defence; removing them re-triggers challenges)
+      /^_abck$/, /^bm_sz$/,
+      // Queue-it waiting room: records that the visitor was admitted from the queue
+      /^QueueITAccepted-/,
+      // Stripe fraud prevention: machine and session identifiers needed for payments
+      /^__stripe_mid$/, /^__stripe_sid$/,
+      // Facebook browser integrity and security checks (not used for ads)
+      /^datr$/, /^sb$/,
     ],
     authentication: [
+      // Facebook sign-in: c_user is the logged-in user id, xs is the session token
+      /^c_user$/, /^xs$/,
       /^(auth|access|id|refresh|api|bearer|jwt)[-_]?token$/i,
       /^JSESSIONID$/, /^PHPSESSID$/, /^ASPSESSIONID/,
       /^laravel_session$/, /^laravel_token$/, /^rails_session$/, /^flask_session$/,
@@ -164,16 +183,16 @@ const CookieClassifier = (() => {
     advertising: [
       /^IDE$/, /^DSID$/, /^test_cookie$/, /^__gads$/, /^__gpi$/,
       /^_ttp$/, /^ttcsid$/, /^_rdt_uuid$/, /^_rdt_cid$/,
-      /^_gcl_aw$/, /^_gcl_dc$/, /^_gcl_gb$/, /^_gac_/,
+      /^_gcl_aw$/, /^_gcl_dc$/, /^_gcl_gb$/, /^_gcl_au$/, /^_gac_/,
     ],
     tracking: [
-      /^_fbp$/, /^_fbc$/, /^fr$/, /^datr$/, /^sb$/, /^c_user$/, /^xs$/, /^wd$/,
+      /^_fbp$/, /^_fbc$/, /^fr$/, /^wd$/,
       /^MUID$/, /^MUIDB$/, /^WT_FPC$/, /^MC1$/,
       /^_clck$/, /^_clsk$/,
       /^_hjIncluded/, /^_hjFirstSeen/, /^_hjAbsoluteSession/,
       /^_tt_enable_cookie$/,
       /^ajs_/,
-      /^intercom[-_]/, /^_intercom/,
+      /^intercom[-_](?!session-|id-|device-id-)/, /^_intercom/,
       /^_mkto_trk$/, /^hubspotutk$/, /^__hstc$/, /^__hssc$/, /^__hssrc$/,
       /^ki_[ru]$/,
       /^_uetsid$/, /^_uetvid$/, /^_uetmsclkid$/,
@@ -191,11 +210,27 @@ const CookieClassifier = (() => {
       /^currency$/i, /^timezone$/i,
       /^(user[-_])?preferences$/i,
       /^font[-_]size$/i,
+      // Intercom messenger session, visitor and device ids (needed for the chat to work)
+      /^intercom-session-/, /^intercom-id-/, /^intercom-device-id-/,
     ],
   };
 
   function matchesAny(name, patterns) {
     return patterns.some(p => p.test(name));
+  }
+
+  // The names the classifier keeps for sign-in, security or load balancing: the
+  // authentication list, and the necessary list's names that are not consent state.
+  const KEPT_NOT_CONSENT = [
+    ...PATTERNS.authentication, ...PATTERNS.necessary.filter((pattern) => !CONSENT_STATE.includes(pattern)),
+  ];
+
+  // Whether a cookie's name is one where a consent platform keeps the person's answer
+  // (CONSENT_STATE), with the case rules the necessary list has for it. A name the
+  // classifier also keeps for sign-in, security or load balancing (KEPT_NOT_CONSENT) is
+  // none, whatever it starts with: gdpr.sid is a session id, as connect.sid is.
+  function isConsentCookie(name) {
+    return typeof name === 'string' && matchesAny(name, CONSENT_STATE) && !matchesAny(name, KEPT_NOT_CONSENT);
   }
 
   function classifyCookie(cookie, currentDomain) {
@@ -246,5 +281,5 @@ const CookieClassifier = (() => {
     return { necessary, optional, total: cookies.length };
   }
 
-  return { CATEGORIES, classifyCookie, groupByCategory, isNecessaryCategory, countByGroup };
+  return { CATEGORIES, classifyCookie, groupByCategory, isNecessaryCategory, countByGroup, isConsentCookie };
 })();

@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dashboard</title>
+<!-- Where silent-bounce (story B7) lands, on bounce.test, after a bounce through idp.test.
+     The page needs _gcl_au, a tracker-named cookie the bounce sets: with it, it reads
+     "Signed in", without it "Signed out". window.__landedAt: when it loaded. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="state">Signed out</h1>
+</main>
+<script>
+  if (document.cookie.split('; ').some((pair) => pair.startsWith('_gcl_au='))) document.getElementById('state').textContent = 'Signed in';
+  window.__landedAt = Date.now();
+</script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trail guide</title>
+<!-- Story D8: a site that picks each visitor's A/B variant from its own analytics ID, as a
+     testing tool does. Every page reads _ga, keeps its client ID or makes a new one when there
+     is none, and writes it again for two years, as Google Analytics does on every page. It
+     shows the variant the client ID gives (#variant), the client ID (#client), and a link to
+     the next page (#next): ?p=1 links to ?p=2, and so on to ?p=5, which has none. Had _ga been
+     deleted between two pages, the next one would make a new client ID, and might show the
+     other variant. window.__page, __variant and __client are set once _ga is written. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  .variant-A h1 { color: #1a5d2c; }
+  .variant-B h1 { color: #6b2a8c; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Trail guide</h1>
+  <p>Page <span id="page"></span> of 5.</p>
+  <p>Variant <strong id="variant"></strong>, for visitor <code id="client"></code>.</p>
+  <p><a id="next" href="">Next page</a></p>
+</main>
+<script>
+  const TWO_YEARS = 2 * 365 * 24 * 60 * 60;
+  const page = Number(new URLSearchParams(location.search).get('p')) || 1;
+  const stored = (document.cookie.split('; ').find((pair) => pair.startsWith('_ga=')) || '').slice('_ga='.length);
+  const client = stored || `GA1.1.${Math.floor(Math.random() * 1e9)}.${Math.floor(Date.now() / 1000)}`;
+  document.cookie = `_ga=${client}; path=/; max-age=${TWO_YEARS}`;
+  // The variant: the client ID's random part, even or odd.
+  const variant = Number(client.split('.')[2]) % 2 === 0 ? 'A' : 'B';
+  document.body.className = `variant-${variant}`;
+  document.getElementById('page').textContent = String(page);
+  document.getElementById('variant').textContent = variant;
+  document.getElementById('client').textContent = client;
+  const next = document.getElementById('next');
+  if (page < 5) next.href = `?p=${page + 1}`;
+  else next.remove();
+  Object.assign(window, { __page: page, __variant: variant, __client: client });
+</script>
+</body>
+</html>

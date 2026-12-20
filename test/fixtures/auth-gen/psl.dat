@@ -1,0 +1,6 @@
+// A small Public Suffix List for the auth-gen fixtures.
+// ===BEGIN ICANN DOMAINS===
+test
+co.test
+// ===BEGIN PRIVATE DOMAINS===
+web.test

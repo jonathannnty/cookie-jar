@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Acme</title>
+<!-- oauth-popup (story B1): an app on app.test that signs in through a provider's popup, as
+     "Sign in with Google" does. Sign in opens an empty popup window,
+     window.open('', 'x', 'width=500,height=600'), then sends it to the provider: this page
+     on idp.test, at ?view=provider, which is no sign-in URL. As it loads, the provider sets a
+     tracker-named cookie of its own, _gcl_au (window.__setAt: when), and shows a
+     Truyo-shaped consent banner, which the engine's "truyo" rule recognises. Continue goes
+     through /_/needs, which lets the sign-in finish only with _gcl_au: to ?view=done, which
+     tells the app (postMessage) and closes the popup, else to ?view=failed, which tells the
+     app the sign-in failed. The app shows "Signed in as Priya" or "Sign-in failed". -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main id="app" hidden>
+  <h1 id="state">Signed out</h1>
+  <p><button id="signin" type="button">Sign in with IdP</button></p>
+</main>
+<main id="provider" hidden>
+  <h1>Sign in to Acme</h1>
+  <p>Choose an account to continue to Acme.</p>
+  <button id="continue" type="button">Continue as Priya</button>
+</main>
+<main id="failed" hidden>
+  <h1>Sign-in failed</h1>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  const view = new URLSearchParams(location.search).get('view');
+  const enc = encodeURIComponent;
+  const app = `http://app.test:${location.port}`;
+  const idp = `http://idp.test:${location.port}`;
+  const page = '/signin/popup-opener.html';
+
+  function insertBanner() {
+    const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+    const answer = (value) => () => { document.cookie = `consent=${value}; path=/`; module.remove(); };
+    module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+    module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+    document.body.appendChild(module);
+  }
+
+  if (!view) {
+    document.getElementById('app').hidden = false;
+    const state = document.getElementById('state');
+    addEventListener('message', (event) => {
+      if (event.origin !== idp || !event.data) return;
+      state.textContent = event.data.signedIn === true ? `Signed in as ${event.data.name}` : 'Sign-in failed';
+    });
+    document.getElementById('signin').addEventListener('click', () => {
+      const popup = window.open('', 'x', 'width=500,height=600');
+      popup.location.href = `${idp}${page}?view=provider`;
+    });
+  }
+  if (view === 'provider') {
+    document.getElementById('provider').hidden = false;
+    document.cookie = `_gcl_au=1.1.idp; path=/; max-age=${60 * 60 * 24 * 365}`;
+    window.__setAt = Date.now();
+    insertBanner();
+    document.getElementById('continue').addEventListener('click', () => {
+      location.href = `/_/needs?cookie=_gcl_au&ok=${enc(`${page}?view=done`)}&fail=${enc(`${page}?view=failed`)}`;
+    });
+  }
+  if (view === 'done') {
+    window.opener.postMessage({ signedIn: true, name: 'Priya' }, app);
+    window.close();
+  }
+  if (view === 'failed') {
+    document.getElementById('failed').hidden = false;
+    window.opener.postMessage({ signedIn: false }, app);
+  }
+</script>
+</body>
+</html>

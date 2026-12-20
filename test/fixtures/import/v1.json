@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "exportedAt": "2025-11-02T09:14:00.000Z",
+  "preferences": {
+    "mode": "advanced",
+    "autoApply": true,
+    "categories": {
+      "necessary": true,
+      "session": true,
+      "authentication": true,
+      "tracking": false,
+      "advertising": false,
+      "analytics": true,
+      "functional": true,
+      "third-party": false,
+      "unknown": false
+    },
+    "simple": {
+      "necessary": true,
+      "functional": true,
+      "optional": false
+    },
+    "autoConsent": {
+      "enabled": true
+    }
+  },
+  "customRules": {
+    "domains": [
+      { "domain": "www.bank.example", "overrides": { "functional": true, "third-party": false, "unknown": false } },
+      { "domain": "accounts.bank.example", "overrides": { "analytics": false } },
+      { "domain": ".news.example", "overrides": { "tracking": false, "session": false } }
+    ],
+    "maxAgeDays": 30,
+    "blockedPatterns": ["_ga*", "fr"]
+  },
+  "pausedDomains": ["www.hackerrank.com", "mail.google.com", "hackerrank.com"]
+}

@@ -198,6 +198,44 @@ body {
   color: #8e725a;
 }
 
+/* ─── THIS SITE (spec 5.4) ───────────────────── */
+/* The tab the full page came from, in the cards' look: its text is .card-body's, its
+   buttons .cust-add-btn. Hidden as the panels are when there is no ?from=; then the intro
+   keeps the first card's room above it. */
+.site-card.fp-hidden { display: none; }
+.site-card.fp-hidden + .info-card { margin-top: 24px; }
+/* A site of 63 characters wraps, in the heading and in a line, and so does a long button
+   label: nothing reaches past the card. */
+.site-heading { overflow-wrap: anywhere; }
+.site-lines {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.site-lines + .site-subheading,
+.site-lines + .site-lines { margin-top: 14px; }
+.site-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.site-text { flex: 1 1 16em; min-width: 0; overflow-wrap: anywhere; }
+.site-line .site-action {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* "Your settings", as the Customize view's section titles. */
+.site-subheading {
+  font-size: clamp(13px, 1.3vw, 17px);
+  font-weight: 700;
+  color: #8e725a;
+  margin-bottom: 6px;
+}
+
 /* Safe vs Unsafe two-column */
 .card-two-col {
   display: flex;
@@ -397,6 +435,24 @@ body {
 
 }
 
+/* The row's label and, while the row is inactive, why. */
+.fp-toggle-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fp-toggle-text .fp-toggle-label { flex: none; }
+.fp-toggle-note {
+  font-size: clamp(10px, 1vw, 12px);
+  color: #8e725a;
+}
+/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
+.fp-toggle-row.inactive .fp-toggle,
+.fp-toggle-row.inactive .fp-toggle-label { opacity: 0.55; }
+.fp-toggle-row.inactive .fp-toggle { cursor: not-allowed; }
+
 /* ── Cookie toggle (67×38px) ── */
 .fp-toggle {
   position: relative;
@@ -445,7 +501,7 @@ body {
   background: linear-gradient(to right, #A7855F 0%, #7D4D1E 100%);
 }
 .fp-toggle[data-flavor="matcha"]    .fp-track::before { background: linear-gradient(to right, #BEC987 0%, #889643 85%); }
-.fp-toggle[data-flavor="redvelvet"] .fp-track::before { background: linear-gradient(to right, #E8B5AD 0%, #dc7d6f 100%); }
+.fp-toggle[data-flavor="redvelvet"] .fp-track::before { background: linear-gradient(to right, #D98B80 0%, #9E3B34 100%); }
 .fp-toggle input:checked ~ .fp-track::before { opacity: 1; }
 
 .fp-toggle::after {
@@ -459,7 +515,7 @@ body {
   z-index: 3;
 }
 .fp-toggle[data-flavor="matcha"]::after    { border-color: #465114; }
-.fp-toggle[data-flavor="redvelvet"]::after { border-color: #9a4b58; }
+.fp-toggle[data-flavor="redvelvet"]::after { border-color: #6B2D25; }
 
 .fp-thumb {
   position: absolute;
@@ -485,30 +541,11 @@ body {
 }
 .fp-toggle input:checked ~ .fp-track .fp-thumb img { transform: rotate(18deg); }
 
-/* ── Advanced Settings button ── */
-.fp-adv-btn {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-family: 'Fredoka One', 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(15px, 1.9vw, 26px);
-  font-weight: 400;
-  color: #8e725a;
-  padding: 6px 0;
-  line-height: 1;
+/* Mixed: the categories behind the row disagree (G2). The thumb stands in the middle. */
+.fp-toggle input:indeterminate ~ .fp-track::before { opacity: 0.5; }
+.fp-toggle input:indeterminate ~ .fp-track .fp-thumb {
+  transform: translateX(14.5px) translateY(-50%);
 }
-.fp-chevron {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition: transform 0.3s cubic-bezier(0.34, 1.26, 0.64, 1);
-}
-.fp-chevron svg { width: 22px; height: 22px; display: block; }
-.fp-adv-btn.open .fp-chevron { transform: rotate(180deg); }
 
 .fp-io-row {
   display: flex;
@@ -532,22 +569,82 @@ body {
 }
 .fp-io-btn:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
-.fp-adv-section {
-  max-height: 0;
+/* Previews before anything is written: an import (H11) and a pattern (B11). */
+.fp-preview {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(255,255,255,0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fp-preview[hidden], .fp-preview-row[hidden] { display: none; }
+.fp-preview .cust-section-desc { margin-bottom: 0; }
+.fp-preview-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fp-preview-row .fp-io-btn { flex: 0 0 auto; }
+.fp-io-btn[aria-pressed="true"] { background: #665747; border-color: #665747; color: #f4d6be; }
+.fp-preview-area { font-size: clamp(11px, 1vw, 13px); font-weight: 600; color: #8e725a; margin-top: 4px; }
+.fp-preview-list { margin: 0; padding-left: 18px; font-size: clamp(10px, 0.9vw, 12px); color: #665747; line-height: 1.5; }
+.fp-preview-matches { font-size: clamp(9px, 0.85vw, 11px); color: #8e725a; }
+
+/* ─── QUESTION (popup/ask.js) ────────────────── */
+/* This site's question, a modal <dialog> in the top layer, in the Settings modal's look:
+   its card is a .fp-settings-modal, which clips its inked edge as the Settings modal does.
+   The dialog is only the frame round the card, its padding the room for that edge. The
+   reset's margin: 0 would undo the browser's centring, so it is set again, and the
+   dialog's own border and background go. Its display and overflow stay the browser's: it
+   hides when closed, and a question taller than the window scrolls in it, whole, its
+   answers never cut off. Scrolling in it or over its backdrop does not scroll the page. */
+.fp-ask {
+  margin: auto;
+  padding: 6px;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+.fp-ask:modal { overscroll-behavior: contain; }
+.fp-ask::backdrop {
+  background: rgba(91, 74, 56, 0.40);
+  backdrop-filter: blur(4px);
   overflow: hidden;
-  opacity: 0;
-  margin-top: 0;
-  padding: 5px 0;
-  transition:
-    max-height 0.42s cubic-bezier(0.4, 0, 0.2, 1),
-    opacity 0.3s ease 0.06s,
-    margin-top 0.3s ease;
+  overscroll-behavior: contain;
 }
-.fp-adv-section.open {
-  max-height: 210px;
-  opacity: 1;
-  margin-top: 8px;
+.fp-ask-card {
+  width: 34rem;
+  max-width: 100%;
+  max-height: none;
+  gap: 18px;
 }
+.fp-ask-text {
+  font-size: clamp(13px, 1.2vw, 16px);
+  font-weight: 500;
+  line-height: 1.5;
+  color: #665747;
+  overflow-wrap: anywhere;
+}
+/* Its answers in the Settings modal's buttons: the main one as Import is (.cust-add-btn),
+   the others as Cancel is (.fp-io-btn). A long label wraps. */
+.fp-ask-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.fp-ask-buttons .btn {
+  max-width: 100%;
+  border-radius: 10px;
+  padding: 7px 16px;
+  font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
+  font-size: clamp(11px, 1vw, 13px);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: background 0.15s, border-color 0.15s;
+}
+.fp-ask-buttons .btn-save { background: #665747; border: 1.5px solid #665747; color: #f4d6be; font-weight: 600; }
+.fp-ask-buttons .btn-save:hover { background: #4e3f30; border-color: #4e3f30; }
+.fp-ask-buttons .btn-cancel { background: rgba(102,87,71,0.1); border: 1.5px solid rgba(102,87,71,0.25); color: #665747; font-weight: 500; }
+.fp-ask-buttons .btn-cancel:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
 /* ─── STATS PANEL ────────────────────────────── */
 .stats-panel {
@@ -778,9 +875,11 @@ body {
 }
 .cust-add-btn:hover { background: #4e3f30; }
 
+.fp-inline-error { margin-top: 6px; font-size: clamp(10px, 0.9vw, 12px); font-weight: 500; color: #943030; }
+
 .cust-domain-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 
-.cust-domain-item {
+.cust-domain-item, .cust-paused-item {
   background: rgba(255,255,255,0.3);
   border-radius: 12px;
   padding: 10px 12px;
@@ -788,7 +887,20 @@ body {
   flex-direction: column;
   gap: 6px;
 }
-.cust-domain-header { display: flex; justify-content: space-between; align-items: center; }
+.cust-domain-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.cust-domain-paused { margin-left: auto; font-size: clamp(9px, 0.8vw, 11px); color: #943030; font-style: italic; }
+
+/* Paused sites: each reason on its line, its source first; the row's buttons at its right. */
+.cust-paused-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.cust-paused-btn { padding: 4px 12px; }
+.cust-paused-reasons { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.cust-paused-reason { font-size: clamp(10px, 0.9vw, 12px); color: #665747; line-height: 1.4; }
+.cust-paused-source {
+  display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: 20px;
+  background: rgba(102,87,71,0.12); font-weight: 600; font-size: 0.9em;
+}
+/* Rendered while empty: it is a live region, so what it then says is announced. */
+.cust-forget-status { margin: 8px 0 0; }
 .cust-domain-name { font-size: clamp(11px, 1.1vw, 14px); font-weight: 600; color: #665747; }
 .cust-remove-btn {
   background: none; border: none; color: #b09080;
@@ -905,35 +1017,6 @@ body {
   transition: color 0.15s;
 }
 .footer-link:hover { color: #5b4a38; text-decoration: underline; }
-
-/* ─── TOAST ──────────────────────────────────── */
-.fp-toast {
-  position: fixed;
-  bottom: 44px;
-  left: 50%;
-  transform: translateX(-50%) translateY(6px);
-  background: #7B4B1F;
-  color: #fff;
-  padding: 7px 18px;
-  border-radius: 999px;
-  font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(11px, 1vw, 13px);
-  opacity: 0;
-  transition: opacity 0.22s, transform 0.22s;
-  pointer-events: none;
-  z-index: 300;
-  white-space: nowrap;
-}
-.fp-toast::after {
-  content: '';
-  position: absolute;
-  inset: -5px;
-  border: 3px solid #7B4B1F;
-  border-radius: 999px;
-  pointer-events: none;
-  filter: url('#drone');
-}
-.fp-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 /* ─── TOPBAR HOME BUTTON ─────────────────────── */
 .topbar-home-btn {

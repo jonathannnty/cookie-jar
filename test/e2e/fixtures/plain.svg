@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A picture opened as a page: a document with no body. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">
+  <title>Plain picture</title>
+  <rect width="320" height="120" fill="#ddd"/>
+  <text x="24" y="66" font-family="sans-serif" font-size="20">A plain picture</text>
+</svg>

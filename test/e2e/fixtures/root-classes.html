@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Projects</title>
+<!-- A dark-themed app that marks its state with a cookie-ish class, as real sites
+     do. ?cls=<class>&on=html|body|root puts the class on <html>, <body> or the
+     app root (#root) while the page parses. Like a live app, it changes the DOM
+     every 100 ms. -->
+<style>
+  html { background: #111; }
+  body { margin: 0; }
+  #root { min-height: 100vh; padding: 24px; box-sizing: border-box; color: #eee; font: 16px/1.5 sans-serif; }
+</style>
+<script>
+  const params = new URLSearchParams(location.search);
+  const mark = { cls: params.get('cls'), on: params.get('on') };
+  if (mark.cls && mark.on === 'html') document.documentElement.classList.add(mark.cls);
+</script>
+</head>
+<body>
+<script>if (mark.cls && mark.on === 'body') document.body.classList.add(mark.cls);</script>
+<div id="root">
+  <script>if (mark.cls && mark.on === 'root') document.getElementById('root').classList.add(mark.cls);</script>
+  <h1>Your projects</h1>
+  <p>Three projects, all up to date.</p>
+  <span id="tick">0</span>
+</div>
+<script>
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

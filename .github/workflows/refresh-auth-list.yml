@@ -1,0 +1,140 @@
+name: Refresh the sign-in provider list
+
+# Every week this reads the sources that data/auth-providers.json names and regenerates the
+# sign-in provider list. A change is proposed on a bot branch, in a pull request for the owner
+# to review. Nothing is merged here: the owner merges every change.
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+# Nothing by default: each job asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: refresh-auth-list
+  cancel-in-progress: false
+
+jobs:
+  # Reads the network and runs third-party code (npm ci, the unit tests), so it can only read
+  # the repository. What it made leaves it as an artifact.
+  generate:
+    if: github.repository == 'jonathannnty/cookie-jar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # Every branch: last week's health file is on origin/bot/auth-health.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Last week's health file
+        run: |
+          mkdir -p .cache out
+          if git rev-parse --verify --quiet origin/bot/auth-health >/dev/null; then
+            git show origin/bot/auth-health:auth-health.json > .cache/auth-health.json
+          else
+            echo '{"format":1}' > .cache/auth-health.json
+          fi
+      - name: The Public Suffix List
+        run: curl -fsS --max-time 15 -A "CookieJar-auth-list-bot (+https://github.com/jonathannnty/cookie-jar)" -o .cache/psl.dat https://publicsuffix.org/list/public_suffix_list.dat
+      - name: Generate the list
+        run: node scripts/gen-auth-hosts.mjs --live --psl .cache/psl.dat --previous data/auth-hosts.generated.json --health .cache/auth-health.json --health-out out/auth-health.json --summary out/summary.md --crossed out/crossed.json --removals-out out/removals --write
+      - run: npm test
+      - name: Copy the tested list
+        run: |
+          mkdir -p out/list/data out/list/utils
+          cp data/auth-hosts.generated.json out/list/data/
+          cp utils/auth-hosts.generated.js out/list/utils/
+          cp manifest.json out/list/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: auth-list
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+
+  # The scenario tests, on the list generate made, in the two halves ci.yml runs, each on its
+  # own runner with its own limit: in one, the suite takes about 31 minutes. They run here
+  # because a pull request opened with the job's token starts no other workflow (spec 5.6).
+  # Runs third-party code, so it can only read the repository; the artifact is data.
+  e2e:
+    if: github.repository == 'jonathannnty/cookie-jar'
+    needs: generate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The update scenario builds the 1.1.2 release from git ref e589faf.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/download-artifact@v8
+        with:
+          name: auth-list
+          path: out
+      - name: The generated list, where generate wrote it
+        run: |
+          cp out/list/data/auth-hosts.generated.json data/
+          cp out/list/utils/auth-hosts.generated.js utils/
+          cp out/list/manifest.json .
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: This half of the scenario tests
+        run: node --test --test-concurrency=1 --test-shard="$SHARD" "test/e2e/*.spec.js"
+        env:
+          SHARD: ${{ matrix.shard }}
+
+  # Can push, so it runs nothing the other jobs installed: no npm ci and nothing from
+  # node_modules, only Node's built-ins, git and gh. The artifact is data, and the publish
+  # script checks it before it runs a command.
+  publish:
+    if: github.repository == 'jonathannnty/cookie-jar'
+    needs: [generate, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      # To start ci.yml on the bot's branch: a pull request opened with this token starts none.
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v8
+        with:
+          name: auth-list
+          path: out
+      # The token stays in the environment: git reads it through gh's credential helper.
+      - name: Let git push through gh
+        run: gh auth setup-git
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Publish
+        run: node scripts/auth-list-publish.mjs --artifact out
+        env:
+          GH_TOKEN: ${{ github.token }}

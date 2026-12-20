@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trail shop</title>
+<!-- Sets four cookies from a page script: two Cookie Jar deletes by default, _gcl_au
+     (advertising) and _fbp (tracking), and two it keeps, sessionid (a sign-in cookie)
+     and lang (functional). __setAt is the time they were set (Date.now()); __present
+     lists the names the page could read right after. Like a live page, it changes the
+     DOM every 100 ms: the engine's detection waits for a change between its tries. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Trail shop</h1>
+  <p>Boots, packs and maps for the long way round.</p>
+  <p>Visitors today: <span id="tick">0</span></p>
+</main>
+<script>
+  const YEAR = 60 * 60 * 24 * 365;
+  for (const pair of ['_gcl_au=1', '_fbp=1', 'sessionid=1', 'lang=en']) {
+    document.cookie = `${pair}; path=/; max-age=${YEAR}`;
+  }
+  window.__setAt = Date.now();
+  window.__present = document.cookie.split('; ').filter(Boolean).map((c) => c.split('=')[0]).sort();
+
+  let ticks = 0;
+  setInterval(() => {
+    const tick = document.createElement('span');
+    tick.id = 'tick';
+    tick.textContent = String(++ticks);
+    document.getElementById('tick').replaceWith(tick);
+  }, 100);
+</script>
+</body>
+</html>

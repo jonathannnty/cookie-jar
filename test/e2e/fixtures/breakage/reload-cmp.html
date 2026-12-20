@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shop</title>
+<!-- cmp-reload-loop (story E4): a Truyo-shaped consent banner, recognised by the engine's
+     "truyo" rule (as truyo.html), from a platform that reloads the page with
+     location.reload() 500 ms after each answer and shows its banner again on every load.
+     #loads counts the loads of the tab (sessionStorage). -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #truyo-consent-module { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shop</h1>
+  <p>Our products.</p>
+  <p>Loads: <span id="loads">0</span></p>
+</main>
+<template id="truyo-banner">
+  <div id="truyo-consent-module">
+    <div id="truyo-cookieBarContent">
+      <p>We use cookies to improve your experience.</p>
+      <button id="acceptAllCookieButton">Accept all</button>
+      <button id="declineAllCookieButton">Decline all</button>
+    </div>
+  </div>
+</template>
+<script>
+  const loads = Number(sessionStorage.getItem('loads') || 0) + 1;
+  sessionStorage.setItem('loads', String(loads));
+  document.getElementById('loads').textContent = String(loads);
+  const module = document.getElementById('truyo-banner').content.firstElementChild.cloneNode(true);
+  const answer = (value) => () => {
+    document.cookie = `consent=${value}; path=/`;
+    module.remove();
+    setTimeout(() => location.reload(), 500);
+  };
+  module.querySelector('#acceptAllCookieButton').addEventListener('click', answer('accepted'));
+  module.querySelector('#declineAllCookieButton').addEventListener('click', answer('rejected'));
+  document.body.appendChild(module);
+</script>
+</body>
+</html>

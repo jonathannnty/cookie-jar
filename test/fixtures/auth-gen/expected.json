@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "carried": {
+    "hosts": [
+      "dead.carried.test",
+      "login.carried.test"
+    ],
+    "suffixes": [
+      "carried-idp.test"
+    ]
+  },
+  "hosts": [
+    {
+      "host": "gone.example.test",
+      "providers": [
+        "legacy-dead-entries-for-health-demo"
+      ]
+    },
+    {
+      "host": "id.delta.test",
+      "providers": [
+        "delta"
+      ]
+    },
+    {
+      "host": "login.alpha.test",
+      "providers": [
+        "alpha"
+      ]
+    }
+  ],
+  "suffixes": [
+    {
+      "suffix": "beta-idp.test",
+      "providers": [
+        "beta"
+      ]
+    }
+  ],
+  "pathRules": [
+    {
+      "host": "www.gamma.test",
+      "prefixes": [
+        "/dialog/oauth"
+      ],
+      "providers": [
+        "gamma"
+      ]
+    },
+    {
+      "suffix": "web.test",
+      "prefixes": [
+        "/__/auth/"
+      ],
+      "providers": [
+        "gamma"
+      ]
+    }
+  ]
+}

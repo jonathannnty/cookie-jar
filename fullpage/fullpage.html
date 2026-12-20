@@ -4,9 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Cookie Jar</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@300;400;500;600;700&family=Fredoka+One&display=swap">
+  <link rel="stylesheet" href="../styles/fonts.css">
   <link rel="stylesheet" href="fullpage.css">
 </head>
 <body>
@@ -17,10 +15,6 @@
     <filter id="hd" x="-15%" y="-15%" width="130%" height="130%" color-interpolation-filters="sRGB">
       <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="4" seed="6" result="n"/>
       <feDisplacementMap in="SourceGraphic" in2="n" scale="4.5" xChannelSelector="R" yChannelSelector="G"/>
-    </filter>
-    <filter id="drone" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.025 0.055" numOctaves="5" seed="9" result="n"/>
-      <feDisplacementMap in="SourceGraphic" in2="n" scale="9" xChannelSelector="R" yChannelSelector="G"/>
     </filter>
   </defs>
 </svg>
@@ -68,6 +62,16 @@
 <div class="main-wrapper">
 <main class="main" id="mainContent">
   <div class="info-column">
+
+    <!-- This site: the tab the full page came from (?from=), where More opens it (spec 5.4).
+         Hidden as the panels are; fullpage.js shows it only with a from, and draws it. -->
+    <div class="info-card site-card fp-hidden" id="siteCard">
+      <h2 class="card-title site-heading" id="siteHeading" tabindex="-1">This site</h2>
+      <p class="card-body site-message" id="siteMessage" hidden></p>
+      <div class="card-body site-view" id="siteView"></div>
+      <!-- What a button did. A live region: rendered while empty, so that what it says is announced. -->
+      <p class="card-body site-result" id="siteResult" role="status"></p>
+    </div>
 
     <!-- Intro card -->
     <div class="info-card">
@@ -206,7 +210,7 @@
           <button class="stats-btn active" data-type="bar">By Website</button>
           <button class="stats-btn" data-type="line">Over Time</button>
           <button class="stats-btn" data-type="donut">Breakdown</button>
-          <button class="stats-export-btn" id="statsExportBtn" title="Export blocked log as CSV">
+          <button class="stats-export-btn" id="statsExportBtn" title="Export daily counts as CSV">
             <img src="../figma/svg/Download.svg" alt="Download CSV" width="16" height="16">
           </button>
         </div>
@@ -214,8 +218,7 @@
           <button class="stats-btn active" data-period="today">Today</button>
           <button class="stats-btn" data-period="week">Week</button>
           <button class="stats-btn" data-period="month">Month</button>
-          <button class="stats-btn" data-period="year">Year</button>
-          <button class="stats-btn" data-period="all">All Time</button>
+          <button class="stats-btn" data-period="all">Last 90 days</button>
         </div>
       </div>
     </div>
@@ -243,22 +246,31 @@
         <p class="stats-count" id="custRuleCount">— rules active</p>
       </div>
     </div>
+    <p class="fp-inline-error" id="custRulesError" role="alert" hidden></p>
 
     <div class="cust-body">
 
       <div class="cust-section">
-        <h3 class="cust-section-title">Per-Domain Rules</h3>
+        <h3 class="cust-section-title" id="custPausedHeading" tabindex="-1">Paused sites</h3>
+        <p class="cust-section-desc">Where Cookie Jar stands down or holds still now, and why: the sites you paused, those paused automatically after they broke, sign-ins and calls under way, and the sites where you answer banners yourself.</p>
+        <p class="fp-inline-error" id="custPausedError" role="alert" hidden></p>
+        <div class="cust-domain-list" id="custPausedList"></div>
+      </div>
+
+      <div class="cust-section">
+        <h3 class="cust-section-title" id="custDomainHeading" tabindex="-1">Per-Domain Rules</h3>
         <p class="cust-section-desc">Override global preferences for specific sites — for example, allow analytics on a trusted site but block it everywhere else.</p>
         <div class="cust-input-row">
-          <input type="text" class="cust-input" id="custDomainInput" placeholder="e.g. example.com">
+          <input type="text" class="cust-input" id="custDomainInput" placeholder="e.g. example.com" aria-describedby="custDomainError">
           <button class="cust-add-btn" id="custAddDomain">Add</button>
         </div>
+        <p class="fp-inline-error" id="custDomainError" role="alert" hidden></p>
         <div class="cust-domain-list" id="custDomainList"></div>
       </div>
 
       <div class="cust-section">
         <h3 class="cust-section-title">Block Persistent Cookies</h3>
-        <p class="cust-section-desc">Block any cookie that persists longer than the chosen number of days, regardless of its category.</p>
+        <p class="cust-section-desc">Block any cookie that persists longer than the chosen number of days. Functional cookies and cookies Cookie Jar always keeps are not affected.</p>
         <div class="cust-persist-row">
           <label class="cust-persist-toggle">
             <input type="checkbox" id="custPersistToggle">
@@ -275,10 +287,20 @@
         <p class="cust-section-desc">Block cookies whose names match a pattern. Use <code>*</code> as a wildcard — e.g. <code>_ga*</code> blocks <code>_ga</code>, <code>_ga_abc</code>, and any other name starting with <code>_ga</code>.</p>
         <div class="cust-presets" id="custPresets"></div>
         <div class="cust-input-row" style="margin-top:10px">
-          <input type="text" class="cust-input" id="custPatternInput" placeholder="Custom pattern, e.g. my_cookie*">
+          <input type="text" class="cust-input" id="custPatternInput" placeholder="Custom pattern, e.g. my_cookie*" aria-describedby="custPatternError">
           <button class="cust-add-btn" id="custAddPattern">Add</button>
         </div>
+        <p class="fp-inline-error" id="custPatternError" role="alert" hidden></p>
+        <!-- What a pattern would delete, or the question for a cookie Cookie Jar keeps (fullpage.js fills it). -->
+        <div class="fp-preview" id="custPatternPreview" hidden></div>
         <div class="cust-custom-patterns" id="custCustomPatterns"></div>
+      </div>
+
+      <div class="cust-section">
+        <h3 class="cust-section-title">Cookie Jar's history</h3>
+        <p class="cust-section-desc">Cookie Jar keeps statistics, diagnostics for reports, automatic pauses and the banners it answered on this device. Chrome's "Clear browsing data" does not remove them.</p>
+        <button class="cust-add-btn" id="custForget">Forget Cookie Jar's history</button>
+        <p class="cust-section-desc cust-forget-status" id="custForgetStatus" role="status"></p>
       </div>
 
     </div>
@@ -301,88 +323,45 @@
     <div class="fp-settings-body">
       <h3 class="fp-settings-subtitle">Set Your Cookie Preferences</h3>
 
-      <div class="fp-settings-grid">
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="choc">
-            <input type="checkbox" data-cat="session">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-choc.svg" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Session Cookies</span>
-        </div>
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="mm">
-            <input type="checkbox" data-cat="tracking">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-mm.svg" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Tracking Cookies</span>
-        </div>
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="matcha">
-            <input type="checkbox" data-cat="authentication">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-matcha.svg" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Authentication Cookies</span>
-        </div>
-        <div class="fp-toggle-row">
-          <label class="fp-toggle" data-flavor="redvelvet">
-            <input type="checkbox" data-cat="third-party">
-            <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-redvelvet.png" alt="" loading="lazy"></div></div>
-          </label>
-          <span class="fp-toggle-label">Third-Party Cookies</span>
-        </div>
-      </div>
-
-      <button class="fp-adv-btn" id="fpAdvBtn">
-        Advanced Settings
-        <span class="fp-chevron">
-          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z"/>
-          </svg>
-        </span>
-      </button>
-
-      <div class="fp-adv-section" id="fpAdvSection">
-        <div class="fp-settings-grid">
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="matcha">
-              <input type="checkbox" data-cat="analytics">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-matcha.svg" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Analytics Cookies</span>
-          </div>
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="redvelvet">
-              <input type="checkbox" data-cat="advertising">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-redvelvet.png" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Advertising Cookies</span>
-          </div>
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="choc">
-              <input type="checkbox" data-cat="functional">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-choc.svg" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Functional Cookies</span>
-          </div>
-          <div class="fp-toggle-row">
-            <label class="fp-toggle" data-flavor="mm">
-              <input type="checkbox" data-cat="unknown">
-              <div class="fp-track"><div class="fp-thumb"><img src="../icons/cookie-mm.svg" alt="" loading="lazy"></div></div>
-            </label>
-            <span class="fp-toggle-label">Unknown Cookies</span>
-          </div>
-        </div>
-      </div>
+      <!-- The popup's three rows, which act on all sites (fullpage.js builds them). -->
+      <div class="fp-settings-grid" id="fpRows"></div>
+      <p class="fp-inline-error" id="fpRowsError" role="alert" hidden></p>
 
       <div class="fp-io-row">
         <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>
         <button class="fp-io-btn" id="fpImportSettings">&#8593; Import Settings</button>
         <input type="file" id="fpImportFile" accept=".json" style="display:none">
       </div>
+      <p class="fp-inline-error" id="fpImportError" role="alert" hidden></p>
+      <!-- What a chosen file would change; fullpage.js fills it, and nothing is written before Import. -->
+      <div class="fp-preview" id="fpImportPreview" hidden>
+        <p class="cust-section-desc">Importing this file would make these changes. Nothing changes until you choose Import.</p>
+        <div id="fpImportChanges"></div>
+        <div class="fp-preview-row" id="fpImportPauses">
+          <span class="cust-section-desc">The file's paused sites:</span>
+          <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
+          <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
+          <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
+        </div>
+        <div class="fp-preview-row">
+          <button class="cust-add-btn" id="fpImportConfirm">Import</button>
+          <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
+        </div>
+      </div>
     </div>
 
   </div>
 </div>
+
+<!-- ══ QUESTION ════════════════════════════════════════ -->
+<!-- The page's questions (popup/ask.js): This site's Choose again asks whether to reload.
+     A modal dialog in the Settings modal's look; ask.js fills it, every string as text. -->
+<dialog class="fp-ask" id="askSheet" aria-labelledby="askText">
+  <div class="fp-settings-modal fp-ask-card">
+    <p class="fp-ask-text" id="askText"></p>
+    <div class="fp-ask-buttons" id="askButtons"></div>
+  </div>
+</dialog>
 
 <footer class="site-footer">
   <span>© 2026 Snickerdoodles</span>
@@ -520,10 +499,23 @@
   </div>
 </div>
 
-<div class="fp-toast" id="fpToast"></div>
-
 <script src="../utils/cookie-classifier.js"></script>
 <script src="../utils/prefs.js"></script>
+<script src="../utils/settings.js"></script>
+<script src="../vendor/tldts/tldts.bundle.js"></script>
+<script src="../utils/site.js"></script>
+<script src="../utils/policy.js"></script>
+<script src="../utils/cookie-rules.js"></script>
+<script src="../utils/settings-file.js"></script>
+<script src="../utils/settings-file-ui.js"></script>
+<script src="../utils/pref-rows.js"></script>
+<script src="../utils/stats.js"></script>
+<script src="../utils/status-copy.js"></script>
+<script src="../utils/report.js"></script>
+<script src="../utils/status-view.js"></script>
+<script src="../utils/site-view.js"></script>
+<script src="../utils/status-actions.js"></script>
+<script src="../popup/ask.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>
