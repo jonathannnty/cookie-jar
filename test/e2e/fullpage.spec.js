@@ -513,6 +513,25 @@ test('fullpage-rules: the age rule stores at least 1 day, whatever the days fiel
   assert.equal(await maxAgeDays(), 1);
 });
 
+test('fullpage-rules-at-address: opened at #sites, the stored age rule and name pattern show', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [], maxAgeDays: 45, blockedPatterns: ['my_cookie*'] } });
+  // Sites shows at load, before the stored rules are read: once the count says they are
+  // read, the switch, the days and the pattern show them too. Opened, then reloaded twice.
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  for (let load = 1; load <= 3; load += 1) {
+    if (load > 1) await page.reload();
+    await page.waitForFunction(() => document.getElementById('custRuleCount').textContent === '2 rules active');
+    assert.deepEqual(await page.evaluate(() => ({
+      sites: !document.getElementById('section-sites').hidden,
+      ageRule: document.getElementById('custPersistToggle').checked,
+      days: document.getElementById('custMaxDays').value,
+      daysOff: document.getElementById('custMaxDays').disabled,
+      patterns: [...document.querySelectorAll('#custCustomPatterns .cust-pattern-chip')].map((el) => el.firstChild.textContent),
+    })), { sites: true, ageRule: true, days: '45', daysOff: false, patterns: ['my_cookie* '] }, `load ${load}`);
+  }
+});
+
 test('fullpage-stats: the panel reads the counters, websites for today only, and a logged category shows as text in the chart\'s tooltip', { timeout: 60000 }, async (t) => {
   t.after(() => ctx.sw.evaluate(() => CJState.writer.run(() => chrome.storage.local.remove('stats'))));
   // Today's three deletions, and one three days ago (a day's counts, with no site). The

@@ -853,7 +853,8 @@ custPatternInput?.addEventListener('input', () => {
   showPatternPanel();
 });
 
-loadCustomRules();
+// Sites may show before the stored rules are read (opened at #sites): it draws them once read.
+loadCustomRules().then(() => { if (customizeVisible) renderCustomize(); });
 
 // ── Paused sites (F4, G1, G8) ──────────────────────────
 // Every site where Cookie Jar stands down or holds still outside incognito (GET_PAUSES

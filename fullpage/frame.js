@@ -52,17 +52,17 @@ const FullPageFrame = (() => {
     if (focus) document.getElementById(`heading-${route.section}`)?.focus();
   }
 
-  // A link shows its section at once; the browser then sets the address, and the hashchange
-  // that follows finds that section shown already.
+  // A link sets the address (a new history entry, so Back returns to the section left),
+  // then shows its section at once: its show handlers see their own address, and a replace
+  // they make rewrites the new entry, not the one left. pushState fires no hashchange.
   for (const link of links) {
     link.addEventListener('click', (event) => {
       // A modified click (a new tab, say) is the browser's.
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      if (sectionOf(link) === shownSection) {
-        event.preventDefault();
-        return;
-      }
-      show(CookieJarRoute.parse(link.hash, location.search), { focus: true });
+      event.preventDefault();
+      if (sectionOf(link) === shownSection) return;
+      history.pushState(null, '', link.hash);
+      show(CookieJarRoute.parse(location.hash, location.search), { focus: true });
     });
   }
   // Back, Forward or a typed address: the section it names, unless it is shown already.

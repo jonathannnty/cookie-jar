@@ -142,6 +142,32 @@ test('frame-keyboard: Tab reaches the list first; opened from a tab, Back to <si
   assert.equal(await from.evaluate(() => document.activeElement.id), 'btnBack');
 });
 
+test("frame-click-address: a section's show handler sees its own address, and Back returns to the section left", { timeout: 60000 }, async (t) => {
+  const page = await openFull(t);
+  // A section script that keeps its state in the address (statistics.js will): each show
+  // notes the address it ran at, then writes its view and period with replace.
+  await page.evaluate(() => {
+    window.shownAt = [];
+    FullPageFrame.on('statistics', {
+      show() {
+        window.shownAt.push(location.hash);
+        FullPageFrame.replace({ section: 'statistics', view: 'over-time', period: '7-days' });
+      },
+    });
+  });
+  await page.click('#nav-sites');
+  await page.waitForFunction(() => document.activeElement?.id === 'heading-sites');
+  await page.click('#nav-statistics');
+  await page.waitForFunction(() => document.activeElement?.id === 'heading-statistics');
+  await sleep(300);
+  assert.deepEqual(await page.evaluate(() => window.shownAt), ['#statistics'], 'shown once, at its own address');
+  assert.equal(await page.evaluate(() => location.hash), '#statistics/over-time/7-days');
+  await page.goBack();
+  await page.waitForFunction(() => !document.getElementById('section-sites').hidden);
+  assert.deepEqual(await shown(page), ['sites']);
+  assert.equal(await page.evaluate(() => location.hash), '#sites');
+});
+
 test("frame-legal: Terms of Use and Privacy Policy open in the frame from the list's foot", { timeout: 60000 }, async (t) => {
   const page = await openFull(t);
   await page.click('#nav-terms');
