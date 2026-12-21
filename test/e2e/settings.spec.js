@@ -62,7 +62,7 @@ async function openExtensionPage(t, path) {
 async function openRules(t) {
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#btnCustomize');
+  await page.click('#nav-sites');
   return page;
 }
 
@@ -90,7 +90,7 @@ test('settings-consistency: the open full page shows auto-reject turned off in t
 
   // 1. The full page, open on its settings.
   const full = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await full.click('#btnSettings');
+  await full.click('#nav-settings');
   await full.waitForFunction(() => document.getElementById('fp-tog-banners').checked && document.getElementById('fp-tog-trackers').checked);
 
   // 2. Auto-reject is turned off in the popup, on all sites.
@@ -105,15 +105,14 @@ test('settings-consistency: the open full page shows auto-reject turned off in t
   await full.waitForFunction(() => document.getElementById('fp-tog-banners').checked === false);
 
   // 3. A row flipped on the full page: auto-reject keeps the popup's value.
-  await full.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click();
+  await full.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)').click();
   await until('the trackers row is off', async () => (await prefs()).simple.optional === true);
   assert.equal((await prefs()).autoConsent.enabled, false, "auto-reject keeps the popup's value");
 
   // 4. A rule save over the sync item quota says so, and the stored rules are unchanged.
   const nearQuota = rulesNearQuota();
   await writeSync({ customRules: nearQuota });
-  await full.click('#btnSettingsClose');
-  await full.click('#btnCustomize');
+  await full.click('#nav-sites');
   await full.waitForFunction((n) => document.querySelectorAll('.cust-pattern-chip').length === n, nearQuota.blockedPatterns.length);
   // A wildcard: an exact name Cookie Jar keeps would ask first (custom-pattern-preview).
   const crossing = `quota_crossing_${'x'.repeat(60)}*`;

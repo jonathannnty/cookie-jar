@@ -77,7 +77,7 @@ const PAGES = {
     confirm: '#importConfirm', cancel: '#importCancel', status: '#saveStatus', ok: 'Imported ✓',
   },
   fullpage: {
-    path: 'fullpage/fullpage.html', open: (page) => page.click('#btnSettings'),
+    path: 'fullpage/fullpage.html', open: (page) => page.click('#nav-settings'),
     input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', merge: '#fpImportMerge', replace: '#fpImportReplace',
     confirm: '#fpImportConfirm', cancel: '#fpImportCancel', status: '#fpImportSettings', ok: '✓ Imported',
   },
@@ -210,8 +210,7 @@ for (const which of ['options', 'fullpage']) {
 
     // The full page's Customize view shows the imported pattern as text.
     if (which === 'fullpage') {
-      await page.click('#btnSettingsClose');
-      await page.click('#btnCustomize');
+      await page.click('#nav-sites');
       const chip = page.locator('.cust-pattern-chip', { hasText: 'onerror' });
       await chip.waitFor();
       assert.equal(await chip.evaluate((el) => el.firstChild.textContent), `${HTML} `);
@@ -318,7 +317,7 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
   // 2. Typed on the full page: Add shows the same list, and only Add pattern writes it.
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#btnCustomize');
+  await page.click('#nav-sites');
   const panel = page.locator('#custPatternPreview');
   const button = (name) => panel.getByRole('button', { name, exact: true });
   const listed = () => panel.locator('li').allTextContents();

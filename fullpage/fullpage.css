@@ -7,122 +7,181 @@ html, body {
   background: #BDA07C;
   font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+/* ─── THE FRAME (spec 4.1) ───────────────────── */
+/* The list on the left, a card (#side), and to its right the section shown (#main): its
+   heading, then its card, which ends at the list's bottom edge whatever it holds. A card's
+   tools stay put and its .card-scroll scrolls; the page itself never does. */
+#side {
+  position: fixed;
+  left: 24px;
+  top: 18px;
+  bottom: 18px;
+  width: 252px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 12px;
+  z-index: 2;
+}
+.logo { display: flex; align-items: center; gap: 10px; }
+.logo img { width: 44px; height: 44px; }
+.logo-t { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-size: 26px; color: #4A3018; line-height: 1; }
+.logo-v { font-size: 11px; color: #7a6350; }
+
+/* Back to the tab the page came from: a long site name is cut, never wider than the list. */
+#btnBack {
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(91,74,56,.14);
+  color: #4A3018;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#btnBack:not([hidden]) { display: inline-flex; }
+#btnBack img { width: 20px; height: 20px; flex: none; }
+#btnBack .back-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* The five sections; the one shown filled dark brown. */
+#sections { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+#sections > li > a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-radius: 12px;
+  font-size: 18px;
+  font-weight: 500;
+  color: #5b4a38;
+  text-decoration: none;
+}
+#sections > li > a[aria-current="page"] { background: #6B5442; color: #F6E7D6; }
+#sections > li > a[aria-current="page"] img { filter: brightness(0) invert(1); }
+.ico { width: 22px; height: 22px; flex: none; }
+.side-foot { margin-top: auto; font-size: 12px; color: #6b5442; padding-left: 14px; }
+.side-foot a { color: inherit; text-decoration: none; }
+.side-foot a[aria-current="page"] { text-decoration: underline; }
+/* Forced colours drop the fill: the section shown keeps an outline. */
+@media (forced-colors: active) {
+  #sections > li > a[aria-current="page"] { outline: 2px solid CanvasText; outline-offset: -2px; }
+}
+
+#main {
+  position: fixed;
+  left: 300px;
+  right: 40px;
+  top: 22px;
+  bottom: 18px;
+  max-width: 1080px;
+  z-index: 1;
   display: flex;
   flex-direction: column;
 }
-
-body {
-  width: 70vw;
-  margin: 0 auto;
+#main > section:not([hidden]) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#main > section > h1 {
+  font-family: 'Fredoka One', 'Fredoka', sans-serif;
+  font-size: 34px;
+  font-weight: 400;
+  color: #4A3018;
+  margin: 0 0 12px;
+  line-height: 1.1;
 }
 
-/* ─── TOPBAR ─────────────────────────────────── */
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: clamp(4px, 0.6vw, 8px) 0 clamp(6px, 0.8vw, 10px);
-  flex-shrink: 0;
+/* ─── THE SHARED LOOK (spec 4.2) ─────────────── */
+/* Cards: the list and each section's. Only here: the section stylesheets add no copy. */
+.card {
   position: relative;
-  z-index: 10;
+  background: linear-gradient(180deg, #f4d6be 0%, #f2dcca 100%);
+  border-radius: 20px;
+  padding: 18px 22px;
+  box-shadow: inset 0 -2px 4px rgba(82,63,43,.3), inset 0 10px 10px rgba(121,98,62,.18);
 }
-.topbar::after {
+.card::after {
   content: '';
   position: absolute;
-  top: 100%;
-  left: 0; right: 0;
-  height: 24px;
-  background: linear-gradient(to bottom, #BDA07C, rgba(189,160,124,0));
+  inset: 0;
+  border: 2px solid #665747;
+  border-radius: 20px;
   pointer-events: none;
+  filter: url(#hd);
 }
-.topbar-left {
-  display: flex;
-  align-items: center;
-  gap: clamp(6px, 0.7vw, 10px);
-}
-.topbar-logo {
-  height: clamp(22px, 2.4vw, 32px);
-  width: auto;
-  display: block;
-  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.28));
-}
-.topbar-title-group {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-}
-.topbar-title {
-  font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(14px, 1.8vw, 22px);
-  font-weight: 700;
-  color: #3d2c1e;
-  line-height: 1;
-
-}
-.topbar-version {
-  font-size: clamp(8px, 0.6vw, 10px);
-  font-weight: 400;
-  color: #665747;
-  line-height: 1;
-}
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: clamp(1px, 0.3vw, 4px);
-}
-.topbar-btn {
-  width: clamp(26px, 2.4vw, 34px);
-  height: clamp(26px, 2.4vw, 34px);
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #5b4a38;
-  border-radius: 8px;
-  transition: background 0.12s;
-}
-.topbar-btn:hover { background: rgba(91,74,56,0.12); }
-.topbar-btn.home-active,
-.topbar-btn.stats-active,
-.topbar-btn.customize-active { background: rgba(91,74,56,0.18); }
-.topbar-btn img {
-  width: clamp(16px, 1.7vw, 22px);
-  height: clamp(16px, 1.7vw, 22px);
-  display: block;
-  filter: drop-shadow(0 3px 3px rgba(0, 0, 0, 0.28));
-  transition: filter 0.15s;
-}
-.topbar-btn:hover img {
-  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.52));
-}
-
-/* ─── MAIN COLUMN LAYOUT ─────────────────────── */
-.main-wrapper {
+.section-card { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.card-scroll {
   flex: 1;
   min-height: 0;
-  display: flex;
-  gap: 8px;
-}
-
-.main {
-  flex: 1;
-  min-height: 0;
-  overflow-y: scroll;
+  overflow: auto;
   scrollbar-width: thin;
   scrollbar-color: #665747 transparent;
-  position: relative;
-  z-index: 1;
 }
-.main::-webkit-scrollbar { width: 8px; }
-.main::-webkit-scrollbar-track { background: transparent; }
-.main::-webkit-scrollbar-thumb {
-  background: #665747;
-  border-radius: 8px;
+.card-scroll::-webkit-scrollbar { width: 8px; }
+.card-scroll::-webkit-scrollbar-track { background: transparent; }
+.card-scroll::-webkit-scrollbar-thumb { background: #665747; border-radius: 8px; }
+
+/* Inner boxes inside a card, a step lighter, with a duller hand-drawn edge; the box for the
+   tab the page came from (.here) keeps the dark edge. */
+.box { position: relative; border-radius: 16px; background: #f8e7d8; padding: 14px 16px; }
+.box.here::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid #665747;
+  border-radius: 16px;
+  pointer-events: none;
+  filter: url(#hd);
+}
+.box:not(.here)::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid #c4a185;
+  border-radius: inherit;
+  pointer-events: none;
+  filter: url(#hd);
 }
 
+/* The buttons every section uses, on a button or a link alike. */
+.pill {
+  padding: 6px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(91,74,56,.14);
+  color: #4A3018;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+.pill:not([hidden]) { display: inline-block; }
+.pill.main { background: #6B5442; color: #F6E7D6; }
+.pill.warn { background: #ecc9bd; color: #6a2f1f; }
+
+/* Narrow windows (half a screen, or a zoom of 150-200%): the list is a bar across the top,
+   the logo's icon and the five words, wrapping onto a second row when they must; the
+   section's card fills what is left of the window. #side stays positioned, without
+   offsets, so its hand-drawn edge (.card::after) keeps to it. */
+@media (max-width: 960px) {
+  body { display: flex; flex-direction: column; gap: 10px; padding: 8px 12px 12px; }
+  #side, #main { position: relative; inset: auto; }
+  #side { width: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 8px 12px; }
+  .logo img { width: 32px; height: 32px; }
+  .logo > div { display: none; }
+  #sections { margin: 0; flex-direction: row; flex-wrap: wrap; }
+  #sections > li > a { font-size: 16px; padding: 6px 10px; }
+  #settingsParts, .side-foot { display: none; }
+  #main { flex: 1; min-height: 0; }
+}
+
+/* ─── HOME (today's content, until Task 15) ──── */
 .info-column {
   display: flex;
   flex-direction: column;
@@ -320,20 +379,9 @@ body {
 }
 
 
-/* ─── SETTINGS MODAL ─────────────────────────────── */
-.fp-settings-overlay {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-  background: rgba(91, 74, 56, 0.40);
-  backdrop-filter: blur(4px);
-}
-.fp-settings-overlay.fp-hidden { display: none; }
-.main-wrapper.fp-hidden { display: none; }
-
+/* ─── SETTINGS (today's content, until Task 7) ─ */
+/* The Settings window's card, kept for the question (.fp-ask-card); the window's rows
+   and import now sit in the Settings section. */
 .fp-settings-modal {
   position: relative;
   background: linear-gradient(90deg, #f4d6be 0%, #f2dcca 100%);
@@ -359,59 +407,6 @@ body {
   pointer-events: none;
   filter: url('#hd');
   z-index: 10;
-}
-
-.fp-settings-title {
-  font-family: 'Fredoka One', 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(16px, 1.8vw, 26px);
-  font-weight: 400;
-  color: #8e725a;
-  margin-bottom: 0;
-  padding-right: 48px;
-  line-height: 1.1;
-
-}
-
-.fp-settings-close {
-  position: absolute;
-  top: 22px;
-  right: 24px;
-  width: 44px; height: 44px;
-  background: none;
-  border: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #665747;
-  filter: drop-shadow(0 3.5px 4.4px rgba(82, 63, 43, 0.25));
-  border-radius: 50%;
-  transition: opacity 0.15s;
-}
-.fp-settings-close:hover { opacity: 0.7; }
-.fp-settings-close svg { width: 44px; height: 44px; display: block; }
-
-.fp-settings-body {
-  margin-top: 20px;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
-  scrollbar-color: #665747 transparent;
-  padding-right: 4px;
-}
-.fp-settings-body::-webkit-scrollbar { width: 6px; }
-.fp-settings-body::-webkit-scrollbar-track { background: transparent; }
-.fp-settings-body::-webkit-scrollbar-thumb { background: #665747; border-radius: 6px; }
-
-.fp-settings-subtitle {
-  font-family: 'Fredoka One', 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(15px, 1.9vw, 26px);
-  font-weight: 400;
-  color: #8e725a;
-  margin-bottom: 16px;
-
 }
 
 .fp-settings-grid {
@@ -654,7 +649,6 @@ body {
   flex-direction: column;
   padding-bottom: 38px;
 }
-.stats-panel.fp-hidden { display: none; }
 
 .stats-card {
   flex: 1;
@@ -672,14 +666,6 @@ body {
   flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 16px;
-}
-
-.stats-title {
-  font-size: clamp(18px, 2vw, 28px);
-  font-weight: 700;
-  color: #8e725a;
-  margin-bottom: 2px;
-
 }
 
 .stats-count {
@@ -799,7 +785,6 @@ body {
   flex-direction: column;
   padding-bottom: 38px;
 }
-.customize-panel.fp-hidden { display: none; }
 
 .customize-card {
   flex: 1;
@@ -992,46 +977,6 @@ body {
 .cust-pattern-chip-remove { cursor: pointer; opacity: 0.7; font-size: 14px; line-height: 1; }
 .cust-pattern-chip-remove:hover { opacity: 1; }
 
-/* ─── FOOTER ─────────────────────────────────── */
-.site-footer {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  font-size: clamp(9px, 0.72vw, 11px);
-  z-index: 20;
-  color: #665747;
-  z-index: 5;
-  pointer-events: none;
-}
-.footer-sep { opacity: 0.45; }
-.footer-link {
-  color: #665747;
-  text-decoration: none;
-  pointer-events: all;
-  transition: color 0.15s;
-}
-.footer-link:hover { color: #5b4a38; text-decoration: underline; }
-
-/* ─── TOPBAR HOME BUTTON ─────────────────────── */
-.topbar-home-btn {
-  display: flex;
-  align-items: center;
-  gap: clamp(6px, 0.7vw, 10px);
-  background: none;
-  border: none;
-  cursor: pointer;
-  padding: 0;
-  border-radius: 8px;
-  transition: opacity 0.15s;
-}
-.topbar-home-btn:hover { opacity: 0.75; }
-
 /* ─── LEGAL PANELS ───────────────────────────── */
 .legal-panel {
   flex: 1;
@@ -1040,7 +985,6 @@ body {
   flex-direction: column;
   padding-bottom: 38px;
 }
-.legal-panel.fp-hidden { display: none; }
 
 .legal-card {
   flex: 1;

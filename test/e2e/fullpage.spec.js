@@ -139,7 +139,7 @@ async function clickBack(fullPage) {
 async function openRules(t) {
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#btnCustomize');
+  await page.click('#nav-sites');
   return page;
 }
 
@@ -154,7 +154,7 @@ const IMPORTS = {
     status: ['#saveStatus'], ok: 'Imported ✓', failed: 'Import failed — invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
   },
   fullpage: {
-    path: 'fullpage/fullpage.html', settings: '#settingsOverlay', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
+    path: 'fullpage/fullpage.html', settings: '#section-settings', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
     status: ['#fpImportSettings', '#fpImportError'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
   },
 };
@@ -165,7 +165,7 @@ const IMPORTS = {
 // how the import went (or that the file cannot be read).
 async function importOn(page, which, file) {
   const { settings, input, preview, changes, confirm, status, ok, failed, notSaved, pausesNot } = IMPORTS[which];
-  if (settings && !(await page.locator(settings).isVisible())) await page.click('#btnSettings');
+  if (settings && !(await page.locator(settings).isVisible())) await page.click('#nav-settings');
   await page.evaluate(({ selectors, list }) => {
     window.__statusTexts = [];
     for (const observer of window.__statusObservers || []) observer.disconnect();
@@ -227,6 +227,7 @@ test('fullpage-back: Back makes the tab the full page came from active and close
   const fullPage = await openFullPageFrom(t, from);
   const fullPageId = await tabIdOf(ctx.sw, fullPage);
   const tabsBefore = (await allTabs()).filter((tab) => tab.id !== fullPageId);
+  await fullPage.waitForFunction(() => document.querySelector('#btnBack .back-text').textContent === 'Back to cwarn.test');
 
   const navigations = await clickBack(fullPage);
   // A navigation Back had started would show by now.
@@ -252,6 +253,7 @@ test('fullpage-back: with the tab it came from gone, Back only closes the full p
   const fullPageId = await tabIdOf(ctx.sw, fullPage);
   await origin.close();
   await until('the tab it came from is gone', async () => (await tabOf(from)) === null);
+  await fullPage.waitForFunction(() => document.querySelector('#btnBack .back-text').textContent === 'Back to your tab');
   const tabsBefore = (await allTabs()).filter((tab) => tab.id !== fullPageId);
 
   const navigations = await clickBack(fullPage);
@@ -264,21 +266,21 @@ test('fullpage-settings: the settings show the popup\'s three rows, each named b
   t.after(resetPrefs);
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
-  const toggles = page.locator('#settingsOverlay .fp-toggle');
+  await page.click('#nav-settings');
+  const toggles = page.locator('#section-settings .fp-toggle');
   assert.equal(await toggles.count(), 3, 'exactly three switches');
   for (let i = 0; i < 3; i++) assert.equal(await toggles.nth(i).isVisible(), true, `switch ${i} shows`);
-  const inputs = page.locator('#settingsOverlay .fp-toggle input');
+  const inputs = page.locator('#section-settings .fp-toggle input');
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.id)), ROW_IDS);
-  assert.deepEqual(await page.locator('#settingsOverlay .fp-toggle-label').allTextContents(), ROW_LABELS);
+  assert.deepEqual(await page.locator('#section-settings .fp-toggle-label').allTextContents(), ROW_LABELS);
   for (const label of ROW_LABELS) {
     assert.equal(await page.getByRole('checkbox', { name: label, exact: true }).count(), 1, `"${label}" names its switch`);
   }
-  assert.deepEqual(await page.locator('#settingsOverlay .fp-toggle').evaluateAll((els) => els.map((el) => el.dataset.flavor)), ['choc', 'redvelvet', 'matcha']);
+  assert.deepEqual(await page.locator('#section-settings .fp-toggle').evaluateAll((els) => els.map((el) => el.dataset.flavor)), ['choc', 'redvelvet', 'matcha']);
   // The defaults: auto-reject on, trackers deleted, site preferences kept.
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.checked)), [true, true, true]);
-  assert.equal(await page.locator('#fpAdvBtn, #fpAdvSection, #settingsOverlay [data-cat], #fpToast').count(), 0, 'no Advanced section, category switch or toast');
+  assert.equal(await page.locator('#fpAdvBtn, #fpAdvSection, #section-settings [data-cat], #fpToast').count(), 0, 'no Advanced section, category switch or toast');
 });
 
 test('fullpage-settings: in Simple mode, turning Keep site preferences off writes simple.functional false and changes no categories key', { timeout: 60000 }, async (t) => {
@@ -288,9 +290,9 @@ test('fullpage-settings: in Simple mode, turning Keep site preferences off write
   const categories = { ...defaults.categories, tracking: true, functional: false };
   await writeSync({ preferences: { ...defaults, mode: 'simple', categories } });
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-functional')?.checked === true);
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click();
+  await page.locator('#section-settings .fp-toggle:has(#fp-tog-functional)').click();
   await until('simple.functional is false', async () => (await readSync('preferences')).simple.functional === false);
   const stored = await readSync('preferences');
   assert.deepEqual(stored.categories, categories, 'no categories key changed');
@@ -302,12 +304,12 @@ test('fullpage-settings: two quick row changes are both stored', { timeout: 6000
   t.after(resetPrefs);
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked && document.getElementById('fp-tog-trackers').checked);
   // Each read takes a while, so the second change comes before the first is stored.
   await slowReads(page, 500);
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-banners)').click();
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click();
+  await page.locator('#section-settings .fp-toggle:has(#fp-tog-banners)').click();
+  await page.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)').click();
   await until('both changes are stored', async () => {
     const { autoConsent, simple } = await readSync('preferences');
     return autoConsent.enabled === false && simple.optional === true;
@@ -318,10 +320,10 @@ test('fullpage-settings: a row change that cannot be stored says so, and the swi
   t.after(resetPrefs);
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   await failWrites(page);
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click();
+  await page.locator('#section-settings .fp-toggle:has(#fp-tog-functional)').click();
   const message = page.locator('#fpRowsError');
   await message.waitFor();
   assert.equal(await message.textContent(), 'The change was not saved. Try again.');
@@ -336,7 +338,7 @@ test('fullpage-settings: a row whose categories disagree shows mixed, and asks b
   await writeSync({ preferences: { ...defaults, mode: 'advanced', categories: { ...defaults.categories, tracking: false, advertising: false, analytics: true } } });
   const mixed = await readSync('preferences');
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   const shown = () => page.evaluate(() => {
     const input = document.getElementById('fp-tog-trackers');
     return { checked: input.checked, mixed: input.indeterminate };
@@ -352,7 +354,7 @@ test('fullpage-settings: a row whose categories disagree shows mixed, and asks b
       resolve({ message: dialog.message(), whileAsked });
     });
   });
-  const trackers = page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)');
+  const trackers = page.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)');
   let asked = ask(false);
   await trackers.click();
   const { message, whileAsked } = await asked;
@@ -378,7 +380,7 @@ test('fullpage-settings: with Apply automatically off, the tracker and site-pref
   await writeSync({ preferences: { ...defaults, autoApply: false } });
   const stored = await readSync('preferences');
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   // Each row: [aria-disabled, its note shows, the ids that describe its switch].
   const rowsShown = () => page.evaluate(() => ['banners', 'trackers', 'functional'].map((id) => [
     document.getElementById(`fp-tog-${id}`).getAttribute('aria-disabled'),
@@ -392,16 +394,14 @@ test('fullpage-settings: with Apply automatically off, the tracker and site-pref
 
   // A click on an inactive row changes nothing. (Playwright clicks a control marked
   // aria-disabled only when forced; a person's click reaches it.)
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click({ force: true });
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click({ force: true });
+  await page.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)').click({ force: true });
+  await page.locator('#section-settings .fp-toggle:has(#fp-tog-functional)').click({ force: true });
   await sleep(500);
   assert.deepEqual(await readSync('preferences'), stored, 'nothing written');
   assert.deepEqual(await page.evaluate(() => ['trackers', 'functional'].map((id) => document.getElementById(`fp-tog-${id}`).checked)), [true, true]);
 
   // Once Apply automatically is on again, the rows act.
   await writeSync({ preferences: { ...stored, autoApply: true } });
-  await page.click('#btnSettingsClose');
-  await page.click('#btnSettings');
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === null);
   assert.deepEqual(await rowsShown(), [[null, false, null], [null, false, null], [null, false, null]]);
 });
@@ -414,7 +414,7 @@ test('fullpage-settings: opening the settings shows the rows as stored, changed 
   // Auto-reject is turned off elsewhere (the popup) while the page is open.
   const defaults = await defaultPrefs();
   await writeSync({ preferences: { ...defaults, autoConsent: { ...defaults.autoConsent, enabled: false } } });
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked === false);
 });
 
@@ -533,7 +533,7 @@ test('fullpage-stats: the panel reads the counters, websites for today only, and
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   const headline = () => page.locator('#statsCount').textContent();
   assert.deepEqual(await page.locator('.stats-period-btns .stats-btn').allTextContents(), ['Today', 'Week', 'Month', 'Last 90 days']);
-  await page.click('#btnStats');
+  await page.click('#nav-statistics');
   // By Website (the default), today: today's sites, largest first.
   await page.waitForFunction(() => chartHitData?.type === 'bar' && chartHitData.regions.length === 2);
   assert.deepEqual(await page.evaluate(() => chartHitData.regions.map((r) => [r.label, r.count])), [['a.example', 2], ['c.example', 1]]);
@@ -565,7 +565,7 @@ test('fullpage-export: the full page exports Options\' format, the user\'s pause
   await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['exported.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
   t.after(() => resume(['exported.example']));
   const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await fullPage.click('#btnSettings');
+  await fullPage.click('#nav-settings');
   const fromFullPage = await exported(fullPage, '#fpExportSettings');
   const options = await openExtensionPage(t, 'options/options.html');
   const fromOptions = await exported(options, '#btnExport');
@@ -589,7 +589,7 @@ test('fullpage-export: with sync empty and an older install\'s settings in local
   const expected = await ctx.sw.evaluate((saved) => CookiePrefs.mergePrefs(saved), local.preferences);
   for (const [path, button] of [['fullpage/fullpage.html', '#fpExportSettings'], ['options/options.html', '#btnExport']]) {
     const page = await openExtensionPage(t, path);
-    if (path.startsWith('fullpage')) await page.click('#btnSettings');
+    if (path.startsWith('fullpage')) await page.click('#nav-settings');
     const file = await exported(page, button);
     assert.deepEqual(file.preferences, expected, `${path}: the local preferences`);
     assert.deepEqual(file.customRules, local.customRules, `${path}: the local per-site rules`);
@@ -716,15 +716,15 @@ test('fullpage-import: an open Customize view shows the imported rules, and × r
   await writeSync({ customRules: { domains: [{ domain: 'old.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
   const page = await openRules(t);
   assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['old.example']);
-  // The settings open over Customize, and the import replaces the rules under it.
-  await page.click('#btnSettings');
+  // The import, in Settings, replaces the rules Sites shows.
+  await page.click('#nav-settings');
   const texts = await importOn(page, 'fullpage', {
     version: 1,
     customRules: { domains: [{ domain: 'a.example', overrides: {} }, { domain: 'b.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] },
   });
   assert.ok(texts.includes(IMPORTS.fullpage.ok), `success shows: ${JSON.stringify(texts)}`);
+  await page.click('#nav-sites');
   assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['a.example', 'b.example']);
-  await page.click('#btnSettingsClose');
   await page.locator('.cust-domain-item', { hasText: 'b.example' }).locator('.cust-remove-btn').click();
   await until('a rule is removed', async () => (await readSync('customRules')).domains.length === 1);
   assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'a.example', overrides: {} }]);
@@ -1126,7 +1126,7 @@ test('fullpage-site-shows: opened from a tab, This site is Home\'s first card, w
   // Home's first card, shown, with focus on its heading.
   assert.deepEqual(await page.evaluate(() => ({
     first: document.querySelector('.info-column').firstElementChild.id,
-    home: !document.querySelector('.main-wrapper').classList.contains('fp-hidden'),
+    home: !document.getElementById('section-home').hidden,
     shown: document.getElementById('siteCard').getClientRects().length > 0,
     focused: document.activeElement.id,
   })), { first: 'siteCard', home: true, shown: true, focused: 'siteHeading' });
@@ -1356,11 +1356,11 @@ test('fullpage-site-none: the full page opened with no from shows no This site c
   await sleep(500);
   assert.equal(await page.locator('#siteCard').isVisible(), false);
   assert.deepEqual(await statusAsks(), [], 'it asks about no tab');
-  // Home is as it was: its first card shown is the intro, 24 px from the top.
-  assert.deepEqual(await page.evaluate(() => {
+  // Home is as it was: its first card shown is the intro.
+  assert.equal(await page.evaluate(() => {
     const first = [...document.querySelectorAll('.info-column > .info-card')].find((el) => el.getClientRects().length);
-    return [first.querySelector('.card-title').textContent, getComputedStyle(first).marginTop];
-  }), ['Tailor your cookies!', '24px']);
+    return first.querySelector('.card-title').textContent;
+  }), 'Tailor your cookies!');
 });
 
 // The tab's top frame reports a call, as content.js's LIVE_STATE does; it lasts 30 s with no

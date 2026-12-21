@@ -1,135 +1,12 @@
 'use strict';
 
-// An element with the given properties (className, textContent, ...) and children.
-// Stored strings reach the page only this way, as text.
-function make(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children);
-  return node;
-}
+// The page's sections (FullPageFrame, frame.js) show its parts: today's content, which
+// the later sections' scripts take over. The helpers every script uses are in shared.js.
 
-// Redraws a list, then puts keyboard focus back where it was in it: on the same site's same
-// button (data-site and data-action), or, when that button has gone, on the list's heading.
-// Focus outside the list is left alone.
-function redrawKeepingFocus(list, heading, redraw) {
-  const focused = document.activeElement;
-  const was = list && focused && list.contains(focused) ? { site: focused.dataset?.site, action: focused.dataset?.action } : null;
-  redraw();
-  if (!was || list.contains(document.activeElement)) return;
-  const same = [...list.querySelectorAll('button[data-action]')].find((b) => b.dataset.site === was.site && b.dataset.action === was.action);
-  (same || heading)?.focus();
-}
-
-// The inline message with this id (an alert under its input or switches); '' hides it.
-function showMessage(id, message) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = message;
-  el.hidden = !message;
-}
-
-// ── Central panel switcher ─────────────────────────────
-const ALL_PANELS = ['stats', 'customize', 'contact', 'terms', 'privacy'];
-
-function showHome() {
-  ALL_PANELS.forEach(id => {
-    document.getElementById(id + 'Panel')?.classList.add('fp-hidden');
-  });
-  statsVisible    = false;
-  customizeVisible = false;
-  btnStats?.classList.remove('stats-active');
-  btnCustomize?.classList.remove('customize-active');
-  mainWrapper?.classList.remove('fp-hidden');
-  btnHome?.classList.add('home-active');
-}
-
-function showPanel(panelId) {
-  showHome();
-  mainWrapper?.classList.add('fp-hidden');
-  btnHome?.classList.remove('home-active');
-  document.getElementById(panelId + 'Panel')?.classList.remove('fp-hidden');
-  if (panelId === 'stats') {
-    statsVisible = true;
-    btnStats?.classList.add('stats-active');
-    renderStats();
-  }
-  if (panelId === 'customize') {
-    customizeVisible = true;
-    btnCustomize?.classList.add('customize-active');
-    renderCustomize();
-  }
-}
-
-// ── Home button: return to info page ──────────────────
-document.getElementById('btnHome')?.addEventListener('click', showHome);
-
-// ── Logo/title home button ─────────────────────────────
-document.getElementById('btnLogoHome')?.addEventListener('click', showHome);
-
-// ── Footer links ───────────────────────────────────────
-document.querySelectorAll('[data-panel]').forEach(el => {
-  el.addEventListener('click', e => {
-    e.preventDefault();
-    showPanel(el.dataset.panel);
-  });
-});
-
-// ── Back button: return to the tab the full page came from ──
-// The popup opens the full page with that tab's id (?from=<tabId>). Back focuses the
-// tab's window, makes the tab active and closes the full page; with the tab gone, it
-// only closes. It never navigates, so nothing from an incognito tab reaches another
-// window or the disk.
-function originTabId() {
-  const from = new URLSearchParams(location.search).get('from');
-  return from !== null && /^\d+$/.test(from) ? Number(from) : null;
-}
-
-async function closeFullPage() {
-  try {
-    const tab = await chrome.tabs.getCurrent();
-    if (tab) {
-      await chrome.tabs.remove(tab.id);
-      return;
-    }
-  } catch {
-    // closed below
-  }
-  window.close();
-}
-
-document.getElementById('btnBack')?.addEventListener('click', async () => {
-  const from = originTabId();
-  if (from !== null) {
-    try {
-      const tab = await chrome.tabs.get(from);
-      await chrome.windows.update(tab.windowId, { focused: true });
-      await chrome.tabs.update(from, { active: true });
-    } catch {
-      // The tab is gone: Back only closes.
-    }
-  }
-  await closeFullPage();
-});
-
-// ── Settings modal ─────────────────────────────────────
-const overlay    = document.getElementById('settingsOverlay');
-const closeBtn   = document.getElementById('btnSettingsClose');
-
-// Opening the settings shows the rows as stored now: the popup or Options may have
-// changed them since the page loaded.
-document.getElementById('btnSettings')?.addEventListener('click', () => {
-  overlay?.classList.remove('fp-hidden');
-  showMessage('fpRowsError', '');
-  renderRows();
-});
-
-closeBtn?.addEventListener('click', () => {
-  overlay?.classList.add('fp-hidden');
-});
-
-overlay?.addEventListener('click', (e) => {
-  if (e.target === overlay) overlay.classList.add('fp-hidden');
-});
+// ── Settings: the popup's three rows ───────────────
+// Settings shows the rows as stored now: the popup or Options may have changed them since
+// the page loaded (and the rows follow what is stored, below).
+FullPageFrame.on('settings', { show: () => renderRows() });
 
 // The rows that change nothing now (CookieJarRows.rowsActive), and what each row's switch
 // shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf), as the popup keeps them.
@@ -195,9 +72,6 @@ async function renderRows() {
   }
 }
 
-// What the page says when a change could not be stored.
-const NOT_SAVED = 'The change was not saved. Try again.';
-
 // A row changed; checked is what its switch shows now. A row that showed mixed first asks
 // to set every category under it, as the popup does (G2); Cancel writes nothing. Then, after
 // the page's earlier writes, the stored preferences are read again and written with this
@@ -223,11 +97,7 @@ buildRows();
 renderRows();
 
 // ── Stats panel ────────────────────────────────────────
-const mainWrapper = document.querySelector('.main-wrapper');
 const statsPanel  = document.getElementById('statsPanel');
-const btnStats    = document.getElementById('btnStats');
-const btnHome     = document.getElementById('btnHome');
-btnHome?.classList.add('home-active');
 const statsCanvas = document.getElementById('statsCanvas');
 const statsEmpty  = document.getElementById('statsEmpty');
 const statsCount  = document.getElementById('statsCount');
@@ -236,9 +106,13 @@ let statsVisible  = false;
 let activeType    = 'bar';
 let activePeriod  = 'today';
 
-btnStats?.addEventListener('click', () => {
-  if (statsVisible) { showHome(); return; }
-  showPanel('stats');
+// Statistics draws when it shows, and on a resize while it shows.
+FullPageFrame.on('statistics', {
+  show: () => {
+    statsVisible = true;
+    renderStats();
+  },
+  hide: () => { statsVisible = false; },
 });
 
 // Period / type button clicks
@@ -651,7 +525,6 @@ function roundRect(ctx, x, y, w, h, r) {
 
 // ── Customize panel ────────────────────────────────────
 const customizePanel   = document.getElementById('customizePanel');
-const btnCustomize     = document.getElementById('btnCustomize');
 const custRuleCount    = document.getElementById('custRuleCount');
 const custDomainInput  = document.getElementById('custDomainInput');
 const custAddDomain    = document.getElementById('custAddDomain');
@@ -684,9 +557,14 @@ const PATTERN_PRESETS = [
 const CHIP_CATS = ['tracking', 'advertising', 'analytics', 'functional'];
 const CAT_LABELS = { tracking: 'Tracking', advertising: 'Ads', analytics: 'Analytics', functional: 'Functional' };
 
-btnCustomize?.addEventListener('click', () => {
-  if (customizeVisible) { showHome(); return; }
-  showPanel('customize');
+// Sites shows the per-site rules and the paused sites as last read, and reads the paused
+// sites again; while it shows, they follow what is stored.
+FullPageFrame.on('sites', {
+  show: () => {
+    customizeVisible = true;
+    renderCustomize();
+  },
+  hide: () => { customizeVisible = false; },
 });
 
 // The per-site rules in force (CookieJarSettings.read: sync's, else an older install's
@@ -1128,7 +1006,7 @@ CookieJarSettings.follow(CookieJarStatusView.SITE_KEYS, () => {
 // applies. Of an incognito tab only that it is incognito is read, and the worker is never
 // asked for its status, so nothing of it shows in this window (stories H3, H8). The card
 // follows the tab and what it shows. With no from, it stays hidden.
-const siteFrom = originTabId();
+const siteFrom = FullPageFrame.from;
 const siteCard = document.getElementById('siteCard');
 const siteHeading = document.getElementById('siteHeading');
 const siteView = document.getElementById('siteView');
@@ -1196,9 +1074,9 @@ async function readSiteTab() {
 }
 
 // Reads the tab and the preferences, then draws the card: its heading, its message, its
-// lines, and a timer for 1 s after the next end it shows (a snooze's, say), which nothing
-// stored marks. A read that a later one overtook draws nothing. A result about something
-// else (the tab went to another site, or closed) goes.
+// lines (and the list's Back, its site), and a timer for 1 s after the next end it shows (a
+// snooze's, say), which nothing stored marks. A read that a later one overtook draws
+// nothing. A result about something else (the tab went to another site, or closed) goes.
 async function renderSite() {
   const read = ++siteRead;
   const [shown, prefs] = await Promise.all([readSiteTab(), sitePrefs()]);
@@ -1209,6 +1087,8 @@ async function renderSite() {
   const now = Date.now();
   const model = CookieJarStatusView.forSite(shown.status, CookieJarPolicy.settingsReasons(prefs), { handles: siteHandles, now });
   CookieJarSiteView.render(siteView, model, { onAction: runSiteAction, buttonClass: 'cust-add-btn', heading: siteHeading });
+  // Back names the site drawn: none when the tab is closed, incognito or unread.
+  FullPageFrame.setHere(shown.status?.site ?? null);
   // An action's result is written by the first draw after it, which read what the action
   // left; it stays while the card draws the same, and goes when it draws anything else.
   const drawn = JSON.stringify([shown.subject, model]);
@@ -1270,7 +1150,7 @@ async function runSiteAction(action, reason) {
 // shows: the stored values it and the paused list follow (SITE_KEYS), the tab's own record
 // while the tab waits for content.js (tab-unknown: content.js's report fires no load
 // event), the tab loading or going to another page, and the tab closing. Opened by More
-// (?panel=site), the page shows Home with the card in view and focus on its heading.
+// (?panel=site, which opens Home), the card is in view and focus on its heading.
 if (siteFrom !== null && siteCard) {
   siteCard.classList.remove('fp-hidden');
   CookieJarSettings.follow(CookieJarStatusView.SITE_KEYS, () => renderSiteSoon());
@@ -1285,8 +1165,7 @@ if (siteFrom !== null && siteCard) {
     if (id === siteFrom) renderSite();
   });
   renderSite().then(() => {
-    if (new URLSearchParams(location.search).get('panel') !== 'site') return;
-    showHome();
+    if (!FullPageFrame.route().site) return;
     siteCard.scrollIntoView({ block: 'nearest' });
     siteHeading.focus({ preventScroll: true });
   });
@@ -1347,13 +1226,11 @@ document.getElementById('contactForm')?.addEventListener('submit', async e => {
 });
 
 // The popup's "Send privately" (spec 5.10) opens this page with ?panel=contact&report=1:
-// the contact panel, with "Broken site report" as the subject and the report the person
+// Help's contact form, with "Broken site report" as the subject and the report the person
 // previewed as the message, taken from the worker once (TAKE_REPORT_DRAFT). Nothing is sent
 // until the person submits the form.
 async function takeReportDraft() {
-  const params = new URLSearchParams(location.search);
-  if (params.get('panel') !== 'contact' || params.get('report') !== '1') return;
-  showPanel('contact');
+  if (!FullPageFrame.route().report) return;
   const draft = await chrome.runtime.sendMessage({ type: 'TAKE_REPORT_DRAFT' }).catch(() => null);
   if (!draft || typeof draft.text !== 'string') return;
   document.getElementById('cfSubject').value = 'Broken site report';
