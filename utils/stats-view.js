@@ -21,6 +21,8 @@ const CookieJarStatsView = (() => {
 
   const cookies = (n) => `${n} ${n === 1 ? 'cookie' : 'cookies'}`;
   const sitesOf = (n) => `${n} ${n === 1 ? 'site' : 'sites'}`;
+  // A period of the route, the last 7 days when it is missing or unknown.
+  const periodOf = (period) => (Object.hasOwn(PERIODS, period) ? period : '7-days');
   const readStats = (stats, now) => S.rollover(stats ?? S.empty(now), now);
 
   // The day back days before now's date, at noon (a time every calendar day has).
@@ -79,7 +81,8 @@ const CookieJarStatsView = (() => {
   // Over time: Today by hour (24 points), the others by calendar day, oldest first, zeros
   // where nothing was counted, ending today. A point's axis is its label under the chart ('' for
   // none) and its readout the text a reader gets for it.
-  function overTime(stats, period, now) {
+  function overTime(stats, route, now) {
+    const period = periodOf(route);
     const s = readStats(stats, now);
     let points;
     if (period === 'today') {
@@ -89,8 +92,8 @@ const CookieJarStatsView = (() => {
         count,
       }));
     } else {
-      const span = DAYS[period] ?? DAYS['7-days'];
-      const step = AXIS_STEP[period] ?? 1;
+      const span = DAYS[period];
+      const step = AXIS_STEP[period];
       points = Array.from({ length: span }, (_, i) => {
         const back = span - 1 - i;
         const date = dayBack(now, back);
@@ -109,8 +112,9 @@ const CookieJarStatsView = (() => {
 
   // Breakdown: a bar for each kind counted in the period, largest first (then by name), with its
   // share of the total in whole percent, and what a reader says for it.
-  function breakdown(stats, period, now) {
-    const { total, byCategory } = S.totals(readStats(stats, now), PERIODS[period] ?? 'today', now);
+  function breakdown(stats, route, now) {
+    const period = periodOf(route);
+    const { total, byCategory } = S.totals(readStats(stats, now), PERIODS[period], now);
     const kinds = CookieClassifier.CATEGORIES;
     const sorted = Object.entries(byCategory).sort(([a, x], [b, y]) => y - x || (a < b ? -1 : a > b ? 1 : 0));
     const largest = sorted.length ? sorted[0][1] : 1;
@@ -135,10 +139,11 @@ const CookieJarStatsView = (() => {
   }
 
   // The words after the big number of a view.
-  function headline(view, model, period) {
+  function headline(view, model, route) {
+    const period = periodOf(route);
     const noun = model.total === 1 ? 'cookie' : 'cookies';
     if (view === 'by-website') return `${noun} blocked today${model.sites > 0 ? `, on ${sitesOf(model.sites)}` : ''}`;
-    const when = period === 'today' || !Object.hasOwn(WORDS, period) ? 'today' : `in the last ${WORDS[period]}`;
+    const when = period === 'today' ? 'today' : `in the last ${WORDS[period]}`;
     return `${noun} blocked ${when}${view === 'breakdown' ? ', by kind' : ''}`;
   }
 

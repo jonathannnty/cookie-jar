@@ -115,3 +115,15 @@ test("today: Home's numbers: blocked today, sites today, and the last 7 days", (
   assert.deepEqual(plain(V.today(statsOf({ sites: { 'a.example': 40, 'b.example': 20, 'c.example': 5 }, days: { 3: { tracking: 347 } } }), NOW)),
     { blocked: 65, sites: 3, week: 412 });
 });
+
+test('a missing or unknown period means the last 7 days, in every model', () => {
+  const s = statsOf({ sites: { 'a.example': 2 }, days: { 2: { tracking: 5 } } });
+  const model = (period) => plain(V.overTime(s, period, NOW));
+  for (const period of [undefined, 'year']) {
+    assert.deepEqual(model(period), model('7-days'), `overTime ${period}`);
+    assert.deepEqual(plain(V.breakdown(s, period, NOW)), plain(V.breakdown(s, '7-days', NOW)), `breakdown ${period}`);
+    for (const view of ['over-time', 'breakdown']) {
+      assert.equal(V.headline(view, { total: 7 }, period), V.headline(view, { total: 7 }, '7-days'), `headline ${view} ${period}`);
+    }
+  }
+});
