@@ -1,0 +1,648 @@
+{
+  "format": 1,
+  "hosts": {
+    "account.activedirectory.windowsazure.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "account.apple.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "account.live.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "account.microsoft.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "accounts.accesscontrol.windows.net": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "accounts.firefox.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "accounts.google.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "accounts.microsoft.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "accounts.spotify.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "accounts.youtube.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "adminwebservice.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "api.id.me": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "api.login.yahoo.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "api.passwordreset.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "appleid.apple.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.apple.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.atlassian.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.pingone.asia": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.pingone.ca": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.pingone.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.pingone.com.au": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.pingone.eu": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.pingone.sg": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "auth.services.mozilla.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "autologon.microsoftazuread-sso.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "ccs.login.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "companymanager.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "console.jumpcloud.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "device.login.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "graph.microsoft.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "graph.microsoft.us": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "graph.windows.net": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "gsa.apple.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "id.atlassian.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "id.twitch.tv": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "identity.salesforce.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "idmsa.apple.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login-us.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.aol.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.atlassian.net": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.live.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.microsoft.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.microsoftonline-p.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.microsoftonline.us": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.partner.microsoftonline.cn": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.salesforce.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.windows.net": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "login.yahoo.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "logincert.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "loginex.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "mscrl.microsoft.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "nexus.microsoftonline-p.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "oauth.id.jumpcloud.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "oidc.account.gov.uk": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "passport.twitch.tv": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "passwordreset.microsoftonline.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "secure.aadcdn.microsoftonline-p.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "secure.login.gov": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "signin.account.gov.uk": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "sso.jumpcloud.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    },
+    "test.salesforce.com": {
+      "nx": 0,
+      "nxWeek": null,
+      "lastOk": "2026-12-21",
+      "proposedAt": null
+    }
+  },
+  "sources": {
+    "https://accounts.firefox.com/.well-known/openid-configuration": {
+      "etag": "W/\"324-gqd2C0ylAl4yZZCbSupUswBkXf4\"",
+      "lastModified": null,
+      "lastGood": [
+        "https://accounts.firefox.com/authorization"
+      ]
+    },
+    "https://accounts.google.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": "Tue, 17 Mar 2026 14:48:34 GMT",
+      "lastGood": [
+        "https://accounts.google.com/o/oauth2/v2/auth"
+      ]
+    },
+    "https://accounts.google.com/gsi/fedcm.json": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://accounts.google.com/gsi/fedcm/signin"
+      ]
+    },
+    "https://accounts.spotify.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://accounts.spotify.com/oauth2/v2/auth"
+      ]
+    },
+    "https://api.id.me/oidc/.well-known/openid-configuration": {
+      "etag": "W/\"d5c370a2e65ed24ea67617086d987f16\"",
+      "lastModified": null,
+      "lastGood": [
+        "https://api.id.me/oauth/authorize"
+      ]
+    },
+    "https://api.login.yahoo.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://api.login.yahoo.com/oauth2/request_auth"
+      ]
+    },
+    "https://appleid.apple.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://appleid.apple.com/auth/authorize"
+      ]
+    },
+    "https://auth.atlassian.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://auth.atlassian.com/authorize"
+      ]
+    },
+    "https://discord.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://discord.com/api/oauth2/authorize"
+      ]
+    },
+    "https://endpoints.office.com/endpoints/China?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "login.microsoftonline.com",
+        "login.partner.microsoftonline.cn",
+        "microsoftgraph.chinacloudapi.cn"
+      ]
+    },
+    "https://endpoints.office.com/endpoints/USGovGCCHigh?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "graph.microsoft.us",
+        "graph.microsoftazure.us",
+        "login.microsoftonline.us",
+        "clientconfig.microsoftonline-p.net",
+        "graph.windows.net",
+        "login-us.microsoftonline.com",
+        "login.microsoftonline-p.com",
+        "login.microsoftonline.com",
+        "login.windows.net",
+        "loginex.microsoftonline.com",
+        "mscrl.microsoft.com",
+        "nexus.microsoftonline-p.com",
+        "secure.aadcdn.microsoftonline-p.com"
+      ]
+    },
+    "https://endpoints.office.com/endpoints/Worldwide?clientrequestid=a909577e-1bfa-4dfd-9213-9c26ebd2b2eb": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "account.activedirectory.windowsazure.com",
+        "accounts.accesscontrol.windows.net",
+        "adminwebservice.microsoftonline.com",
+        "api.passwordreset.microsoftonline.com",
+        "autologon.microsoftazuread-sso.com",
+        "ccs.login.microsoftonline.com",
+        "clientconfig.microsoftonline-p.net",
+        "companymanager.microsoftonline.com",
+        "device.login.microsoftonline.com",
+        "graph.microsoft.com",
+        "graph.windows.net",
+        "login-us.microsoftonline.com",
+        "login.microsoft.com",
+        "login.microsoftonline-p.com",
+        "login.microsoftonline.com",
+        "login.windows.net",
+        "logincert.microsoftonline.com",
+        "loginex.microsoftonline.com",
+        "nexus.microsoftonline-p.com",
+        "passwordreset.microsoftonline.com",
+        "account.live.com",
+        "login.live.com",
+        "account.live.com",
+        "login.live.com"
+      ]
+    },
+    "https://facebook.com/.well-known/web-identity": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://www.facebook.com/fed_cm/config.json"
+      ]
+    },
+    "https://github.com/login/oauth/.well-known/openid-configuration": {
+      "etag": "W/\"99ecfc27161ade9f93b29a56ef836073\"",
+      "lastModified": null,
+      "lastGood": [
+        "https://github.com/login/oauth/authorize"
+      ]
+    },
+    "https://google.com/.well-known/web-identity": {
+      "etag": null,
+      "lastModified": "Wed, 02 Dec 2026 20:30:00 GMT",
+      "lastGood": [
+        "https://accounts.google.com/gsi/fedcm.json"
+      ]
+    },
+    "https://id.twitch.tv/oauth2/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://id.twitch.tv/oauth2/authorize"
+      ]
+    },
+    "https://login.live.com/.well-known/openid-configuration": {
+      "etag": "\"06a7ce7198edd1:0\"",
+      "lastModified": "Thu, 17 Dec 2026 11:29:40 GMT",
+      "lastGood": [
+        "https://login.live.com/oauth20_authorize.srf",
+        "https://login.live.com/oidc_logout.srf"
+      ]
+    },
+    "https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+        "https://login.microsoftonline.com/common/oauth2/v2.0/logout"
+      ]
+    },
+    "https://login.microsoftonline.com/consumers/v2.0/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize",
+        "https://login.microsoftonline.com/consumers/oauth2/v2.0/logout"
+      ]
+    },
+    "https://login.microsoftonline.com/organizations/v2.0/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://login.microsoftonline.com/organizations/oauth2/v2.0/authorize",
+        "https://login.microsoftonline.com/organizations/oauth2/v2.0/logout"
+      ]
+    },
+    "https://login.salesforce.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://login.salesforce.com/services/oauth2/authorize"
+      ]
+    },
+    "https://oauth.id.jumpcloud.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://oauth.id.jumpcloud.com/oauth2/auth",
+        "https://oauth.id.jumpcloud.com/oauth2/sessions/logout"
+      ]
+    },
+    "https://oidc.account.gov.uk/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://oidc.account.gov.uk/authorize",
+        "https://oidc.account.gov.uk/logout"
+      ]
+    },
+    "https://okta.okta.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://okta.okta.com/oauth2/v1/authorize",
+        "https://okta.okta.com/oauth2/v1/logout"
+      ]
+    },
+    "https://samples.auth0.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://samples.auth0.com/authorize"
+      ]
+    },
+    "https://secure.login.gov/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://secure.login.gov/openid_connect/authorize",
+        "https://secure.login.gov/openid_connect/logout"
+      ]
+    },
+    "https://slack.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://slack.com/openid/connect/authorize"
+      ]
+    },
+    "https://test.salesforce.com/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://test.salesforce.com/services/oauth2/authorize"
+      ]
+    },
+    "https://www.facebook.com/.well-known/openid-configuration/": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://facebook.com/dialog/oauth/"
+      ]
+    },
+    "https://www.facebook.com/fed_cm/config.json": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://www.facebook.com/login"
+      ]
+    },
+    "https://www.linkedin.com/oauth/.well-known/openid-configuration": {
+      "etag": null,
+      "lastModified": null,
+      "lastGood": [
+        "https://www.linkedin.com/oauth/v2/authorization"
+      ]
+    },
+    "https://www.paypal.com/.well-known/openid-configuration": {
+      "etag": "W/\"6499cd91-53d\"",
+      "lastModified": "Mon, 26 Jun 2023 17:40:33 GMT",
+      "lastGood": [
+        "https://www.paypal.com/signin/authorize"
+      ]
+    }
+  }
+}
