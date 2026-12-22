@@ -163,6 +163,39 @@ test('stats-other-sliver: when one site dominates the day, the other sites\' bar
   assert.equal(await page.evaluate(() => document.getElementById('otherSites').open), true, 'a click there pins it');
 });
 
+// Where the other sites' list is, against its bar, the bar's count and the card.
+const otherPlace = (page) => page.evaluate(() => {
+  const r = (el) => el.getBoundingClientRect();
+  const list = r(document.getElementById('otherSites'));
+  const bar = r(document.querySelector('#statsRank .other .bar'));
+  const val = r(document.querySelector('#statsRank .other .val'));
+  const card = r(document.getElementById('card-statistics'));
+  const over = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  return {
+    coversCount: over(list, val), coversBar: over(list, bar), beside: list.left >= val.right, above: list.bottom <= bar.top,
+    inCard: list.top >= card.top && list.bottom <= card.bottom && list.left >= card.left && list.right <= card.right,
+  };
+});
+
+test("stats-other-place: the other sites' list never covers its bar's count: beside it past the count when there is room, else above the bar, inside the card", { timeout: 60000 }, async (t) => {
+  // The other sites' bar is the longest: no room beside it.
+  await seedStats({ sites: sites23 });
+  const page = await openFull(t, '', '#statistics');
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+  await page.locator('#statsRank .other .bar').focus();
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
+  assert.deepEqual(await otherPlace(page), { coversCount: false, coversBar: false, beside: false, above: true, inCard: true }, 'a long bar: above it');
+  // A sliver: room beside it, past its count.
+  await seedStats({ sites: { 'big.example': 5000, ...Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`small${String(i + 1).padStart(2, '0')}.example`, 1])) } });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+  await page.locator('#statsRank .other .bar').focus();
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
+  const sliver = await otherPlace(page);
+  assert.deepEqual([sliver.coversCount, sliver.beside, sliver.inCard], [false, true, true], `a sliver: beside it ${JSON.stringify(sliver)}`);
+});
+
 test('stats-sizes: at 1280×650 the rows share the card: about 27 px with 11 rows and 31 px with 10, 10 px apart; the card is the same size in every view and section', { timeout: 60000 }, async (t) => {
   await seedStats({ sites: sites23 });
   const page = await openFull(t, '', '#statistics');
@@ -257,6 +290,45 @@ test('stats-address: the view and period are in the address; Over time and Break
   assert.equal(await page.locator('#statsPeriods').isVisible(), false);
   await page.reload();
   assert.equal(await pressed('#statsViews'), 'by-website');
+});
+
+test('stats-one-other: with 11 sites the row, its list\'s title and its bar\'s name say "1 other site"', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`one${String(i + 1).padStart(2, '0')}.example`, 20 - i])) });
+  const page = await openFull(t, '', '#statistics');
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+  assert.deepEqual(await page.evaluate(() => [document.querySelector('#statsRank .other .nm').textContent, document.querySelector('#statsRank .other .bar').getAttribute('aria-label'),
+    document.getElementById('otherSitesTitle').textContent]), ['1 other site', '1 other site, 10 cookies', '1 other site']);
+});
+
+test('stats-address-return: back at Statistics from the list or from Home, the address names the view and period shown, so reload shows them; "See Over time" switches in place, with no new history entry', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'a.example': 3 }, days: { 1: { tracking: 5 } } });
+  const page = await openFull(t, '', '#statistics/over-time/30-days');
+  const pressed = (group) => page.locator(`${group} [aria-pressed="true"]`).evaluate((el) => el.dataset.view ?? el.dataset.period);
+  await page.click('#nav-home');
+  await page.click('#nav-statistics');
+  await page.waitForFunction(() => document.activeElement?.id === 'heading-statistics');
+  assert.deepEqual([new URL(page.url()).hash, await pressed('#statsViews'), await pressed('#statsPeriods')], ['#statistics/over-time/30-days', 'over-time', '30-days'], 'from the list');
+  await page.click('#statsViews [data-view="breakdown"]');
+  await page.click('#nav-home');
+  await page.getByRole('link', { name: 'See Statistics' }).click();
+  await page.waitForFunction(() => !document.getElementById('section-statistics').hidden);
+  assert.equal(new URL(page.url()).hash, '#statistics/breakdown/30-days', "from Home's See Statistics");
+  await page.reload();
+  assert.deepEqual([await pressed('#statsViews'), await pressed('#statsPeriods')], ['breakdown', '30-days'], 'reload shows them');
+  await page.goBack();
+  await page.waitForFunction(() => !document.getElementById('section-home').hidden);
+  await page.goForward();
+  await page.waitForFunction(() => !document.getElementById('section-statistics').hidden);
+  assert.deepEqual([new URL(page.url()).hash, await pressed('#statsViews')], ['#statistics/breakdown/30-days', 'breakdown'], 'Back and Forward land where the address says');
+
+  await ctx.sw.evaluate(() => chrome.storage.local.remove('stats'));
+  const empty = await openFull(t, '', '#statistics');
+  await empty.getByRole('link', { name: 'See Over time' }).waitFor();
+  const entries = await empty.evaluate(() => history.length);
+  await empty.getByRole('link', { name: 'See Over time' }).click();
+  await empty.waitForFunction(() => document.querySelector('#statsViews [aria-pressed="true"]').dataset.view === 'over-time');
+  assert.deepEqual([new URL(empty.url()).hash, await empty.evaluate(() => history.length)], ['#statistics/over-time/7-days', entries], 'in place: the address replaced, no new entry');
+  assert.equal(await empty.evaluate(() => document.activeElement?.dataset.view), 'over-time', 'focus on the Over time button, the link having gone');
 });
 
 test('stats-headlines: counts have no thousands separators; the CSV downloads every kept day', { timeout: 60000 }, async (t) => {

@@ -155,7 +155,7 @@ const FullPageStatistics = (() => {
       note.replaceChildren();
       if (view === 'by-website') {
         if (model.total === 0) {
-          note.append(NOTHING_TODAY, ' ', make('a', { href: '#statistics/over-time/7-days', textContent: SEE_OVER_TIME }));
+          note.append(NOTHING_TODAY, ' ', seeOverTime());
         } else if (model.unlinked > 0) {
           note.textContent = `${model.unlinked} more not linked to a site`;
         }
@@ -165,6 +165,19 @@ const FullPageStatistics = (() => {
     foot.hidden = note.hidden && tableToggle.hidden;
   }
   const kindsHelp = make('a', { id: 'statsKindsHelp', href: '#help/kinds', textContent: KINDS_HELP });
+  // "See Over time" does what the Over time button does: the view changes in place, and the
+  // address is replaced, not added to. Focus, on the link that goes with the note, moves to
+  // that button. A modified click is the browser's (its address is Over time's).
+  function seeOverTime() {
+    const link = make('a', { href: CookieJarRoute.toHash({ section: 'statistics', view: 'over-time', period }), textContent: SEE_OVER_TIME });
+    link.addEventListener('click', (event) => {
+      if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      change({ view: 'over-time' });
+      viewButtons.find((button) => button.dataset.view === 'over-time')?.focus();
+    });
+    return link;
+  }
 
   // ── By website ──
   // A bar of length f (its share of the longest).
@@ -192,8 +205,11 @@ const FullPageStatistics = (() => {
     return row;
   }
 
+  // "1 other site", "13 other sites".
+  const otherSites = (n) => `${n} other ${n === 1 ? 'site' : 'sites'}`;
+
   function otherRow(other) {
-    const name = `${other.sites} other sites`;
+    const name = otherSites(other.sites);
     const bar = barOf('button', 'bar other', other.f);
     bar.type = 'button';
     bar.setAttribute('aria-label', `${name}, ${View.cookies(other.count)}`);
@@ -378,7 +394,7 @@ const FullPageStatistics = (() => {
   };
 
   function fillOthers(other) {
-    $('otherSitesTitle').textContent = `${other.sites} other sites`;
+    $('otherSitesTitle').textContent = otherSites(other.sites);
     $('otherSitesSub').textContent = `${View.cookies(other.count)} blocked today`;
     const items = other.list.map(({ site, count }) => make('li', {},
       make('span', { className: 'site', textContent: site }), make('b', { className: 'count', textContent: String(count) })));
@@ -420,10 +436,12 @@ const FullPageStatistics = (() => {
     otherBar?.setAttribute('aria-expanded', 'false');
   }
 
-  // Beside the bar's end (or its target's, when the bar is narrower), its bottom level with
-  // the bar's, inside the chart area across and, up and down, inside what the card shows
-  // under its views (.st-body, which scrolls in a short card). In a card too short for it
-  // (a short window, or 150-200% zoom), its list is cut to fit, and scrolls.
+  // Never over its bar or the bar's count: beside them, past the count (or past the bar's
+  // target, when that reaches further), its bottom level with the bar's; with no room there
+  // across the chart area, at the chart area's right above the bar (below it when there is
+  // no room above). Up and down it stays inside what the card shows under its views
+  // (.st-body, which scrolls in a short card); in a card too short for it (a short window, or
+  // 150-200% zoom), its list is cut to fit, and scrolls.
   function placeOthers() {
     if (!otherBar) return;
     const box = body.getBoundingClientRect();
@@ -432,12 +450,24 @@ const FullPageStatistics = (() => {
     if (over > 0) list.style.maxHeight = `${Math.max(LIST_MIN, list.clientHeight - over)}px`;
     const area = chart.getBoundingClientRect();
     const bar = otherBar.getBoundingClientRect();
+    const count = otherBar.parentElement.querySelector('.val')?.getBoundingClientRect() ?? bar;
     const { offsetWidth: width, offsetHeight: height } = dialog;
-    const end = Math.max(bar.right, bar.left + OTHER_TARGET);
-    const left = Math.max(0, Math.min(end - area.left + LIST_GAP, area.width - width));
-    const top = Math.max(box.top + EDGE - area.top, Math.min(bar.bottom - area.top - height, box.bottom - EDGE - area.top - height));
+    const highest = box.top + EDGE - area.top;
+    const lowest = box.bottom - EDGE - area.top - height;
+    const beside = Math.max(count.right, bar.left + OTHER_TARGET) - area.left + LIST_GAP;
+    let left;
+    let top;
+    if (beside + width <= area.width) {
+      left = beside;
+      top = bar.bottom - area.top - height;
+    } else {
+      left = Math.max(0, area.width - width);
+      const above = bar.top - area.top - LIST_GAP - height;
+      const below = bar.bottom - area.top + LIST_GAP;
+      top = above >= highest || below > lowest ? above : below;
+    }
     dialog.style.left = `${left}px`;
-    dialog.style.top = `${top}px`;
+    dialog.style.top = `${Math.max(highest, Math.min(top, lowest))}px`;
   }
 
   function closeSoon() {
@@ -517,11 +547,18 @@ const FullPageStatistics = (() => {
   for (const button of viewButtons) button.addEventListener('click', () => change({ view: button.dataset.view }));
   for (const button of periodButtons) button.addEventListener('click', () => change({ period: button.dataset.period }));
 
+  // Statistics shows the address's view and period, else the last shown. An address that
+  // names less than is shown (the list's link and Home's See Statistics name no view) is then
+  // replaced by one that names it all, so reload, Back and Forward show what is shown now; a
+  // bare #statistics is By website already, so it stays as it is (and at load nothing the
+  // person did not choose is written).
   FullPageFrame.on('statistics', {
     show: (route) => {
       shown = true;
       if (route.view) view = route.view;
       if (route.period) period = route.period;
+      const named = { section: 'statistics', view, period };
+      if (CookieJarRoute.toHash(route) !== CookieJarRoute.toHash(named) && (route.view || view !== 'by-website')) FullPageFrame.replace(named);
       drawControls();
       render();
     },
