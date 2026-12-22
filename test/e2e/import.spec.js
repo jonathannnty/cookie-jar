@@ -208,9 +208,8 @@ for (const which of ['options', 'fullpage']) {
     await until('remember_me is off the floor', async () => (await readSync('customRules')).floorOverrides !== undefined);
     assert.deepEqual(await readSync('customRules'), { ...imported, floorOverrides: ['remember_me'] });
 
-    // The full page's Customize view shows the imported pattern as text.
+    // The full page's Settings > Extra rules, where the import is, shows the imported pattern as text.
     if (which === 'fullpage') {
-      await page.click('#nav-sites');
       const chip = page.locator('.cust-pattern-chip', { hasText: 'onerror' });
       await chip.waitFor();
       assert.equal(await chip.evaluate((el) => el.firstChild.textContent), `${HTML} `);
@@ -316,8 +315,9 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
 
   // 2. Typed on the full page: Add shows the same list, and only Add pattern writes it.
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#nav-sites');
+  await page.click('#nav-settings');
+  await page.click('#settingsParts a[data-part="extra-rules"]');
+  await page.click('#extraAddName');
   const panel = page.locator('#custPatternPreview');
   const button = (name) => panel.getByRole('button', { name, exact: true });
   const listed = () => panel.locator('li').allTextContents();
@@ -340,6 +340,8 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
 
   // 3. An exact name Cookie Jar keeps: the question names it, and only Delete {name} goes on.
   const withPattern = await readAllSync();
+  // Part 2's add closed the form.
+  await page.click('#extraAddName');
   await page.fill('#custPatternInput', 'PHPSESSID');
   await page.click('#custAddPattern');
   await button('Delete PHPSESSID').waitFor();

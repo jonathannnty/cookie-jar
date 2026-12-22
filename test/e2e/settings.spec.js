@@ -113,20 +113,21 @@ test('settings-consistency: the open full page shows auto-reject turned off in t
   // 4. A rule save over the sync item quota says so, and the stored rules are unchanged.
   const nearQuota = rulesNearQuota();
   await writeSync({ customRules: nearQuota });
-  await full.click('#nav-sites');
+  await full.click('#nav-settings');
+  await full.click('#extraAddName');
   await full.waitForFunction((n) => document.querySelectorAll('.cust-pattern-chip').length === n, nearQuota.blockedPatterns.length);
   // A wildcard: an exact name Cookie Jar keeps would ask first (custom-pattern-preview).
   const crossing = `quota_crossing_${'x'.repeat(60)}*`;
   await full.fill('#custPatternInput', crossing);
   await full.click('#custAddPattern');
   await full.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
-  const message = full.locator('#custRulesError');
+  const message = full.locator('#extraNamesStatus');
   await message.waitFor();
   assert.equal(await message.textContent(), NOT_SAVED);
   assert.deepEqual(await readSync('customRules'), nearQuota, 'the stored rules are unchanged');
   assert.equal(await full.locator('.cust-pattern-chip', { hasText: crossing }).count(), 0, 'the page shows the stored rules');
   assert.equal(await full.inputValue('#custPatternInput'), crossing, 'what was typed stays, to try again');
-  assert.equal(await full.textContent('#custRuleCount'), `${nearQuota.blockedPatterns.length} rules active`);
+  assert.equal(await full.locator('.cust-pattern-chip').count(), nearQuota.blockedPatterns.length);
 });
 
 test('settings-saved: a switch saves at once, "Saved" shows beside it for a few seconds, and the popup shows the same', { timeout: 90000 }, async (t) => {
@@ -316,11 +317,15 @@ test('settings-rules: the open full page shows a rule that arrives by sync, and 
   await page.locator('.cust-domain-name', { hasText: 'second.example' }).waitFor();
   assert.equal(await page.textContent('#custRuleCount'), '2 rules active');
 
-  // The person adds a pattern and allows analytics on first.example: the rule that arrived stays.
+  // The person adds a pattern in Settings and allows analytics on first.example in Sites: the
+  // rule that arrived stays.
+  await page.click('#nav-settings');
+  await page.click('#extraAddName');
   await page.fill('#custPatternInput', 'my_cookie*');
   await page.click('#custAddPattern');
   await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
   await until('the pattern is saved', async () => (await readSync('customRules')).blockedPatterns.includes('my_cookie*'));
+  await page.click('#nav-sites');
   await page.locator('.cust-domain-item', { hasText: 'first.example' }).locator('.cust-cat-chip', { hasText: 'Analytics' }).click();
   await until('analytics is allowed on first.example', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);
   assert.deepEqual(await readSync('customRules'), {

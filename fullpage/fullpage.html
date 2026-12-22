@@ -284,34 +284,6 @@
               </div>
 
               <div class="cust-section">
-                <h3 class="cust-section-title">Block Persistent Cookies</h3>
-                <p class="cust-section-desc">Block any cookie that persists longer than the chosen number of days. Functional cookies and cookies Cookie Jar always keeps are not affected.</p>
-                <div class="cust-persist-row">
-                  <label class="cust-persist-toggle">
-                    <input type="checkbox" id="custPersistToggle">
-                    <span class="cust-persist-switch"></span>
-                  </label>
-                  <span class="cust-persist-label">Block cookies expiring beyond</span>
-                  <input type="number" class="cust-days-input" id="custMaxDays" value="30" min="1" max="3650">
-                  <span class="cust-persist-label">days</span>
-                </div>
-              </div>
-
-              <div class="cust-section">
-                <h3 class="cust-section-title">Block by Cookie Name</h3>
-                <p class="cust-section-desc">Block cookies whose names match a pattern. Use <code>*</code> as a wildcard — e.g. <code>_ga*</code> blocks <code>_ga</code>, <code>_ga_abc</code>, and any other name starting with <code>_ga</code>.</p>
-                <div class="cust-presets" id="custPresets"></div>
-                <div class="cust-input-row" style="margin-top:10px">
-                  <input type="text" class="cust-input" id="custPatternInput" placeholder="Custom pattern, e.g. my_cookie*" aria-describedby="custPatternError">
-                  <button class="cust-add-btn" id="custAddPattern">Add</button>
-                </div>
-                <p class="fp-inline-error" id="custPatternError" role="alert" hidden></p>
-                <!-- What a pattern would delete, or the question for a cookie Cookie Jar keeps (fullpage.js fills it). -->
-                <div class="fp-preview" id="custPatternPreview" hidden></div>
-                <div class="cust-custom-patterns" id="custCustomPatterns"></div>
-              </div>
-
-              <div class="cust-section">
                 <h3 class="cust-section-title">Cookie Jar's history</h3>
                 <p class="cust-section-desc">Cookie Jar keeps statistics, diagnostics for reports, automatic pauses and the banners it answered on this device. Chrome's "Clear browsing data" does not remove them.</p>
                 <button class="cust-add-btn" id="custForget">Forget Cookie Jar's history</button>
@@ -352,6 +324,30 @@
         <section class="part" id="part-extra-rules">
           <h2 class="ph" tabindex="-1">Extra rules</h2>
           <p class="pd">Apply on every site, on top of the kinds above.</p>
+          <!-- extra-rules.js draws the stored rules (FullPageRules): the age rule's switch and
+               days, the presets, and the person's own names as chips. -->
+          <div class="set extra-age">
+            <span class="t" id="extraAgeLabel">Delete cookies that last longer than</span>
+            <span class="d" id="extraAgeDesc">Functional cookies and the cookies kept for sign-ins are not affected.</span>
+            <span class="saved" id="extraAgeStatus" role="status"></span>
+            <span class="num"><input type="number" id="custMaxDays" value="30" min="1" max="3650" aria-labelledby="extraAgeLabel extraAgeDays"> <span id="extraAgeDays">days</span></span>
+            <input type="checkbox" class="sw" id="custPersistToggle" aria-labelledby="extraAgeLabel" aria-describedby="extraAgeDesc">
+          </div>
+          <div class="set extra-names">
+            <span class="t" id="extraNamesLabel">Delete cookies by name</span>
+            <span class="d" id="extraNamesDesc">Use * as a wildcard: _ga* matches _ga and _ga_abc.</span>
+            <div class="chips" id="custCustomPatterns"></div>
+            <button type="button" class="pill" id="extraAddName" aria-expanded="false" aria-controls="extraNameForm">+ Add a name</button>
+            <div class="name-form" id="extraNameForm" hidden>
+              <input type="text" class="cust-input" id="custPatternInput" placeholder="Custom pattern, e.g. my_cookie*" aria-labelledby="extraNamesLabel" aria-describedby="extraNamesDesc custPatternError">
+              <button type="button" class="cust-add-btn" id="custAddPattern">Add</button>
+            </div>
+            <p class="fp-inline-error" id="custPatternError" role="alert" hidden></p>
+            <!-- What a pattern would delete, or the question for a cookie Cookie Jar keeps. -->
+            <div class="fp-preview" id="custPatternPreview" hidden></div>
+            <div class="presets" id="custPresets" role="group" aria-labelledby="extraNamesLabel"></div>
+            <span class="saved" id="extraNamesStatus" role="status"></span>
+          </div>
         </section>
         <section class="part" id="part-automation">
           <h2 class="ph" tabindex="-1">Automation</h2>
@@ -551,8 +547,10 @@
 <script src="../popup/ask.js"></script>
 <script src="shared.js"></script>
 <script src="frame.js"></script>
+<script src="rules.js"></script>
 <script src="statistics.js"></script>
 <script src="settings.js"></script>
+<script src="extra-rules.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>

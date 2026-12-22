@@ -59,6 +59,71 @@
 .kind-row .keep { grid-column: 4; grid-row: 1 / span 3; min-width: 3.4em; margin-left: 10px; font-size: 13px; color: #4A3018; }
 .kind-row .tag { grid-column: 1; justify-self: start; margin-top: 4px; padding: 1px 8px; border-radius: 999px; background: rgba(107,84,66,.14); font-size: 12px; font-weight: 600; color: #5c4636; }
 
+/* Extra rules: the age rule's row, its days in a box beside "Saved" and the switch; the
+   names' row, "+ Add a name" on the right, then the person's names as chips and, under
+   them, the form, its message, the preview and the presets, each across the row. */
+.set .num { grid-column: 3; grid-row: 1 / span 3; display: inline-flex; align-items: center; gap: 6px; margin-right: 12px; font-size: 15px; color: #4A3018; }
+.num input {
+  width: 64px;
+  padding: 4px 8px;
+  border: 1.5px solid rgba(102,87,71,.4);
+  border-radius: 9px;
+  background: rgba(255,250,244,.8);
+  font: inherit;
+  font-weight: 600;
+  text-align: center;
+  color: #4A3018;
+}
+.num input:disabled { opacity: .55; }
+.num input:focus-visible, .set .pill:focus-visible { outline: 3px solid #4A3018; outline-offset: 2px; }
+.extra-names > .saved, .extra-names > .pill { grid-row: 1 / span 2; }
+.extra-names > .pill { grid-column: 3 / span 2; }
+.extra-names > .chips, .extra-names > .name-form, .extra-names > .fp-inline-error,
+.extra-names > .fp-preview, .extra-names > .presets { grid-column: 1 / -1; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips:not(:empty) { margin-top: 8px; }
+.cust-pattern-chip { display: inline-flex; align-items: center; padding: 0 4px 0 10px; border-radius: 999px; background: rgba(107,84,66,.14); font-size: 13px; color: #4A3018; }
+.cust-pattern-chip-remove {
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  color: #6b5442;
+  cursor: pointer;
+}
+.cust-pattern-chip-remove:hover { color: #4A3018; background: rgba(107,84,66,.14); }
+.cust-pattern-chip-remove:focus-visible { outline: 2px solid #4A3018; outline-offset: 0; }
+.name-form:not([hidden]) { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+/* The presets: each a button, its name and pattern, then why; pressed while its pattern is stored. */
+.presets { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 6px; margin-top: 10px; }
+.preset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 6px;
+  padding: 7px 10px;
+  border: 1.5px solid rgba(102,87,71,.25);
+  border-radius: 10px;
+  background: rgba(255,250,244,.5);
+  font: inherit;
+  text-align: left;
+  color: #4A3018;
+  cursor: pointer;
+}
+.preset:hover { border-color: #6B5442; }
+.preset:focus-visible { outline: 3px solid #4A3018; outline-offset: 2px; }
+.preset[aria-pressed="true"] { background: #6B5442; border-color: #6B5442; color: #F6E7D6; }
+.preset-label { font-size: 14px; font-weight: 600; }
+.preset code { padding: 0 5px; border-radius: 4px; background: rgba(107,84,66,.14); font-size: 12px; }
+.preset[aria-pressed="true"] code { background: rgba(246,231,214,.2); }
+.preset-why { flex-basis: 100%; font-size: 12.5px; line-height: 1.35; color: #5c4636; }
+.preset[aria-pressed="true"] .preset-why { color: #ead6c2; }
+
 /* The switch is the checkbox itself: on (:checked) dark brown with its knob to the right;
    mixed (:indeterminate) with its knob in the middle; inactive (aria-disabled) as the
    mockups' locked switch. */
@@ -95,9 +160,11 @@
 @media (prefers-reduced-motion: reduce) {
   .sw::after { transition: none; }
 }
-/* Forced colours drop the fills: the switch keeps its outline and its knob. */
+/* Forced colours drop the fills: the switch keeps its outline and its knob, and a pressed
+   preset a thicker edge. */
 @media (forced-colors: active) {
   .sw { border: 1px solid CanvasText; }
+  .preset[aria-pressed="true"] { border-width: 3px; }
   .sw::after { background: CanvasText; }
   .sw:checked::after { background: Highlight; }
 }

@@ -4,34 +4,16 @@
 // the later sections' scripts take over. The helpers every script uses are in shared.js.
 
 // ── Customize panel ────────────────────────────────────
-const customizePanel   = document.getElementById('customizePanel');
 const custRuleCount    = document.getElementById('custRuleCount');
 const custDomainInput  = document.getElementById('custDomainInput');
 const custAddDomain    = document.getElementById('custAddDomain');
-const custPersistToggle = document.getElementById('custPersistToggle');
-const custMaxDays      = document.getElementById('custMaxDays');
-const custPatternInput = document.getElementById('custPatternInput');
-const custAddPattern   = document.getElementById('custAddPattern');
 
+// The per-site rules are as stored (FullPageRules, rules.js); the age rule and the cookie
+// names are in Settings' Extra rules (extra-rules.js).
 let customizeVisible = false;
-// No per-site rules, no age rule, no patterns: what an install with none stored has.
-const noRules = () => ({ domains: [], maxAgeDays: null, blockedPatterns: [] });
-// The stored per-site rules as last read or written; the Customize view shows them.
-let customRules = noRules();
 // The sites whose per-site rules are not applied now (G8): paused by the person, or
 // standing down automatically, as the Paused sites section last read them (renderPaused).
 let pausedNow = new Set();
-
-const PATTERN_PRESETS = [
-  { pattern: '_ga*',   label: 'Google Analytics',         why: 'Tracks sessions, page views, and events on sites using GA4' },
-  { pattern: '_gid',   label: 'GA Session',               why: 'Counts you as a unique daily visitor; refreshes every 24 hours' },
-  { pattern: '__utm*', label: 'Google UTM Legacy',        why: 'Classic Analytics cookie logging campaign source, medium, and keyword' },
-  { pattern: '_fbp',   label: 'Facebook Pixel',           why: 'Meta Pixel tracking cookie placed on all partner sites' },
-  { pattern: 'fr',     label: 'Facebook Advertising',     why: 'Stores a browser ID for ad targeting and frequency capping on Facebook' },
-  { pattern: 'IDE',    label: 'Google DoubleClick',       why: 'Records and measures clicks on display ads across Google\'s ad network' },
-  { pattern: '_tt_*',  label: 'TikTok Tracking',          why: 'TikTok\'s event cookie that measures ad conversion from campaigns' },
-  { pattern: 'MUID',   label: 'Microsoft Advertising',    why: 'Cross-site user ID for ad targeting on Bing, MSN, and partner sites' },
-];
 
 // The categories a per-site rule has chips for; a rule decides no other category.
 const CHIP_CATS = ['tracking', 'advertising', 'analytics', 'functional'];
@@ -47,81 +29,17 @@ FullPageFrame.on('sites', {
   hide: () => { customizeVisible = false; },
 });
 
-// The per-site rules in force (CookieJarSettings.read: sync's, else an older install's
-// local copy; finding F2), or none; those shown stay when they cannot be read.
-async function loadCustomRules() {
-  try {
-    customRules = (await CookieJarSettings.read('sync', 'customRules')) || noRules();
-  } catch (e) { /* unavailable outside extension context */ }
-  updateCustRuleCount();
-}
-
-// A change to the per-site rules: edit(rules) changes the rules stored when the write runs
-// (CookieJarSettings.write), so rules stored since the page loaded, by sync or another
-// page, are kept (finding M3). The Customize view then shows what is stored. A write that
-// fails (sync is full, say) says so and changes nothing. Resolves true once stored.
+// A change to the per-site rules (FullPageRules.edit); one that is not stored says so.
 async function editRules(edit) {
-  let saved = true;
-  try {
-    customRules = await CookieJarSettings.write('sync', 'customRules', (fresh) => {
-      const rules = structuredClone(fresh || noRules());
-      edit(rules);
-      return rules;
-    });
-    showMessage('custRulesError', '');
-  } catch {
-    saved = false;
-    showMessage('custRulesError', NOT_SAVED);
-    await loadCustomRules();
-  }
-  renderCustomize();
+  const saved = await FullPageRules.edit(edit);
+  showMessage('custRulesError', saved ? '' : NOT_SAVED);
   return saved;
 }
 
 function updateCustRuleCount() {
   if (!custRuleCount) return;
-  const n = customRules.domains.length +
-    (customRules.maxAgeDays !== null ? 1 : 0) +
-    customRules.blockedPatterns.length;
+  const n = FullPageRules.count();
   custRuleCount.textContent = `${n} rule${n === 1 ? '' : 's'} active`;
-}
-
-function renderPresets() {
-  const container = document.getElementById('custPresets');
-  if (!container) return;
-  container.innerHTML = '';
-  PATTERN_PRESETS.forEach(p => {
-    const active = customRules.blockedPatterns.includes(p.pattern);
-    const item = document.createElement('div');
-    item.className = 'cust-preset-item' + (active ? ' active' : '');
-    item.innerHTML = `
-      <div class="cust-preset-check"><div class="cust-preset-check-inner"></div></div>
-      <div class="cust-preset-text">
-        <span class="cust-preset-name">${p.label}</span><code class="cust-preset-pattern">${p.pattern}</code>
-        <p class="cust-preset-why">${p.why}</p>
-      </div>`;
-    // The preset as the person asked: off if it shows on; else on, once its preview is confirmed.
-    item.addEventListener('click', () => {
-      if (active) editRules((rules) => withoutPattern(rules, p.pattern));
-      else askPattern(p.pattern, false);
-    });
-    container.appendChild(item);
-  });
-}
-
-function renderCustomPatterns() {
-  const container = document.getElementById('custCustomPatterns');
-  if (!container) return;
-  const presetSet = new Set(PATTERN_PRESETS.map(p => p.pattern));
-  const userPatterns = customRules.blockedPatterns.filter(p => !presetSet.has(p));
-  container.replaceChildren(...userPatterns.map(p => {
-    const remove = make('span', { className: 'cust-pattern-chip-remove', textContent: '×' });
-    remove.addEventListener('click', e => {
-      e.stopPropagation();
-      editRules((rules) => withoutPattern(rules, p));
-    });
-    return make('span', { className: 'cust-pattern-chip' }, `${p} `, remove);
-  }));
 }
 
 // Each rule: its site, as text, and a chip per category it can decide; on a paused site,
@@ -129,7 +47,7 @@ function renderCustomPatterns() {
 function renderDomainList() {
   const container = document.getElementById('custDomainList');
   if (!container) return;
-  redrawKeepingFocus(container, document.getElementById('custDomainHeading'), () => container.replaceChildren(...customRules.domains.map((rule) => {
+  redrawKeepingFocus(container, document.getElementById('custDomainHeading'), () => container.replaceChildren(...FullPageRules.current().domains.map((rule) => {
     const remove = make('button', { className: 'cust-remove-btn', textContent: '×' });
     remove.dataset.site = rule.domain;
     remove.dataset.action = 'remove-rule';
@@ -160,16 +78,7 @@ function renderDomainList() {
   })));
 }
 
-// The days field shows the age rule's days. With the rule off it keeps what it held (30 at
-// first), and while the person is typing in it, it keeps what they type.
 function renderCustomize() {
-  if (custPersistToggle) custPersistToggle.checked = customRules.maxAgeDays !== null;
-  if (custMaxDays) {
-    if (customRules.maxAgeDays !== null && document.activeElement !== custMaxDays) custMaxDays.value = customRules.maxAgeDays;
-    custMaxDays.disabled = customRules.maxAgeDays === null;
-  }
-  renderPresets();
-  renderCustomPatterns();
   renderDomainList();
   updateCustRuleCount();
   renderPaused();
@@ -184,7 +93,7 @@ custAddDomain?.addEventListener('click', async () => {
     return;
   }
   showMessage('custDomainError', '');
-  if (customRules.domains.find(d => d.domain === domain)) return;
+  if (FullPageRules.current().domains.find(d => d.domain === domain)) return;
   const saved = await editRules((rules) => {
     if (!rules.domains.some((d) => d.domain === domain)) rules.domains.push({ domain, overrides: {} });
   });
@@ -194,147 +103,13 @@ custAddDomain?.addEventListener('click', async () => {
 custDomainInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddDomain?.click(); });
 custDomainInput?.addEventListener('input', () => showMessage('custDomainError', ''));
 
-// Turned on, the rule takes the days field's number, 1 day at least: the field may still
-// hold what was typed before (the change handler below stores its clamp, not the text).
-custPersistToggle?.addEventListener('change', () => {
-  const maxAgeDays = custPersistToggle.checked ? Math.max(1, parseInt(custMaxDays?.value) || 30) : null;
-  if (custMaxDays) custMaxDays.disabled = maxAgeDays === null;
-  editRules((rules) => { rules.maxAgeDays = maxAgeDays; });
+// The count follows the stored rules; an open Customize view draws them. Sites may show
+// before the stored rules are read (opened at #sites): it draws them once read.
+FullPageRules.onChange(() => {
+  updateCustRuleCount();
+  if (customizeVisible) renderCustomize();
 });
-
-custMaxDays?.addEventListener('change', () => {
-  if (customRules.maxAgeDays === null) return;
-  const maxAgeDays = Math.max(1, parseInt(custMaxDays.value) || 30);
-  editRules((rules) => { if (rules.maxAgeDays !== null) rules.maxAgeDays = maxAgeDays; });
-});
-
-// ── Block by cookie name: what a pattern would delete, first (B11) ──
-// A pattern, typed or a preset turned on, first shows the stored cookies it would delete
-// (CookieJarSettingsFile.patternMatches; names and sites as text), and is written only at
-// Add pattern. A typed exact name Cookie Jar keeps to protect sign-ins and settings asks
-// first: only Delete {name} takes it off the floor (customRules.floorOverrides, 50 names at
-// most), and its preview then lists those cookies too. A pattern that would match every
-// cookie (a wildcard with fewer than 3 other characters, such as * or .*) is not saved; an
-// exact name of any length is.
-const PATTERN_HINT = 'Use a full cookie name, or a pattern with at least 3 letters or digits, like _ga or __utm*';
-const FLOOR_FULL = `At most ${CookieJarRules.MAX_FLOOR_OVERRIDES} cookie names can be deleted even though Cookie Jar keeps them. Remove one of those patterns first.`;
-const custPatternPreview = document.getElementById('custPatternPreview');
-// Each question's token: a later one, or an edit of the input, drops an earlier one.
-let patternAsked = 0;
-
-// The pattern and, when the person confirmed it, its name off the floor, out of rules.
-function withoutPattern(rules, p) {
-  rules.blockedPatterns = rules.blockedPatterns.filter((pattern) => pattern !== p);
-  if (Array.isArray(rules.floorOverrides)) {
-    rules.floorOverrides = rules.floorOverrides.filter((name) => name !== p);
-    if (!rules.floorOverrides.length) delete rules.floorOverrides;
-  }
-}
-
-// The question or the preview under the pattern input; with no parts, nothing.
-function showPatternPanel(...parts) {
-  if (!custPatternPreview) return;
-  custPatternPreview.replaceChildren(...parts);
-  custPatternPreview.hidden = !parts.length;
-}
-
-// A row of the panel's buttons: [label, className, onClick] each.
-const panelButtons = (...buttons) => make('div', { className: 'fp-preview-row' }, ...buttons.map(([label, className, onClick]) => {
-  const button = make('button', { className, textContent: label });
-  button.addEventListener('click', onClick);
-  return button;
-}));
-
-// The stored cookies a pattern would delete, listed as an import's preview lists them.
-const MATCH_CLASSES = { matches: 'fp-preview-matches', matchesList: 'fp-preview-list' };
-const matchesOf = (matches) => CookieJarSettingsFileUI.matchesOf(make, MATCH_CLASSES, matches);
-
-// Pattern p, typed or a preset: the floor question for a typed exact name Cookie Jar keeps,
-// else the preview.
-async function askPattern(p, typed) {
-  const asked = ++patternAsked;
-  showPatternPanel();
-  const cookies = await CookieJarSettings.storedCookies();
-  if (asked !== patternAsked) return;
-  if (!typed || !CookieJarSettingsFile.floorKeeps(p, cookies)) {
-    previewPattern(p, cookies, false, asked);
-    return;
-  }
-  const names = CookieJarRules.floorOverridesOf(customRules);
-  if (!names.includes(p) && names.length >= CookieJarRules.MAX_FLOOR_OVERRIDES) {
-    showMessage('custPatternError', FLOOR_FULL);
-    return;
-  }
-  showPatternPanel(
-    make('p', { className: 'cust-section-desc', textContent: `Delete ${p} even though Cookie Jar keeps it to protect sign-ins and settings?` }),
-    panelButtons([`Delete ${p}`, 'cust-add-btn', () => previewPattern(p, cookies, true, asked)], ['Cancel', 'fp-io-btn', () => showPatternPanel()]));
-}
-
-// What p would delete under the rules stored now (its name off the floor once confirmed),
-// with Add pattern, which writes it.
-async function previewPattern(p, cookies, confirmed, asked) {
-  let prefs;
-  try {
-    prefs = await CookieJarSettings.read('sync', 'preferences');
-  } catch {
-    prefs = CookiePrefs.mergePrefs(null);
-  }
-  if (asked !== patternAsked) return;
-  const rules = confirmed ? { ...customRules, floorOverrides: [...CookieJarRules.floorOverridesOf(customRules), p] } : customRules;
-  showPatternPanel(
-    make('p', { className: 'cust-section-desc', textContent: `Add the pattern ${p}?` }),
-    matchesOf(CookieJarSettingsFile.patternMatches(p, cookies, prefs, rules)),
-    panelButtons(['Add pattern', 'cust-add-btn', () => addPattern(p, confirmed)], ['Cancel', 'fp-io-btn', () => showPatternPanel()]));
-}
-
-// Writes p onto the rules stored now, and its name off the floor when confirmed; a write
-// that fails says so (editRules) and leaves the preview to try again. If another page took
-// the last of the 50 names meanwhile, nothing is written and the page says why.
-async function addPattern(p, confirmed) {
-  let full = false;
-  const saved = await editRules((rules) => {
-    const names = CookieJarRules.floorOverridesOf(rules);
-    if (confirmed && !names.includes(p)) {
-      full = names.length >= CookieJarRules.MAX_FLOOR_OVERRIDES;
-      if (full) throw new Error('no room off the floor');
-      rules.floorOverrides = [...names, p];
-    }
-    if (!rules.blockedPatterns.includes(p)) rules.blockedPatterns.push(p);
-  });
-  if (full) {
-    showMessage('custRulesError', '');
-    showMessage('custPatternError', FLOOR_FULL);
-    showPatternPanel();
-    return;
-  }
-  if (!saved) return;
-  showPatternPanel();
-  if (custPatternInput && custPatternInput.value.trim() === p) custPatternInput.value = '';
-}
-
-custAddPattern?.addEventListener('click', () => {
-  const p = custPatternInput?.value.trim() ?? '';
-  if (!CookieJarRules.isAcceptablePattern(p)) {
-    patternAsked += 1;
-    showPatternPanel();
-    showMessage('custPatternError', PATTERN_HINT);
-    return;
-  }
-  showMessage('custPatternError', '');
-  if (customRules.blockedPatterns.includes(p)) return;
-  askPattern(p, true);
-});
-
-custPatternInput?.addEventListener('keydown', e => { if (e.key === 'Enter') custAddPattern?.click(); });
-// What was typed changed: an open question or preview no longer applies.
-custPatternInput?.addEventListener('input', () => {
-  showMessage('custPatternError', '');
-  patternAsked += 1;
-  showPatternPanel();
-});
-
-// Sites may show before the stored rules are read (opened at #sites): it draws them once read.
-loadCustomRules().then(() => { if (customizeVisible) renderCustomize(); });
+FullPageRules.load();
 
 // ── Paused sites (F4, G1, G8) ──────────────────────────
 // Every site where Cookie Jar stands down or holds still outside incognito (GET_PAUSES
@@ -465,10 +240,9 @@ document.getElementById('custForget')?.addEventListener('click', async () => {
 });
 
 // A change made elsewhere (the popup, Options, another device by sync) shows at once: the
-// per-site rules with their count and the paused sites (renderCustomize). Settings follows
-// the preferences itself (settings.js).
-CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], async () => {
-  await loadCustomRules();
+// paused sites (renderCustomize). The per-site rules follow customRules (FullPageRules), and
+// Settings follows the preferences itself (settings.js).
+CookieJarSettings.follow(['preferences', 'pausedSites', 'bannersOffSites'], () => {
   if (customizeVisible) renderCustomize();
 });
 // So does any other change to the paused sites: a pause kept while sync was full, an
@@ -770,8 +544,7 @@ CookieJarSettingsFileUI.wireImport({
       showMessage('fpImportError', pauses ? '' : CookieJarSettingsFileUI.PAUSES_NOT_IMPORTED);
       if (pauses) flashImport('✓ Imported');
       await FullPageSettings.render();
-      await loadCustomRules();
-      if (customizeVisible) renderCustomize();
+      await FullPageRules.load();
     },
   },
 });

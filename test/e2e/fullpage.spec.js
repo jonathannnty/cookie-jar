@@ -189,14 +189,6 @@ async function importOn(page, which, file) {
   return page.evaluate(() => window.__statusTexts);
 }
 
-// Adds the typed pattern on the full page's Customize view: Add shows what it would
-// delete, and Add pattern writes it.
-async function addPattern(page, pattern) {
-  await page.fill('#custPatternInput', pattern);
-  await page.click('#custAddPattern');
-  await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
-}
-
 async function exported(page, button) {
   const download = page.waitForEvent('download');
   await page.click(button);
@@ -441,14 +433,16 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
   assert.deepEqual(await chips.allTextContents(), ['Tracking', 'Ads', 'Analytics', 'Functional']);
   assert.deepEqual(await chips.evaluateAll((els) => els.map((el) => el.className)),
     ['cust-cat-chip block', 'cust-cat-chip', 'cust-cat-chip', 'cust-cat-chip allow']);
-  assert.equal(await page.locator('.cust-pattern-chip i').count(), 0, 'no i element in the pattern');
-  assert.equal(await page.locator('.cust-pattern-chip').evaluate((el) => el.firstChild.textContent), '<i>p</i>* ');
 
   // The chips and the pattern's × still act on the stored rules.
   await chips.filter({ hasText: 'Ads' }).click();
   await until('advertising is allowed on the rule', async () => (await readSync('customRules')).domains[0].overrides.advertising === true);
   assert.deepEqual((await readSync('customRules')).domains[0].overrides,
     { session: false, 'third-party': false, tracking: false, functional: true, advertising: true });
+  // The pattern's chip is in Settings > Extra rules.
+  await page.click('#nav-settings');
+  assert.equal(await page.locator('.cust-pattern-chip i').count(), 0, 'no i element in the pattern');
+  assert.equal(await page.locator('.cust-pattern-chip').evaluate((el) => el.firstChild.textContent), '<i>p</i>* ');
   await page.locator('.cust-pattern-chip-remove').click();
   await until('the pattern is gone', async () => (await readSync('customRules')).blockedPatterns.length === 0);
   assert.equal(await page.locator('.cust-pattern-chip').count(), 0);
@@ -457,8 +451,11 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
 test('fullpage-rules: a pattern that would match everything shows "Use a full cookie name, or a pattern with at least 3 letters or digits, like _ga or __utm*" and saves nothing', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
-  const page = await openRules(t);
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
   const message = page.locator('#custPatternError');
+  // The form starts hidden: + Add a name shows it, a refused pattern leaves it open, and the
+  // add at the end closes it.
+  await page.click('#extraAddName');
   for (const typed of ['*', '.*', 'ab*']) {
     await page.fill('#custPatternInput', typed);
     await page.click('#custAddPattern');
@@ -479,43 +476,64 @@ test('fullpage-rules: a pattern that would match everything shows "Use a full co
   assert.equal(await message.isVisible(), false, 'the message is gone');
 });
 
-test('fullpage-rules: the age rule stores at least 1 day, whatever the days field holds when it is turned on', { timeout: 60000 }, async (t) => {
+test('fullpage-rules: the age rule stores at least 1 day, whatever the days field holds when it is turned on; a failed save says so and shows the stored rule', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
-  const page = await openRules(t);
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
   const maxAgeDays = async () => (await readSync('customRules'))?.maxAgeDays;
   // Turned on: the field's 30 days.
-  await page.click('.cust-persist-toggle');
+  await page.click('#custPersistToggle');
   await until('the age rule is 30 days', async () => await maxAgeDays() === 30);
   // -5 typed, then the field left: 1 day.
   await page.fill('#custMaxDays', '-5');
   await page.locator('#custMaxDays').blur();
   await until('the age rule is 1 day', async () => await maxAgeDays() === 1);
   // Turned off, then on again while the field still says -5: 1 day, never -5.
-  await page.click('.cust-persist-toggle');
+  await page.click('#custPersistToggle');
   await until('the age rule is off', async () => await maxAgeDays() === null);
-  await page.click('.cust-persist-toggle');
+  await page.click('#custPersistToggle');
   await until('the age rule is on again', async () => typeof await maxAgeDays() === 'number');
   assert.equal(await maxAgeDays(), 1);
+  await failWrites(page);
+  await page.click('#custPersistToggle');
+  await page.waitForFunction((text) => document.getElementById('extraAgeStatus').textContent === text, NOT_SAVED);
+  assert.deepEqual([await page.isChecked('#custPersistToggle'), await maxAgeDays()], [true, 1], 'the switch shows the stored rule, which is unchanged');
 });
 
-test('fullpage-rules-at-address: opened at #sites, the stored age rule and name pattern show', { timeout: 60000 }, async (t) => {
+test('fullpage-rules-at-address: opened at #settings/extra-rules, the stored age rule and name pattern show', { timeout: 60000 }, async (t) => {
   t.after(() => removeSync('customRules'));
   await writeSync({ customRules: { domains: [], maxAgeDays: 45, blockedPatterns: ['my_cookie*'] } });
-  // Sites shows at load, before the stored rules are read: once the count says they are
-  // read, the switch, the days and the pattern show them too. Opened, then reloaded twice.
-  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  // Extra rules shows at load, before the stored rules are read: once the switch and a chip
+  // show they are read, the days show them too. Opened, then reloaded twice.
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
   for (let load = 1; load <= 3; load += 1) {
     if (load > 1) await page.reload();
-    await page.waitForFunction(() => document.getElementById('custRuleCount').textContent === '2 rules active');
+    await page.waitForFunction(() => document.getElementById('custPersistToggle').checked
+      && document.querySelectorAll('#custCustomPatterns .cust-pattern-chip').length > 0);
     assert.deepEqual(await page.evaluate(() => ({
-      sites: !document.getElementById('section-sites').hidden,
+      settings: !document.getElementById('section-settings').hidden,
       ageRule: document.getElementById('custPersistToggle').checked,
       days: document.getElementById('custMaxDays').value,
       daysOff: document.getElementById('custMaxDays').disabled,
       patterns: [...document.querySelectorAll('#custCustomPatterns .cust-pattern-chip')].map((el) => el.firstChild.textContent),
-    })), { sites: true, ageRule: true, days: '45', daysOff: false, patterns: ['my_cookie* '] }, `load ${load}`);
+    })), { settings: true, ageRule: true, days: '45', daysOff: false, patterns: ['my_cookie* '] }, `load ${load}`);
   }
+});
+
+test('extra-rules-presets: a named preset shows its reason, previews before it is added, and a second click removes it', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await removeSync('customRules');
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  const ga = page.locator('#custPresets .preset[data-pattern="_ga*"]');
+  assert.deepEqual([await ga.locator('.preset-label').textContent(), await ga.locator('code').textContent(), await ga.locator('.preset-why').textContent(), await ga.getAttribute('aria-pressed')],
+    ['Google Analytics', '_ga*', 'Tracks sessions, page views, and events on sites using GA4', 'false']);
+  await ga.click();
+  await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
+  await until('_ga* is stored', async () => (await readSync('customRules'))?.blockedPatterns?.includes('_ga*'));
+  await page.waitForFunction(() => document.querySelector('#custPresets .preset[data-pattern="_ga*"]').getAttribute('aria-pressed') === 'true');
+  assert.equal(await page.textContent('#extraNamesStatus'), 'Saved');
+  await ga.click();
+  await until('_ga* is removed', async () => !(await readSync('customRules')).blockedPatterns.includes('_ga*'));
 });
 
 test('fullpage-export: the full page exports Options\' format, the user\'s pauses included', { timeout: 60000 }, async (t) => {
