@@ -124,6 +124,19 @@
 .preset-why { flex-basis: 100%; font-size: 12.5px; line-height: 1.35; color: #5c4636; }
 .preset[aria-pressed="true"] .preset-why { color: #ead6c2; }
 
+/* Backup and History: a row each, its name and what it does on the left, "Saved" and its
+   button on the right; under them, across the row, what went wrong or what Forget did. */
+.backup-row > .pill, .backup-row > .saved { grid-row: 1 / span 2; }
+.backup-row > .pill { grid-column: 4; }
+.backup-row > .saved:not(:empty) { margin-right: 10px; }
+.backup-row > .fp-inline-error, .backup-row > .forget-status { grid-column: 1 / -1; grid-row: 3; }
+.forget-status { margin: 0; font-size: 13.5px; line-height: 1.35; color: #4A3018; }
+.forget-status:not(:empty) { margin-top: 8px; }
+/* The import's preview: a modal <dialog> in the dialogs' look (.fp-ask), its card as long
+   as the preview, the dialog scrolling it whole when it is taller than the window. */
+#fpImportPreview > .fp-settings-modal { width: 40rem; max-width: 100%; max-height: none; gap: 8px; }
+#fpImportPreview .cust-section-desc { margin-bottom: 0; }
+
 /* The switch is the checkbox itself: on (:checked) dark brown with its knob to the right;
    mixed (:indeterminate) with its knob in the middle; inactive (aria-disabled) as the
    mockups' locked switch. */

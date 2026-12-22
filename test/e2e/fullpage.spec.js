@@ -54,6 +54,8 @@ const resume = (sites) => ctx.sw.evaluate(
   (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }))),
   sites,
 );
+// The person pauses the sites, as an import does.
+const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
 
 // From now on the worker answers IMPORT_PAUSES as told: 'refuse' replies {ok: false,
 // error}, as a refused import does; 'fail' rejects, so the page gets undefined, as from
@@ -181,7 +183,8 @@ async function importOn(page, which, file) {
   const text = typeof file === 'string' ? file : JSON.stringify(file);
   await page.setInputFiles(input, { name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(text) });
   await page.waitForFunction(({ box, list, outcome }) => window.__statusTexts.includes(outcome) ||
-    (!document.querySelector(box).hidden && document.querySelector(list).childElementCount > 0), { box: preview, list: changes, outcome: failed });
+    (((el) => (el.tagName === 'DIALOG' ? el.open : !el.hidden))(document.querySelector(box)) && document.querySelector(list).childElementCount > 0),
+  { box: preview, list: changes, outcome: failed });
   if (await page.locator(preview).isVisible()) {
     await page.click(confirm);
     await page.waitForFunction((outcomes) => outcomes.some((o) => window.__statusTexts.includes(o)), [ok, notSaved, pausesNot]);
@@ -539,8 +542,7 @@ test('extra-rules-presets: a named preset shows its reason, previews before it i
 test('fullpage-export: the full page exports Options\' format, the user\'s pauses included', { timeout: 60000 }, async (t) => {
   await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['exported.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
   t.after(() => resume(['exported.example']));
-  const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await fullPage.click('#nav-settings');
+  const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
   const fromFullPage = await exported(fullPage, '#fpExportSettings');
   const options = await openExtensionPage(t, 'options/options.html');
   const fromOptions = await exported(options, '#btnExport');
@@ -562,9 +564,8 @@ test('fullpage-export: with sync empty and an older install\'s settings in local
   await removeSync(['preferences', 'customRules']);
   await ctx.sw.evaluate((items) => chrome.storage.local.set(items), local);
   const expected = await ctx.sw.evaluate((saved) => CookiePrefs.mergePrefs(saved), local.preferences);
-  for (const [path, button] of [['fullpage/fullpage.html', '#fpExportSettings'], ['options/options.html', '#btnExport']]) {
+  for (const [path, button] of [['fullpage/fullpage.html#settings/backup', '#fpExportSettings'], ['options/options.html', '#btnExport']]) {
     const page = await openExtensionPage(t, path);
-    if (path.startsWith('fullpage')) await page.click('#nav-settings');
     const file = await exported(page, button);
     assert.deepEqual(file.preferences, expected, `${path}: the local preferences`);
     assert.deepEqual(file.customRules, local.customRules, `${path}: the local per-site rules`);
@@ -780,6 +781,28 @@ test('options-reset: Reset says what it keeps, and keeps it', { timeout: 60000 }
   assert.ok((await pausedSites()).includes('kept.example'), 'the pause is kept');
 });
 
+test('settings-reset: Reset asks in a dialog what it keeps, and keeps it', { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['kept.example'])]));
+  const defaults = await defaultPrefs();
+  const customRules = { domains: [{ domain: 'kept.example', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['_ga*'] };
+  await writeSync({ preferences: { ...defaults, mode: 'advanced', simple: { ...defaults.simple, functional: false } }, customRules });
+  await pause(['kept.example']);
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
+  await page.click('#fpReset');
+  assert.equal(await page.textContent('#askText'), 'Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.');
+  assert.deepEqual(await page.locator('#askButtons button').allTextContents(), ['Reset', 'Cancel']);
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  assert.equal((await readSync('preferences')).mode, 'advanced', 'Escape resets nothing');
+  await page.click('#fpReset');
+  await page.click('#askButtons button:has-text("Reset")');
+  await until('the preferences are reset', async () => (await readSync('preferences')).mode === 'simple');
+  assert.deepEqual(await readSync('preferences'), await ctx.sw.evaluate(() => CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS)));
+  assert.deepEqual(await readSync('customRules'), customRules);
+  assert.ok((await pausedSites()).includes('kept.example'));
+  assert.equal(await page.textContent('#fpResetSaved'), 'Saved');
+});
+
 // ── Paused sites (story F4) and "Forget Cookie Jar's history" (story H10) ──
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
@@ -787,8 +810,6 @@ const WEEK = 7 * 24 * 60 * 60 * 1000;
 const readLocal = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.local.get(k))[k], key);
 const writeLocal = (items) => ctx.sw.evaluate((i) => chrome.storage.local.set(i), items);
 const readSession = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.session.get(k))[k], key);
-// The person pauses the sites, as an import does.
-const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
 // A site's record as the breakage rules keep it, with the cookie names kept for a report.
 const recordWith = (at, names) => ({
   at, standDown: { lastEnd: null, cool: { R1: null, R2: null } }, banners: { lastEnd: at - WEEK, cool: { R3: null, R4: null } }, names,
@@ -919,24 +940,31 @@ test('forget-history: Forget asks first and says what it cleared and kept; all s
   await pause(['kept.test']);
   const page = await openRules(t);
   await Promise.all([pausedRow(page, 'forgot.test').waitFor(), pausedRow(page, 'kept.test').waitFor()]);
+  await page.click('#nav-settings');
   // The result's live region is rendered while empty, so that what it then says is announced.
   assert.deepEqual(await page.evaluate(() => {
-    const el = document.getElementById('custForgetStatus');
+    const el = document.getElementById('fpForgetStatus');
     return [el.textContent, el.getAttribute('role'), getComputedStyle(el).display];
   }), ['', 'status', 'block'], 'the empty status is rendered');
 
-  const asked = new Promise((resolve) => {
-    page.once('dialog', async (dialog) => {
-      resolve(dialog.message());
-      await dialog.accept();
-    });
-  });
-  await page.click('#custForget');
-  assert.equal(await asked, "Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.");
-  const status = page.locator('#custForgetStatus');
-  await page.waitForFunction(() => document.getElementById('custForgetStatus').textContent !== '');
+  await page.click('#fpForget');
+  assert.equal(await page.textContent('#askText'), "Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.");
+  assert.deepEqual(await page.locator('#askButtons button').allTextContents(), ['Forget', 'Cancel']);
+  // Escape first: it forgets nothing.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('askSheet').open);
+  await sleep(300);
+  assert.ok((await readLocal('stats')).today.bySite['forgot.test'], 'Escape forgets nothing: the stats stay');
+  assert.ok((await readLocal('autoPauses'))['forgot.test'], 'Escape forgets nothing: the automatic pause stays');
+  assert.equal(await page.textContent('#fpForgetStatus'), '', 'Escape forgets nothing');
+
+  await page.click('#fpForget');
+  await page.click('#askButtons button:has-text("Forget")');
+  const status = page.locator('#fpForgetStatus');
+  await page.waitForFunction(() => document.getElementById('fpForgetStatus').textContent !== '');
   assert.equal(await status.textContent(),
     'Cleared statistics, diagnostics, automatic pauses and answered-banner records. Kept your paused sites, your rules and the sites where you answer banners yourself.');
+  await page.click('#nav-sites');
   await pausedRow(page, 'forgot.test').waitFor({ state: 'detached' });
   assert.equal(await pausedRow(page, 'kept.test').count(), 1, 'the person\'s pause still shows');
 

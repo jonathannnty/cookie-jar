@@ -1,9 +1,5 @@
 'use strict';
 
-// The stored cookies a pattern would delete, listed as an import's preview lists them; the
-// import in fullpage.js lists them with the same classes.
-const MATCH_CLASSES = { matches: 'fp-preview-matches', matchesList: 'fp-preview-list' };
-
 // Settings' Extra rules (spec 4.6), on top of the kinds, on every site: the age rule
 // ("Delete cookies that last longer than … days") and the cookie names (presets, the
 // person's own names as chips, "+ Add a name"). Each change saves at once and says so beside

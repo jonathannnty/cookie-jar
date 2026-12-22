@@ -224,21 +224,6 @@ async function renderPaused() {
   if (ends.length) pausedTimer = setTimeout(() => { if (customizeVisible) renderPaused(); }, Math.min(Math.min(...ends) - now + 1000, 2 ** 31 - 1));
 }
 
-// ── Forget Cookie Jar's history (H10) ──────────────────
-// Asks first; then says what went and what stayed.
-const HISTORY_FORGOTTEN = 'Cleared statistics, diagnostics, automatic pauses and answered-banner records. Kept your paused sites, your rules and the sites where you answer banners yourself.';
-document.getElementById('custForget')?.addEventListener('click', async () => {
-  if (!confirm("Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.")) return;
-  let reply = null;
-  try { reply = await chrome.runtime.sendMessage({ type: 'FORGET_HISTORY' }); } catch { /* no answer */ }
-  const status = document.getElementById('custForgetStatus');
-  if (status) {
-    status.textContent = reply?.ok ? HISTORY_FORGOTTEN : "Cookie Jar's history could not be cleared. Try again.";
-    status.scrollIntoView({ block: 'nearest' });
-  }
-  renderPaused();
-});
-
 // A change made elsewhere (the popup, Options, another device by sync) shows at once: the
 // paused sites (renderCustomize). The per-site rules follow customRules (FullPageRules), and
 // Settings follows the preferences itself (settings.js).
@@ -492,60 +477,4 @@ async function takeReportDraft() {
   document.getElementById('cfMessage').value = draft.text;
 }
 takeReportDraft();
-
-// ── Export / Import settings ───────────────────────────
-// The same file as Options' (CookieJarSettingsFile.build): the settings in force and the
-// person's paused sites (CookieJarSettings.forFile).
-const { SETTINGS_UNREAD } = CookieJarSettingsFileUI;
-document.getElementById('fpExportSettings')?.addEventListener('click', async () => {
-  let text;
-  try {
-    text = CookieJarSettingsFile.build(await CookieJarSettings.forFile());
-  } catch {
-    showMessage('fpImportError', SETTINGS_UNREAD);
-    return;
-  }
-  download(`cookie-jar-settings-${new Date().toISOString().slice(0, 10)}.json`, new Blob([text], { type: 'application/json' }));
-});
-
-// The flow both settings pages share (CookieJarSettingsFileUI.wireImport): what a file would
-// change shows first, each name it would take off the floor with its own question, and
-// nothing is written until Import. The import button says how it went, and what could not be
-// done shows under it. Once the file is stored, the page shows what is stored: Settings'
-// switches, and an open Customize view's rules, so its × and chips act on them.
-const IMPORT_LABEL = '↑ Import Settings';
-
-// The import button says how an import went, for 2 seconds.
-function flashImport(text) {
-  const button = document.getElementById('fpImportSettings');
-  if (!button) return;
-  button.textContent = text;
-  setTimeout(() => { button.textContent = IMPORT_LABEL; }, 2000);
-}
-
-CookieJarSettingsFileUI.wireImport({
-  ids: {
-    open: 'fpImportSettings', input: 'fpImportFile', preview: 'fpImportPreview', changes: 'fpImportChanges', pauses: 'fpImportPauses',
-    merge: 'fpImportMerge', replace: 'fpImportReplace', confirm: 'fpImportConfirm', cancel: 'fpImportCancel',
-  },
-  make,
-  heading: 'h4',
-  classes: {
-    heading: 'fp-preview-area', list: 'fp-preview-list', ...MATCH_CLASSES,
-    question: 'cust-section-desc', toggle: 'fp-io-btn', empty: 'cust-section-desc',
-  },
-  on: {
-    chosen: () => showMessage('fpImportError', ''),
-    invalid: () => flashImport('✗ Invalid file'),
-    tooBig: () => showMessage('fpImportError', CookieJarSettingsFileUI.FILE_TOO_BIG),
-    unread: () => showMessage('fpImportError', SETTINGS_UNREAD),
-    notSaved: () => showMessage('fpImportError', NOT_SAVED),
-    imported: async ({ pauses }) => {
-      showMessage('fpImportError', pauses ? '' : CookieJarSettingsFileUI.PAUSES_NOT_IMPORTED);
-      if (pauses) flashImport('✓ Imported');
-      await FullPageSettings.render();
-      await FullPageRules.load();
-    },
-  },
-});
 

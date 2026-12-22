@@ -89,8 +89,8 @@ async function choose(page, which, fixture) {
   // A preview shown before is not this file's.
   await page.evaluate((list) => document.querySelector(list).replaceChildren(), changes);
   await page.setInputFiles(input, path.join(FIXTURES, fixture));
-  await page.waitForFunction(({ box, list }) => !document.querySelector(box).hidden && document.querySelector(list).childElementCount > 0,
-    { box: preview, list: changes });
+  await page.waitForFunction(({ box, list }) => ((el) => (el.tagName === 'DIALOG' ? el.open : !el.hidden))(document.querySelector(box))
+    && document.querySelector(list).childElementCount > 0, { box: preview, list: changes });
 }
 
 // The preview as the page shows it: [{area, text, matches}], each change under its area's
@@ -236,7 +236,7 @@ for (const which of ['options', 'fullpage']) {
     await page.setInputFiles(input, { name: 'big.json', mimeType: 'application/json', buffer: Buffer.from(big) });
     await page.waitForFunction(({ selector, text }) => document.querySelector(selector).textContent === text, { selector: message, text: tooBig });
     assert.equal(await page.locator(message).isVisible(), true, 'the message shows');
-    assert.equal(await page.evaluate((box) => document.querySelector(box).hidden, preview), true, 'no preview');
+    assert.equal(await page.evaluate((box) => !((el) => (el.tagName === 'DIALOG' ? el.open : !el.hidden))(document.querySelector(box)), preview), true, 'no preview');
     assert.deepEqual(await readAllSync(), stored, 'nothing written');
   });
 }

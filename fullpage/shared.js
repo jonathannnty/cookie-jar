@@ -2,7 +2,7 @@
 
 // The helpers every full page script uses, top-level so each script loaded after this one
 // sees them: make, redrawKeepingFocus, showMessage, NOT_SAVED, showSaved and SAVED_MS,
-// download and placePart.
+// download, placePart and MATCH_CLASSES.
 
 // An element with the given properties (className, textContent, ...) and children.
 // Stored strings reach the page only this way, as text.
@@ -54,6 +54,10 @@ function showSaved(status, ok) {
     if (status.textContent === text) status.textContent = '';
   }, SAVED_MS));
 }
+
+// The classes of the stored cookies a pattern would delete, as Extra rules (extra-rules.js)
+// and an import's preview (backup.js) list them (CookieJarSettingsFileUI.matchesOf).
+const MATCH_CLASSES = { matches: 'fp-preview-matches', matchesList: 'fp-preview-list' };
 
 // Saves blob as a file named name: a click on a link to it, which is then let go.
 function download(name, blob) {

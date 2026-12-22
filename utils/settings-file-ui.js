@@ -42,7 +42,8 @@ const CookieJarSettingsFileUI = (() => {
 
   // Wires the import to a page.
   // - ids, the page's element ids: open (the button that asks for a file), input (the file
-  //   input), preview (the box the preview shows in, hidden until a file is chosen), changes
+  //   input), preview (the box the preview shows in, hidden until a file is chosen: a
+  //   <dialog>, opened as a modal and closed, or another element, shown and hidden), changes
   //   (where the changes are listed), pauses (the row of merge and replace, the switch for
   //   the file's pauses), confirm (Import) and cancel.
   // - make: the page's element factory, make(tag, props, ...children).
@@ -59,11 +60,15 @@ const CookieJarSettingsFileUI = (() => {
     // The file waiting for Import: {settings, errors, current, cookies, mode, confirmed}, where
     // confirmed lists the floor names the person pressed Delete {name} for.
     let pending = null;
+    // The preview box: a <dialog> opens as a modal, and another element shows.
+    const isDialog = (box) => box.tagName === 'DIALOG';
 
     function close() {
       pending = null;
       const box = element('preview');
-      if (box) box.hidden = true;
+      if (!box) return;
+      if (!isDialog(box)) box.hidden = true;
+      else if (box.open) box.close();
     }
 
     // A floor name's question, and its Delete {name}, pressed while the name is confirmed. A
@@ -112,8 +117,18 @@ const CookieJarSettingsFileUI = (() => {
       element('merge')?.setAttribute('aria-pressed', String(mode === 'merge'));
       element('replace')?.setAttribute('aria-pressed', String(mode === 'replace'));
       const box = element('preview');
-      if (box) box.hidden = false;
+      if (box && !isDialog(box)) box.hidden = false;
+      else if (box && !box.open) box.showModal();
       focus?.focus();
+    }
+
+    // A dialog the person closes (Escape) drops its file: Import then imports nothing. A
+    // close that comes once the dialog shows again is the earlier one's, and changes nothing.
+    const box = element('preview');
+    if (box && isDialog(box)) {
+      box.addEventListener('close', () => {
+        if (!box.open) pending = null;
+      });
     }
 
     element('open')?.addEventListener('click', () => element('input')?.click());

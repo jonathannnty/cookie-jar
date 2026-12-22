@@ -283,13 +283,6 @@
                 <div class="cust-domain-list" id="custDomainList"></div>
               </div>
 
-              <div class="cust-section">
-                <h3 class="cust-section-title">Cookie Jar's history</h3>
-                <p class="cust-section-desc">Cookie Jar keeps statistics, diagnostics for reports, automatic pauses and the banners it answered on this device. Chrome's "Clear browsing data" does not remove them.</p>
-                <button class="cust-add-btn" id="custForget">Forget Cookie Jar's history</button>
-                <p class="cust-section-desc cust-forget-status" id="custForgetStatus" role="status"></p>
-              </div>
-
             </div>
 
           </div>
@@ -356,31 +349,52 @@
         <section class="part" id="part-backup">
           <h2 class="ph" tabindex="-1">Backup</h2>
           <p class="pd">Your settings, rules and paused sites as one file.</p>
-          <div class="fp-io-row">
-            <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>
-            <button class="fp-io-btn" id="fpImportSettings">&#8593; Import Settings</button>
-            <input type="file" id="fpImportFile" accept=".json" style="display:none">
+          <!-- backup.js: Export saves the file; Import shows what a chosen file would change in
+               a dialog, and nothing is written before Import; Reset asks first. -->
+          <div class="set backup-row">
+            <span class="t" id="backupExportLabel">Export settings</span>
+            <span class="d" id="backupExportDesc">Saves a .json file. Statistics are not included.</span>
+            <button type="button" class="pill" id="fpExportSettings" aria-describedby="backupExportLabel backupExportDesc">Export</button>
           </div>
-          <p class="fp-inline-error" id="fpImportError" role="alert" hidden></p>
-          <!-- What a chosen file would change; fullpage.js fills it, and nothing is written before Import. -->
-          <div class="fp-preview" id="fpImportPreview" hidden>
-            <p class="cust-section-desc">Importing this file would make these changes. Nothing changes until you choose Import.</p>
-            <div id="fpImportChanges"></div>
-            <div class="fp-preview-row" id="fpImportPauses">
-              <span class="cust-section-desc">The file's paused sites:</span>
-              <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
-              <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
-              <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
-            </div>
-            <div class="fp-preview-row">
-              <button class="cust-add-btn" id="fpImportConfirm">Import</button>
-              <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
-            </div>
+          <div class="set backup-row">
+            <span class="t" id="backupImportLabel">Import settings</span>
+            <span class="d" id="backupImportDesc">Shows what would change first. Nothing changes until you choose Import.</span>
+            <button type="button" class="pill" id="fpImportSettings" aria-describedby="backupImportLabel backupImportDesc">Choose a file…</button>
+            <input type="file" id="fpImportFile" accept=".json" hidden>
+            <p class="fp-inline-error" id="fpImportError" role="alert" hidden></p>
           </div>
+          <div class="set backup-row">
+            <span class="t" id="backupResetLabel">Reset preferences to their defaults</span>
+            <span class="d" id="backupResetDesc">Paused sites, per-site rules, blocked patterns and the age rule are kept.</span>
+            <span class="saved" id="fpResetSaved" role="status"></span>
+            <button type="button" class="pill" id="fpReset" aria-describedby="backupResetLabel backupResetDesc">Reset…</button>
+          </div>
+          <dialog class="fp-ask" id="fpImportPreview" aria-labelledby="fpImportIntro">
+            <div class="fp-settings-modal">
+              <p class="cust-section-desc" id="fpImportIntro">Importing this file would make these changes. Nothing changes until you choose Import.</p>
+              <div id="fpImportChanges"></div>
+              <div class="fp-preview-row" id="fpImportPauses">
+                <span class="cust-section-desc">The file's paused sites:</span>
+                <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
+                <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
+                <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
+              </div>
+              <div class="fp-preview-row">
+                <button class="cust-add-btn" id="fpImportConfirm">Import</button>
+                <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
+              </div>
+            </div>
+          </dialog>
         </section>
         <section class="part" id="part-history">
           <h2 class="ph" tabindex="-1">History</h2>
           <p class="pd">What Cookie Jar remembers about what it did.</p>
+          <div class="set backup-row">
+            <span class="t" id="forgetLabel">Forget Cookie Jar's history</span>
+            <span class="d" id="forgetDesc">Cookie Jar keeps statistics, diagnostics for reports, automatic pauses and the banners it answered on this device. Chrome's "Clear browsing data" does not remove them.</span>
+            <button type="button" class="pill warn" id="fpForget" aria-describedby="forgetLabel forgetDesc">Forget…</button>
+            <p class="forget-status" id="fpForgetStatus" role="status"></p>
+          </div>
         </section>
       </div>
     </div>
@@ -551,6 +565,7 @@
 <script src="statistics.js"></script>
 <script src="settings.js"></script>
 <script src="extra-rules.js"></script>
+<script src="backup.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>
