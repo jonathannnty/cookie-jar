@@ -154,10 +154,17 @@ async function clickBack(fullPage) {
   return navigations;
 }
 
-// The full page's Sites, once it has drawn the stored sites (the All tab's count).
+// The full page's Sites, once it has drawn the stored sites (the All tab's count) with the
+// stored per-site rules: the count can be drawn before those are read, so it waits too until
+// the rules the page holds (FullPageRules) are the ones stored. Each read of them draws the
+// list again while Sites shows, so the list drawn then holds them.
 async function openSites(t) {
   const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
   await page.waitForFunction(() => /^\d+$/.test(document.querySelector('#sitesTabs [data-tab="all"] .n')?.textContent ?? ''));
+  await until('the stored per-site rules are read', () => page.evaluate(async () => {
+    const stored = await CookieJarSettings.read('sync', 'customRules');
+    return JSON.stringify(FullPageRules.current().domains) === JSON.stringify(stored?.domains ?? []);
+  }));
   return page;
 }
 

@@ -1,6 +1,7 @@
 'use strict';
 
-// Settings' Backup and History (spec 4.6). Export saves the settings as Options' file;
+// Settings' Backup and History (spec 4.6). Export saves the settings file (the one the
+// Options page saved, so older exports still import);
 // Import shows what a chosen file would change in a dialog, and nothing is written until
 // Import (CookieJarSettingsFileUI.wireImport); Reset puts the preferences back to their
 // defaults and keeps the rest. Forget clears Cookie Jar's history (H10) and keeps the
@@ -8,8 +9,8 @@
 // (CookieJarAsk), never the browser's.
 (() => {
   // ── Export / Import settings ─────────────────────────
-  // The same file as Options' (CookieJarSettingsFile.build): the settings in force and the
-  // person's paused sites (CookieJarSettings.forFile).
+  // The settings file (CookieJarSettingsFile.build): the settings in force and the person's
+  // paused sites (CookieJarSettings.forFile).
   const { SETTINGS_UNREAD } = CookieJarSettingsFileUI;
   document.getElementById('fpExportSettings')?.addEventListener('click', async () => {
     let text;

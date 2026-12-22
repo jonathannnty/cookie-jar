@@ -149,7 +149,8 @@ test('no-network: the worker, a fresh install, the fixtures and the three pages 
     await pageSeen(page, { settled });
   }
 
-  // The popup (it asks the worker for the tab's cookies), Options and the full page.
+  // The popup (it asks the worker for the tab's cookies), Options' page (it now only opens
+  // the full page at Settings, through location.replace) and the full page.
   const popup = await openPopup(ctx, page);
   t.after(() => popup.close());
   for (const file of ['options/options.html', 'fullpage/fullpage.html']) {

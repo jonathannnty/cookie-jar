@@ -1482,7 +1482,7 @@ test('popup-fonts: the popup loads nothing from outside the extension, and its f
   await page.goto(new URL('/popup/popup.html', ctx.sw.url()).href);
   await page.waitForSelector('#statusRows .status-row');
   const fonts = await page.evaluate(async () => {
-    // A face loads when text uses it; load() asks for the two the popup and Options use.
+    // A face loads when text uses it; load() asks for the two the popup and the full page use.
     await Promise.all([document.fonts.load('16px "Fredoka One"'), document.fonts.load('16px "Inter"')]);
     await document.fonts.ready;
     return {

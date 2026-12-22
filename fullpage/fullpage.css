@@ -433,7 +433,7 @@ html, body {
 .fp-ask-buttons .btn-cancel { background: rgba(102,87,71,0.1); border: 1.5px solid rgba(102,87,71,0.25); color: #665747; font-weight: 500; }
 .fp-ask-buttons .btn-cancel:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
-/* ─── THE OLD PAGE'S FIELDS (Settings' Extra rules, Backup, the import preview) ─ */
+/* ─── SETTINGS' FIELDS (Extra rules' names, Backup, the import preview) ─ */
 .cust-section-desc {
   font-size: clamp(10px, 0.9vw, 12px);
   color: #665747;

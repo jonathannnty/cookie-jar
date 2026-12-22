@@ -384,7 +384,10 @@ const CJMessages = (() => {
     // OPEN_REPORT {tabId, route: 'github' | 'private', fields}, after the person's confirming
     // click: the issue form, or the full page's contact form with the draft.
     OPEN_REPORT: (msg) => (Number.isInteger(msg.tabId) ? CJReport.open(msg.tabId, msg.route, msg.fields) : { ok: false }),
-    // OPEN_FULL_PAGE {tabId, panel}: the full page, placed where report tabs open.
+    // OPEN_FULL_PAGE {tabId, panel: 'site' | 'automation'}: the full page, placed where
+    // report tabs open; 'site' (with a tab) opens Home's This site (?panel=site),
+    // 'automation' Settings > Automation (#settings/automation, the popup's note). Any other
+    // panel opens Home.
     OPEN_FULL_PAGE: (msg) => CJReport.openFullPage(Number.isInteger(msg.tabId) ? msg.tabId : null, ['site', 'automation'].includes(msg.panel) ? msg.panel : null),
     // TAKE_REPORT_DRAFT: the full page's contact form takes the draft, {text}, once.
     TAKE_REPORT_DRAFT: () => CJReport.takeDraft(),

@@ -4,9 +4,9 @@
 // loaded first.
 // The cookie kinds the full page's Settings and Help show: what Cookie Jar keeps or deletes
 // kind by kind, from the stored preferences. Pure: prefs are as CookiePrefs.mergePrefs gives
-// them, and a change returns new preferences without touching its input. The kinds are
-// Options' Advanced list (ADVANCED_DEFS) with the same labels and descriptions; the rule for
-// what a mode deletes is the one in utils/cookie-rules.js.
+// them, and a change returns new preferences without touching its input. The kinds are the
+// Advanced list the Options page had, in its order, with its labels and descriptions; the
+// rule for what a mode deletes is the one in utils/cookie-rules.js.
 const CookieJarKinds = (() => {
   // Necessary, Session and Authentication are the floor: always kept, in every mode.
   const KINDS = [

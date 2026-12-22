@@ -1,8 +1,8 @@
 'use strict';
 
 // Global namespace for MV3 compatibility (<script src>)
-// Importing a settings file, as Options and the full page show it (spec 5.9, story H11): one
-// flow, which each page wires to its own elements (task-23-round-1-findings F2). A chosen file
+// Importing a settings file, as the full page's Settings shows it (spec 5.9, story H11): one
+// flow, which a page wires to its own elements (task-23-round-1-findings F2). A chosen file
 // is read through the normalisers typed input goes through (CookieJarSettingsFile.read). What
 // it would change shows first, by area, each new pattern with the stored cookies it would
 // delete (story B11; CookieJarSettings.storedCookies, values dropped), and nothing is written
