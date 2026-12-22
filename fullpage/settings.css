@@ -136,6 +136,8 @@
    as the preview, the dialog scrolling it whole when it is taller than the window. */
 #fpImportPreview > .fp-settings-modal { width: 40rem; max-width: 100%; max-height: none; gap: 8px; }
 #fpImportPreview .cust-section-desc { margin-bottom: 0; }
+/* An import that could not be stored says so beside Import and Cancel. */
+#fpImportNotSaved { margin: 0; }
 
 /* The switch is the checkbox itself: on (:checked) dark brown with its knob to the right;
    mixed (:indeterminate) with its knob in the middle; inactive (aria-disabled) as the

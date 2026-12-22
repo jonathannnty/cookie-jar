@@ -37,6 +37,12 @@
     setTimeout(() => { button.textContent = IMPORT_LABEL; }, 2000);
   }
 
+  // The preview is a modal dialog: the page behind it is inert, so an import that could not
+  // be stored, which keeps the preview open to try again, says so in it, beside Import.
+  // Closing the preview clears that; the failures that close it show in the Import row.
+  const preview = document.getElementById('fpImportPreview');
+  preview?.addEventListener('close', () => showMessage('fpImportNotSaved', ''));
+
   CookieJarSettingsFileUI.wireImport({
     ids: {
       open: 'fpImportSettings', input: 'fpImportFile', preview: 'fpImportPreview', changes: 'fpImportChanges', pauses: 'fpImportPauses',
@@ -49,17 +55,28 @@
       question: 'cust-section-desc', toggle: 'fp-io-btn', empty: 'cust-section-desc',
     },
     on: {
-      chosen: () => showMessage('fpImportError', ''),
+      chosen: () => {
+        showMessage('fpImportError', '');
+        showMessage('fpImportNotSaved', '');
+      },
       invalid: () => flashImport('✗ Invalid file'),
       tooBig: () => showMessage('fpImportError', CookieJarSettingsFileUI.FILE_TOO_BIG),
       unread: () => showMessage('fpImportError', SETTINGS_UNREAD),
-      notSaved: () => showMessage('fpImportError', NOT_SAVED),
+      notSaved: () => showMessage('fpImportNotSaved', NOT_SAVED),
       imported: async ({ pauses }) => {
         showMessage('fpImportError', pauses ? '' : CookieJarSettingsFileUI.PAUSES_NOT_IMPORTED);
         if (pauses) flashImport('✓ Imported');
         await FullPageSettings.render();
         await FullPageRules.load();
       },
+    },
+  });
+
+  // Leaving Settings (Back, say) closes the preview, which drops its file as Escape does: a
+  // modal left open under a hidden section would leave the page shown inert.
+  FullPageFrame.on('settings', {
+    hide() {
+      if (preview?.open) preview.close();
     },
   });
 

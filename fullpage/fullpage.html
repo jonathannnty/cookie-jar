@@ -369,22 +369,6 @@
             <span class="saved" id="fpResetSaved" role="status"></span>
             <button type="button" class="pill" id="fpReset" aria-describedby="backupResetLabel backupResetDesc">Reset…</button>
           </div>
-          <dialog class="fp-ask" id="fpImportPreview" aria-labelledby="fpImportIntro">
-            <div class="fp-settings-modal">
-              <p class="cust-section-desc" id="fpImportIntro">Importing this file would make these changes. Nothing changes until you choose Import.</p>
-              <div id="fpImportChanges"></div>
-              <div class="fp-preview-row" id="fpImportPauses">
-                <span class="cust-section-desc">The file's paused sites:</span>
-                <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
-                <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
-                <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
-              </div>
-              <div class="fp-preview-row">
-                <button class="cust-add-btn" id="fpImportConfirm">Import</button>
-                <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
-              </div>
-            </div>
-          </dialog>
         </section>
         <section class="part" id="part-history">
           <h2 class="ph" tabindex="-1">History</h2>
@@ -528,6 +512,28 @@
     </div>
   </section>
 </main>
+
+<!-- ══ IMPORT PREVIEW ══════════════════════════════════ -->
+<!-- What a chosen settings file would change (backup.js, CookieJarSettingsFileUI.wireImport):
+     a modal dialog, here beside the page's questions so that it never sits under a hidden
+     section. A store that fails says so in it, beside Import. -->
+<dialog class="fp-ask" id="fpImportPreview" aria-labelledby="fpImportIntro">
+  <div class="fp-settings-modal">
+    <p class="cust-section-desc" id="fpImportIntro">Importing this file would make these changes. Nothing changes until you choose Import.</p>
+    <div id="fpImportChanges"></div>
+    <div class="fp-preview-row" id="fpImportPauses">
+      <span class="cust-section-desc">The file's paused sites:</span>
+      <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
+      <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
+      <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
+    </div>
+    <div class="fp-preview-row">
+      <button class="cust-add-btn" id="fpImportConfirm">Import</button>
+      <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
+      <p class="fp-inline-error" id="fpImportNotSaved" role="alert" hidden></p>
+    </div>
+  </div>
+</dialog>
 
 <!-- ══ QUESTION ════════════════════════════════════════ -->
 <!-- The page's questions (popup/ask.js): This site's Choose again asks whether to reload.

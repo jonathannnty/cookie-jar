@@ -157,7 +157,7 @@ const IMPORTS = {
   },
   fullpage: {
     path: 'fullpage/fullpage.html', settings: '#section-settings', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
-    status: ['#fpImportSettings', '#fpImportError'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
+    status: ['#fpImportSettings', '#fpImportError', '#fpImportNotSaved'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
   },
 };
 
@@ -660,7 +660,35 @@ for (const which of ['options', 'fullpage']) {
     assert.deepEqual(await readAllSync(), before, 'nothing written');
     assert.ok(!(await pausedSites()).includes('unsaved.example'), 'no pause');
     assert.equal(await page.locator(IMPORTS[which].preview).isVisible(), true, 'the preview stays, to try again');
+    if (which === 'fullpage') {
+      // The preview is a modal: the page behind it is inert, so the preview itself says so.
+      assert.equal(await page.evaluate(() => document.querySelector('#fpImportPreview [role="alert"]:not([hidden])')?.textContent ?? null), NOT_SAVED,
+        'the preview says the import was not saved');
+      assert.equal(await page.locator('#fpImportError').isVisible(), false, 'not the page behind it');
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.getElementById('fpImportPreview').open);
+      // The dialog's close event comes a moment after it closes.
+      await page.waitForFunction(() => [...document.querySelectorAll('#fpImportPreview [role="alert"]')].every((el) => el.hidden && el.textContent === ''),
+        null, { timeout: 5000 });
+    }
   });
+
+  if (which === 'fullpage') {
+    test('fullpage-import-back: going Back with the import preview open closes it and the page still responds', { timeout: 60000 }, async (t) => {
+      const page = await openExtensionPage(t, 'fullpage/fullpage.html#home');
+      await page.evaluate(() => { location.hash = '#settings/backup'; });
+      await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+      await page.setInputFiles('#fpImportFile', {
+        name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ version: 1, preferences: { mode: 'advanced' } })),
+      });
+      await page.waitForFunction(() => document.getElementById('fpImportPreview').open && document.getElementById('fpImportChanges').childElementCount > 0);
+      await page.goBack();
+      await page.waitForFunction(() => !document.getElementById('section-home').hidden);
+      assert.equal(await page.evaluate(() => document.getElementById('fpImportPreview').open), false, 'the preview is closed');
+      await page.click('#nav-statistics');
+      await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+    });
+  }
 
   test(`${which}-import: a malformed file shows the import failed and writes nothing`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules')]));
