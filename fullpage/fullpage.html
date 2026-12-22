@@ -201,8 +201,10 @@
     <h1 id="heading-statistics" tabindex="-1">Statistics</h1>
     <!-- Statistics (statistics.js): the views and the download, the headline, then the chart
          area. By website's rows (#statsRank) and the list of the other sites, a non-modal
-         dialog beside their bar, next in the Tab order after it. Over time and Breakdown are
-         drawn on the canvas for now. -->
+         dialog beside their bar, next in the Tab order after it. Over time's line (#statsLine,
+         an SVG statistics.js draws), Breakdown's ranked kinds (#statsKinds), or, in either, the
+         same numbers as a table, which scrolls inside the chart area. Under it, the note and
+         the table's toggle. -->
     <div class="card section-card" id="card-statistics">
       <div class="st-top">
         <div class="seg" id="statsViews" role="group" aria-label="View">
@@ -232,10 +234,14 @@
             <ul id="otherSitesList" tabindex="0" aria-labelledby="otherSitesTitle"></ul>
           </div>
         </dialog>
-        <canvas id="statsCanvas" hidden></canvas>
+        <ol class="rank" id="statsKinds" hidden></ol>
+        <div class="st-table" id="statsTableWrap" tabindex="0" role="region" aria-labelledby="statsHeadline" hidden><table id="statsTable" aria-labelledby="statsHeadline"></table></div>
         <p id="statsEmpty" hidden>No cookies blocked in this period.</p>
       </div>
-      <p class="rank-note" id="statsNote" hidden></p>
+      <div class="st-foot" id="statsFoot" hidden>
+        <p class="rank-note" id="statsNote" hidden></p>
+        <button type="button" id="statsTableToggle" hidden>Show the numbers as a table</button>
+      </div>
       <div id="readout" role="tooltip" hidden><b></b><span></span></div>
     </div>
   </section>
@@ -488,8 +494,6 @@
     <div class="fp-ask-buttons" id="askButtons"></div>
   </div>
 </dialog>
-
-<div id="chartTooltip" class="chart-tooltip"></div>
 
 <script src="../utils/cookie-classifier.js"></script>
 <script src="../utils/prefs.js"></script>

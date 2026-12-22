@@ -10,8 +10,11 @@
 //
 // By website: ten ranked rows sharing the chart area, skeleton rows where there are fewer
 // sites, and one "other sites" bar, a button whose list (a non-modal dialog) opens beside it
-// when it is pointed at or focused, without moving focus. Over time and Breakdown keep the
-// canvas charts (fullpage.js) until they are rebuilt.
+// when it is pointed at or focused, without moving focus. Over time: a line of straight
+// segments in an SVG drawn at the chart area's pixel size, pointing showing the nearest
+// point. Breakdown: one 24 px bar per kind counted. In either of those two, the same numbers
+// can be shown as a table instead (one choice for both, while the page is open), so the
+// readout never holds the only copy of a count.
 const FullPageStatistics = (() => {
   const View = CookieJarStatsView;
   const $ = (id) => document.getElementById(id);
@@ -23,9 +26,13 @@ const FullPageStatistics = (() => {
   const sentence = $('statsSentence');
   const chart = $('statsChart');
   const rank = $('statsRank');
-  const canvas = $('statsCanvas');
+  const kinds = $('statsKinds');
+  const tableWrap = $('statsTableWrap');
+  const table = $('statsTable');
   const empty = $('statsEmpty');
+  const foot = $('statsFoot');
   const note = $('statsNote');
+  const tableToggle = $('statsTableToggle');
   const readout = $('readout');
   const dialog = $('otherSites');
   const list = $('otherSitesList');
@@ -34,6 +41,9 @@ const FullPageStatistics = (() => {
   const NOTHING_TODAY = 'No cookies blocked yet today.';
   const SEE_OVER_TIME = 'See Over time';
   const NOTHING_COUNTED = 'Nothing counted yet.';
+  const SHOW_TABLE = 'Show the numbers as a table';
+  const SHOW_CHART = 'Show the chart';
+  const KINDS_HELP = 'What these kinds mean';
   // How long the list of the other sites stays open after the pointer leaves it and its bar.
   const LEAVE_MS = 200;
   // The list's distance from its bar, and the readout's from the pointer and the window's edge.
@@ -58,8 +68,10 @@ const FullPageStatistics = (() => {
   let pinned = false;
   let leaveTimer = null;
   let quiet = false;
-  // The bar the readout is for.
+  // The bar or marker the readout is for.
   let pointed = null;
+  // Over time and Breakdown as a table instead of the chart.
+  let tableShown = false;
 
   // The stats as stored (local `stats`, CookieJarStats), or null when they cannot be read.
   // This page never loads in incognito (spanning mode), so it shows the regular store's counts.
@@ -99,54 +111,58 @@ const FullPageStatistics = (() => {
         : View.breakdown(stored, period, now);
     total.textContent = String(model.total);
     sentence.textContent = View.headline(view, model, period);
+    rank.hidden = view !== 'by-website';
     if (view === 'by-website') {
-      canvas.hidden = true;
       empty.hidden = true;
-      chartHitData = null;
-      hideTooltip();
-      rank.hidden = false;
+      kinds.hidden = true;
+      tableWrap.hidden = true;
+      tableToggle.hidden = true;
+      line.remove();
       drawRank(model);
     } else {
       closeOthers();
-      rank.hidden = true;
-      drawCanvas(model.total, now);
+      drawPeriod(model);
     }
     drawNote(model);
   }
 
-  // Over time and Breakdown, on the canvas until they are rebuilt; nothing counted in the
-  // period says so instead.
-  function drawCanvas(periodTotal, now) {
-    hideTooltip();
-    if (periodTotal === 0) {
-      canvas.hidden = true;
-      empty.hidden = false;
-      chartHitData = null;
-      return;
-    }
-    empty.hidden = true;
-    canvas.hidden = false;
-    if (view === 'over-time') {
-      chartHitData = drawLineChart(canvas, CookieJarStats.series(stored, View.PERIODS[period], now).map((p) => ({ label: p.label, value: p.total })));
-    } else {
-      const totals = CookieJarStats.totals(stored, View.PERIODS[period], now);
-      chartHitData = drawDonutChart(canvas, Object.entries(totals.byCategory).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value })));
-    }
+  // Over time or Breakdown: the chart, or the table when it was chosen; nothing counted in
+  // the period says so instead, with neither.
+  function drawPeriod(model) {
+    const nothing = model.total === 0;
+    const chartShown = !nothing && !tableShown;
+    empty.hidden = !nothing;
+    tableToggle.hidden = nothing;
+    tableToggle.textContent = tableShown ? SHOW_CHART : SHOW_TABLE;
+    tableWrap.hidden = nothing || !tableShown;
+    kinds.hidden = !chartShown || view !== 'breakdown';
+    if (!chartShown || view !== 'over-time') line.remove();
+    if (nothing) return;
+    if (tableShown) drawTable(model);
+    else if (view === 'over-time') drawLine(model);
+    else drawKinds(model);
   }
 
   // The line under the chart: in By website, the deletions no site was kept for, or, with
-  // nothing counted today, a way to the earlier days.
+  // nothing counted today, a way to the earlier days; in Breakdown, the way to what the kinds
+  // are (kept, so focus on it stays through a redraw). The table's toggle sits beside it.
   function drawNote(model) {
-    note.replaceChildren();
-    if (view === 'by-website') {
-      if (model.total === 0) {
-        note.append(NOTHING_TODAY, ' ', make('a', { href: '#statistics/over-time/7-days', textContent: SEE_OVER_TIME }));
-      } else if (model.unlinked > 0) {
-        note.textContent = `${model.unlinked} more not linked to a site`;
+    if (view === 'breakdown') {
+      if (note.childNodes.length !== 1 || note.firstChild !== kindsHelp) note.replaceChildren(kindsHelp);
+    } else {
+      note.replaceChildren();
+      if (view === 'by-website') {
+        if (model.total === 0) {
+          note.append(NOTHING_TODAY, ' ', make('a', { href: '#statistics/over-time/7-days', textContent: SEE_OVER_TIME }));
+        } else if (model.unlinked > 0) {
+          note.textContent = `${model.unlinked} more not linked to a site`;
+        }
       }
     }
     note.hidden = !note.hasChildNodes();
+    foot.hidden = note.hidden && tableToggle.hidden;
   }
+  const kindsHelp = make('a', { id: 'statsKindsHelp', href: '#help/kinds', textContent: KINDS_HELP });
 
   // ── By website ──
   // A bar of length f (its share of the longest).
@@ -156,12 +172,17 @@ const FullPageStatistics = (() => {
     return bar;
   };
 
-  function siteRow({ site, count, f }) {
-    const bar = barOf('span', 'bar', f);
-    const point = (event) => showReadout(bar, View.cookies(count), site, event.clientX, event.clientY);
+  // A bar that shows its readout while it is pointed at.
+  const pointable = (bar, value, label) => {
+    const point = (event) => showReadout(bar, value, label, event.clientX, event.clientY);
     bar.addEventListener('pointerenter', point);
     bar.addEventListener('pointermove', point);
     bar.addEventListener('pointerleave', hideReadout);
+    return bar;
+  };
+
+  function siteRow({ site, count, f }) {
+    const bar = pointable(barOf('span', 'bar', f), View.cookies(count), site);
     const row = make('li', { className: 'rank-row' },
       make('span', { className: 'nm', textContent: site, title: site }),
       make('div', { className: 'track' }, bar, make('span', { className: 'val', textContent: String(count) })));
@@ -224,6 +245,125 @@ const FullPageStatistics = (() => {
     rank.replaceChildren(...rows);
     if (onBar && otherBar) quietly(() => otherBar.focus({ preventScroll: true }));
   }
+
+  // ── Over time ──
+  // Built in the SVG namespace, every string as text.
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svgOf(tag, attributes = {}, ...children) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
+    node.append(...children);
+    return node;
+  }
+  // Room for the y labels on the left and the x labels under the axis; the first and last
+  // points sit INSET in from the axis' ends.
+  const PAD = { top: 16, right: 20, bottom: 28, left: 44 };
+  const INSET = 20;
+  const TICK_GAP = 8; // a y label's end to the axis
+  const TICK_DROP = 4; // a y label's baseline under its grid line
+  const LABEL_DROP = 20; // an x label's baseline under the axis
+  const MARKER = 4.5;
+  const MARKER_DENSE = 2.5; // at 90 days
+  const DENSE = 90;
+  // The crosshair's foot is this far right of its top: an upright line's box is 0 wide, which
+  // reads as not shown (Playwright's isVisible), and a hundredth of a pixel draws the same.
+  const LEAN = 0.01;
+
+  // The chart, kept across draws; in the chart area only while Over time's chart shows. A
+  // picture named by the headline: its numbers are in the table.
+  const line = svgOf('svg', { id: 'statsLine', role: 'img', 'aria-labelledby': 'statsHeadline' });
+  // The drawn chart's parts the pointer moves: each point's x, marker and label (null when it
+  // has none), the crosshair, and the label shown bold.
+  let drawnLine = null;
+
+  function drawLine(model) {
+    const { points, ticks } = model;
+    const width = Math.max(chart.clientWidth, PAD.left + PAD.right + 2 * INSET);
+    const height = Math.max(chart.clientHeight, PAD.top + PAD.bottom + 1);
+    const right = width - PAD.right;
+    const base = height - PAD.bottom;
+    const topTick = ticks[ticks.length - 1];
+    const yOf = (count) => base - (count / topTick) * (base - PAD.top);
+    const step = points.length > 1 ? (right - PAD.left - 2 * INSET) / (points.length - 1) : 0;
+    const xs = points.map((_, i) => PAD.left + INSET + i * step);
+    const ys = points.map((p) => yOf(p.count));
+    const path = xs.map((x, i) => `${i ? 'L' : 'M'}${x},${ys[i]}`).join(' ');
+    const r = points.length >= DENSE ? MARKER_DENSE : MARKER;
+
+    const grid = ticks.filter((tick) => tick > 0).map((tick) => svgOf('line', { class: 'grid', x1: PAD.left, x2: right, y1: yOf(tick), y2: yOf(tick) }));
+    const yLabels = ticks.map((tick) => svgOf('text', { class: 'y-tick', x: PAD.left - TICK_GAP, y: yOf(tick) + TICK_DROP }, String(tick)));
+    const crosshair = svgOf('line', { class: 'crosshair', x1: 0, x2: 0, y1: PAD.top, y2: base, visibility: 'hidden' });
+    const marks = points.map((_, i) => svgOf('circle', { class: 'pt', 'data-index': i, cx: xs[i], cy: ys[i], r }));
+    const labels = points.map((p, i) => (p.axis ? svgOf('text', { class: 'x-label', x: xs[i], y: base + LABEL_DROP }, p.axis) : null));
+
+    line.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    line.replaceChildren(
+      ...grid,
+      svgOf('line', { class: 'axis', x1: PAD.left, x2: right, y1: base, y2: base }),
+      ...yLabels,
+      svgOf('path', { class: 'area', d: `M${xs[0]},${base} ${path.replace('M', 'L')} L${xs[xs.length - 1]},${base} Z` }),
+      svgOf('path', { class: 'line', d: path }),
+      crosshair,
+      ...marks,
+      ...labels.filter(Boolean),
+    );
+    drawnLine = { points, xs, marks, labels, crosshair, on: null };
+    if (!line.isConnected) chart.append(line);
+  }
+
+  // The point nearest the pointer across: its crosshair, marker and label, and the readout.
+  function pointLine(event) {
+    if (!drawnLine) return;
+    const x = event.clientX - line.getBoundingClientRect().left;
+    const { points, xs, marks, labels, crosshair } = drawnLine;
+    let i = 0;
+    for (let j = 1; j < xs.length; j++) if (Math.abs(xs[j] - x) < Math.abs(xs[i] - x)) i = j;
+    crosshair.setAttribute('x1', String(xs[i]));
+    crosshair.setAttribute('x2', String(xs[i] + LEAN));
+    crosshair.setAttribute('visibility', 'visible');
+    drawnLine.on?.classList.remove('on');
+    drawnLine.on = labels[i];
+    labels[i]?.classList.add('on');
+    showReadout(marks[i], View.cookies(points[i].count), points[i].readout, event.clientX, event.clientY);
+  }
+  function unpointLine() {
+    if (!drawnLine) return;
+    drawnLine.crosshair.setAttribute('visibility', 'hidden');
+    drawnLine.on?.classList.remove('on');
+    drawnLine.on = null;
+  }
+  line.addEventListener('pointermove', pointLine);
+  line.addEventListener('pointerleave', hideReadout);
+
+  // ── Breakdown ──
+  function kindRow({ kind, label, count, share, f, readout: said }) {
+    const bar = pointable(barOf('span', 'bar', f), said.value, said.label);
+    const row = make('li', { className: 'rank-row' },
+      make('span', { className: 'nm', textContent: label, title: label }),
+      make('div', { className: 'track' }, bar, make('span', { className: 'val', textContent: `${share}%` })));
+    row.dataset.kind = kind;
+    row.setAttribute('aria-label', `${label}, ${View.cookies(count)}, ${share}%`);
+    return row;
+  }
+  const drawKinds = (model) => kinds.replaceChildren(...model.rows.map(kindRow));
+
+  // ── The table ──
+  // Over time: each hour or day and its count; Breakdown: each kind, its count and share.
+  function drawTable(model) {
+    const overTime = view === 'over-time';
+    const heads = overTime ? [period === 'today' ? 'Hour' : 'Day', 'Cookies blocked'] : ['Kind', 'Cookies blocked', 'Share'];
+    const rows = overTime ? model.points.map((p) => [p.readout, String(p.count)])
+      : model.rows.map((r) => [r.label, String(r.count), `${r.share}%`]);
+    table.replaceChildren(
+      make('thead', {}, make('tr', {}, ...heads.map((text) => make('th', { scope: 'col', textContent: text })))),
+      make('tbody', {}, ...rows.map(([name, ...cells]) => make('tr', {},
+        make('th', { scope: 'row', textContent: name }), ...cells.map((text) => make('td', { textContent: text }))))));
+  }
+
+  tableToggle.addEventListener('click', () => {
+    tableShown = !tableShown;
+    draw();
+  });
 
   // ── The other sites' list ──
   const quietly = (move) => {
@@ -330,7 +470,8 @@ const FullPageStatistics = (() => {
   });
 
   // ── The readout ──
-  // A bar's value over its label, by the pointer and inside the window; the bar's edge darkens.
+  // A bar's or marker's value over its label, by the pointer and inside the window; the bar's
+  // edge darkens, the marker fills.
   function showReadout(bar, value, label, x, y) {
     if (pointed && pointed !== bar) pointed.classList.remove('hover');
     pointed = bar;
@@ -345,6 +486,7 @@ const FullPageStatistics = (() => {
     readout.style.top = `${top}px`;
   }
   function hideReadout() {
+    unpointLine();
     readout.hidden = true;
     pointed?.classList.remove('hover');
     pointed = null;

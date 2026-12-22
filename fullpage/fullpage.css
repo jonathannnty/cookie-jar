@@ -1062,25 +1062,3 @@ html, body {
   padding: 10px 14px;
   line-height: 1.5;
 }
-
-/* ─── CHART TOOLTIP ──────────────────────────── */
-.chart-tooltip {
-  position: fixed;
-  background: rgba(247, 234, 218, 0.97);
-  border: 1.5px solid #b09070;
-  border-radius: 8px;
-  padding: 5px 10px;
-  font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(11px, 1vw, 13px);
-  color: #5b4a38;
-  pointer-events: none;
-  z-index: 200;
-  display: none;
-  box-shadow: 0 3px 10px rgba(91, 74, 56, 0.18);
-  white-space: nowrap;
-  line-height: 1.4;
-}
-.chart-tooltip.visible { display: flex; align-items: center; gap: 5px; }
-.chart-tooltip strong { font-weight: 700; }
-.tt-dot { font-size: 14px; line-height: 1; }
-.tt-label { color: #8e725a; margin-right: 2px; }

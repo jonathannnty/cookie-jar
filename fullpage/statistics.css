@@ -100,12 +100,43 @@
 .bar.hover::after { border: 2.5px solid #4A3018; border-left: 0; }
 .val { font-size: 14px; font-weight: 600; color: #4A3018; }
 
-#statsCanvas:not([hidden]) { display: block; width: 100%; flex: 1; min-height: 0; }
+/* Breakdown's kinds: 24 px bars 8 px apart (not stretched), from the top of the chart area,
+   scrolling there if there are ever more than fit. */
+#statsKinds { align-content: start; min-height: 0; overflow-y: auto; }
+
+/* Over time: an SVG the chart area's size (statistics.js draws it in pixels and again at
+   each resize), in the mockup's look: grid lines, the axis, the y labels, a light area under
+   a 2 px line of straight segments, round markers, the x labels. The pointed day has a
+   crosshair, a filled r 6 marker and a bold label. */
+#statsLine { position: absolute; inset: 0; display: block; width: 100%; height: 100%; overflow: visible; }
+#statsLine .grid { stroke: rgba(102,87,71,.16); stroke-width: 1; }
+#statsLine .axis { stroke: #8e725a; stroke-width: 2; }
+#statsLine .y-tick { fill: #6b5442; font-size: 13px; text-anchor: end; }
+#statsLine .area { fill: rgba(169,132,102,.20); }
+#statsLine .line { fill: none; stroke: #8b6a4c; stroke-width: 2; stroke-linejoin: round; }
+#statsLine .crosshair { stroke: #6b5442; stroke-width: 1; }
+#statsLine .pt { fill: #f4d6be; stroke: #8b6a4c; stroke-width: 2; }
+#statsLine .pt.hover { r: 6px; fill: #8b6a4c; }
+#statsLine .x-label { fill: #5c4636; font-size: 14px; text-anchor: middle; }
+#statsLine .x-label.on { font-weight: 600; fill: #4A3018; }
+
+/* The same numbers as a table, in the chart area: it scrolls there, its header row staying
+   on top, the counts lined up on the right. */
+.st-table:not([hidden]) { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #665747 transparent; }
+#statsTable { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 15px; color: #5c4636; }
+#statsTable th, #statsTable td { padding: 5px 12px; text-align: left; border-bottom: 1px solid rgba(102,87,71,.18); white-space: nowrap; }
+#statsTable thead th { position: sticky; top: 0; z-index: 1; background: #f3d9c4; font-size: 14px; font-weight: 600; color: #6b5442; }
+#statsTable tbody th { font-weight: 400; }
+#statsTable td { text-align: right; font-weight: 600; color: #4A3018; }
+#statsTable thead th:not(:first-child) { text-align: right; }
+
 #statsEmpty { margin: auto 0; font-size: 14px; color: #6b5442; font-style: italic; text-align: center; }
 
-/* The line under the chart, and its links. */
-#statsNote { margin-top: 12px; font-size: 14px; color: #6b5442; }
-#statsNote a { color: #7a5536; text-decoration: underline; font-size: 14px; }
+/* The line under the chart: the note and its links, then the table's toggle. */
+.st-foot:not([hidden]) { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 16px; margin-top: 12px; }
+#statsNote { font-size: 14px; color: #6b5442; }
+#statsNote a, #statsTableToggle { color: #7a5536; text-decoration: underline; font-size: 14px; }
+#statsTableToggle { padding: 0; border: 0; background: none; font: inherit; font-size: 14px; cursor: pointer; }
 
 /* The list of the other sites: a non-modal <dialog> in the dialogs' look, placed beside
    its bar in the chart area (statistics.js sets left and top). The dialog is only the

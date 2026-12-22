@@ -270,3 +270,70 @@ test('stats-other-keyboard: Tab to "other sites" opens its list with focus left 
   await sleep(300);
   assert.equal(await page.evaluate(() => document.getElementById('otherSites').open), false, 'focus put back on the bar does not open the list again');
 });
+
+// The local date daysBack days ago, as the page writes it.
+const dayLabel = (daysBack, options) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - daysBack).toLocaleDateString('en-GB', options); };
+
+test('stats-over-time: 7, 30 and 90 days draw every day with round-number ticks; Today is by hour', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'a.example': 20 }, days: { 2: { tracking: 520 }, 5: { tracking: 100 } } });
+  const page = await openFull(t, '', '#statistics/over-time/7-days');
+  await page.waitForFunction(() => document.querySelectorAll('#statsLine .pt').length === 7);
+  assert.deepEqual(await page.locator('#statsLine .x-label').allTextContents(),
+    [6, 5, 4, 3, 2, 1].map((back) => dayLabel(back, { weekday: 'short', day: 'numeric' })).concat('Today'));
+  assert.deepEqual(await page.locator('#statsLine .y-tick').allTextContents(), ['0', '200', '400', '600']);
+  for (const [period, n] of [['30-days', 30], ['90-days', 90], ['today', 24]]) {
+    await page.click(`#statsPeriods [data-period="${period}"]`);
+    await page.waitForFunction((count) => document.querySelectorAll('#statsLine .pt').length === count, n);
+  }
+  assert.equal(await page.locator('#statsCanvas, #chartTooltip').count(), 0, 'the canvas has gone');
+});
+
+test('stats-over-time-hover: pointing shows a crosshair and the nearest day: "520 cookies" over its date', { timeout: 60000 }, async (t) => {
+  await seedStats({ days: { 2: { tracking: 520 } } });
+  const page = await openFull(t, '', '#statistics/over-time/7-days');
+  const point = page.locator('#statsLine .pt[data-index="4"]');
+  await point.hover();
+  await page.waitForFunction(() => !document.getElementById('readout').hidden);
+  assert.deepEqual([await page.textContent('#readout b'), await page.textContent('#readout span')],
+    ['520 cookies', dayLabel(2, { weekday: 'long', day: 'numeric', month: 'long' })]);
+  assert.equal(await page.locator('#statsLine .crosshair').isVisible(), true);
+});
+
+test('stats-table: the numbers as a table, in the same card', { timeout: 60000 }, async (t) => {
+  await seedStats({ days: { 2: { tracking: 520 } } });
+  const page = await openFull(t, '', '#statistics/over-time/7-days');
+  const card = await page.locator('#card-statistics').evaluate((el) => JSON.stringify(el.getBoundingClientRect()));
+  await page.click('#statsTableToggle');
+  assert.equal(await page.textContent('#statsTableToggle'), 'Show the chart');
+  const rows = await page.locator('#statsTable tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent)));
+  assert.equal(rows.length, 7);
+  assert.deepEqual(rows[4], [dayLabel(2, { weekday: 'long', day: 'numeric', month: 'long' }), '520']);
+  assert.equal(await page.locator('#card-statistics').evaluate((el) => JSON.stringify(el.getBoundingClientRect())), card);
+});
+
+test('stats-breakdown: one 24 px bar per kind counted, Third-party included, largest first with its share; the readout says what the kind is; the table gives each count and share; a stored kind name shows as text', { timeout: 60000 }, async (t) => {
+  await seedStats({ days: { 1: { tracking: 1493, analytics: 871, unknown: 496, advertising: 250, 'third-party': 1 } } });
+  const page = await openFull(t, '', '#statistics/breakdown/7-days');
+  await page.waitForFunction(() => document.querySelectorAll('#statsKinds > li').length === 5);
+  assert.deepEqual(await page.locator('#statsKinds > li').evaluateAll((els) => els.map((li) => [li.querySelector('.nm').textContent, li.querySelector('.val').textContent])),
+    [['Tracking', '48%'], ['Analytics', '28%'], ['Unknown', '16%'], ['Advertising', '8%'], ['Third-party', '0%']]);
+  assert.ok((await page.locator('#statsKinds .bar').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))).every((h) => Math.abs(h - 24) <= 0.5));
+  await page.hover('#statsKinds > li[data-kind="tracking"] .bar');
+  await page.waitForFunction(() => !document.getElementById('readout').hidden);
+  assert.deepEqual([await page.textContent('#readout b'), await page.textContent('#readout span')],
+    ['1493 cookies (48%)', 'Tracking: monitor your behavior to build advertising profiles.']);
+  // The readout never holds the only copy of a number (spec 4.4): the table has the counts.
+  await page.click('#statsTableToggle');
+  assert.deepEqual(await page.locator('#statsTable thead th').allTextContents(), ['Kind', 'Cookies blocked', 'Share']);
+  assert.deepEqual(await page.locator('#statsTable tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent))),
+    [['Tracking', '1493', '48%'], ['Analytics', '871', '28%'], ['Unknown', '496', '16%'], ['Advertising', '250', '8%'], ['Third-party', '1', '0%']]);
+  await page.click('#statsTableToggle');
+  assert.equal(await page.locator('#statsKinds').isVisible(), true);
+  await seedStats({ days: { 1: { '<img src=x>': 2 } } });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#statsKinds .nm')?.textContent === '<img src=x>');
+  await page.hover('#statsKinds .bar');
+  assert.equal(await page.locator('#statsKinds img, #readout img').count(), 0);
+  await page.click('#statsKindsHelp');
+  assert.equal(new URL(page.url()).hash, '#help/kinds');
+});
