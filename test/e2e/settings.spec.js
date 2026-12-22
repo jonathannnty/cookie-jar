@@ -16,8 +16,8 @@ let ctx;
 before(async () => {
   server = await startServer();
   ctx = await launch({ extensionDir: await prepareExtension() });
-  // The popup's first-open view has been answered.
-  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  // The popup's first-open view and the full page's welcome have been answered.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } }));
 });
 
 after(async () => {

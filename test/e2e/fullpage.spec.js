@@ -28,8 +28,8 @@ let ctx;
 before(async () => {
   server = await startServer();
   ctx = await launch({ extensionDir: await prepareExtension() });
-  // The popup's first-open view has been answered.
-  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  // The popup's first-open view and the full page's welcome have been answered.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } }));
 });
 
 after(async () => {
@@ -1288,7 +1288,7 @@ test('fullpage-site-shows: opened from a tab, This site is Home\'s first card, w
   });
   // Home's first card, shown, with focus on its heading.
   assert.deepEqual(await page.evaluate(() => ({
-    first: document.querySelector('.info-column').firstElementChild.id,
+    first: document.querySelector('#card-home .home-grid').firstElementChild.id,
     home: !document.getElementById('section-home').hidden,
     shown: document.getElementById('siteCard').getClientRects().length > 0,
     focused: document.activeElement.id,
@@ -1512,18 +1512,72 @@ test('fullpage-site-states: a closed tab, an incognito tab and a page off the we
     'of the tab, only incognito is read');
 });
 
-test('fullpage-site-none: the full page opened with no from shows no This site card', { timeout: 60000 }, async (t) => {
+test('home-no-tab: opened with no tab, Home has no This site box and no Back; Today and On every site take its space; the old cookie lessons are gone', { timeout: 60000 }, async (t) => {
   t.after(handleAsUsual);
   await watchSiteStatus();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await sleep(500);
-  assert.equal(await page.locator('#siteCard').isVisible(), false);
+  assert.deepEqual([await page.locator('#siteCard').isVisible(), await page.locator('#btnBack').isVisible()], [false, false]);
   assert.deepEqual(await statusAsks(), [], 'it asks about no tab');
-  // Home is as it was: its first card shown is the intro.
-  assert.equal(await page.evaluate(() => {
-    const first = [...document.querySelectorAll('.info-column > .info-card')].find((el) => el.getClientRects().length);
-    return first.querySelector('.card-title').textContent;
-  }), 'Tailor your cookies!');
+  assert.deepEqual([await page.locator('#homeToday').isVisible(), await page.locator('#homeEvery').isVisible()], [true, true]);
+  const text = await page.textContent('#card-home');
+  assert.ok(!text.includes('Tailor your cookies!') && !text.includes('Safe vs. Unsafe Cookies'));
+});
+
+test('home-welcome: the welcome shows on the first visit only: it is stored as shown when it appears and stays until Got it, which hides it; a reload without Got it does not show it again', { timeout: 60000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } })));
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.locator('#welcome').waitFor();
+  assert.equal(await page.textContent('#welcome b'), 'Welcome to Cookie Jar.');
+  await until('the welcome is stored as shown', async () => (await readLocal('notices'))?.welcome === 'shown');
+  assert.equal((await readLocal('notices')).firstOpen, 'shown', "the popup's notice is kept");
+  assert.equal(await page.locator('#welcome').isVisible(), true, 'it stays on this page until Got it');
+  await page.reload();
+  await sleep(500);
+  assert.equal(await page.locator('#welcome').isVisible(), false, 'a later visit does not show it, though Got it was not pressed');
+  // A first visit again: Got it hides it and puts focus on the heading.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  await page.reload();
+  await page.locator('#welcome').waitFor();
+  await page.click('#welcomeDone');
+  await page.locator('#welcome').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'heading-home');
+});
+
+test("home-boxes: Today's counts, read again when the page is shown again; the three switches' states; how many sites are treated differently; the links to Sites and Statistics", { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['treated.test'])]));
+  await resetPrefs();
+  await ctx.sw.evaluate(() => {
+    const now = Date.now();
+    const d = new Date(now);
+    let s = CookieJarStats.addAll(CookieJarStats.empty(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 3, 12).getTime()),
+      Array.from({ length: 347 }, () => ({ category: 'tracking' })), new Date(d.getFullYear(), d.getMonth(), d.getDate() - 3, 12).getTime());
+    for (const [site, n] of [['a.example', 40], ['b.example', 20], ['c.example', 5]]) s = CookieJarStats.addAll(s, Array.from({ length: n }, () => ({ category: 'tracking', site })), now);
+    return chrome.storage.local.set({ stats: s });
+  });
+  await pause(['treated.test']);
+  await writeSync({ customRules: { domains: [{ domain: 'rules.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.waitForFunction(() => document.getElementById('homeTreated').textContent === '2 sites treated differently');
+  assert.deepEqual([await page.textContent('#homeBlocked'), await page.textContent('#homeSitesToday'), await page.textContent('#homeWeek')],
+    ['65 cookies blocked', '3 sites today', '412 in the last 7 days']);
+  // Review Focus 1: coming back to the page shows what is stored now.
+  await ctx.sw.evaluate(async () => {
+    const { stats } = await chrome.storage.local.get('stats');
+    await chrome.storage.local.set({ stats: CookieJarStats.addAll(stats, Array.from({ length: 5 }, () => ({ category: 'tracking', site: 'd.example' })), Date.now()) });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => ['homeBlocked', 'homeSitesToday', 'homeWeek'].map((id) => document.getElementById(id).textContent).join('|') === '70 cookies blocked|4 sites today|417 in the last 7 days');
+  assert.deepEqual(await page.locator('#homeEvery .sw-row .st').allTextContents(), ['On', 'On', 'On']);
+  await setPrefs({ autoApply: false });
+  await page.waitForFunction(() => document.querySelectorAll('#homeEvery .sw-row .note:not([hidden])').length === 2);
+  await page.click('#homeTreated');
+  assert.equal(new URL(page.url()).hash, '#sites');
+  await page.click('#nav-home');
+  await page.getByRole('link', { name: 'See Statistics' }).click();
+  await page.waitForFunction(() => !document.getElementById('section-statistics').hidden);
+  assert.match(new URL(page.url()).hash, /^#statistics/);
 });
 
 // The tab's top frame reports a call, as content.js's LIVE_STATE does; it lasts 30 s with no

@@ -188,58 +188,9 @@ html, body {
   #main { flex: 1; min-height: 0; }
 }
 
-/* ─── HOME (today's content, until Task 15) ──── */
-.info-column {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  padding-bottom: calc(5vh + 30px);
-}
-
-/* ─── INFO CARDS ─────────────────────────────── */
-.info-card {
-  position: relative;
-  background: linear-gradient(180deg, #f4d6be 0%, #f2dcca 100%);
-  border-radius: 20px;
-  padding: 20px 24px;
-  box-shadow:
-    inset 0 -2px 4px rgba(82, 63, 43, 0.3),
-    inset 0 -2px 4px rgba(255, 255, 255, 0.2),
-    inset 0 10px 10px rgba(121, 98, 62, 0.18),
-    inset 0 10px 10px rgba(255, 255, 255, 0.15);
-}
-.info-card:first-child { margin-top: 24px; }
-.info-card::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border: 2px solid #665747;
-  border-radius: 20px;
-  pointer-events: none;
-  filter: url('#hd');
-  z-index: 2;
-}
-
-.card-title {
-  font-size: clamp(16px, 1.8vw, 26px);
-  font-weight: 700;
-  color: #8e725a;
-  margin-bottom: 10px;
-
-}
-
-.card-section-heading {
-  font-size: clamp(14px, 1.6vw, 22px);
-  font-weight: 700;
-  color: #8e725a;
-  margin-bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  line-height: 1.2;
-
-}
-
+/* ─── THIS SITE (spec 5.4) ───────────────────── */
+/* The tab the full page came from, Home's first box (#siteCard, home.css lays it out): its
+   text is .card-body's, its buttons .cust-add-btn. */
 .card-body {
   font-size: clamp(11px, 1.1vw, 14px);
   font-weight: 400;
@@ -249,27 +200,6 @@ html, body {
 
 }
 .card-body:last-child { margin-bottom: 0; }
-
-.card-examples {
-  font-size: clamp(10px, 0.95vw, 12px);
-  font-weight: 400;
-  color: #665747;
-  font-style: italic;
-  margin-top: 8px;
-  line-height: 1.5;
-}
-.card-examples strong {
-  font-style: normal;
-  font-weight: 600;
-  color: #8e725a;
-}
-
-/* ─── THIS SITE (spec 5.4) ───────────────────── */
-/* The tab the full page came from, in the cards' look: its text is .card-body's, its
-   buttons .cust-add-btn. Hidden as the panels are when there is no ?from=; then the intro
-   keeps the first card's room above it. */
-.site-card.fp-hidden { display: none; }
-.site-card.fp-hidden + .info-card { margin-top: 24px; }
 /* A site of 63 characters wraps, in the heading and in a line, and so does a long button
    label: nothing reaches past the card. */
 .site-heading { overflow-wrap: anywhere; }
@@ -302,55 +232,6 @@ html, body {
   margin-bottom: 6px;
 }
 
-/* Safe vs Unsafe two-column */
-.card-two-col {
-  display: flex;
-  gap: 24px;
-  margin-top: 10px;
-}
-.card-col { flex: 1; min-width: 0; }
-
-.card-col-heading {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: clamp(13px, 1.4vw, 18px);
-  font-weight: 700;
-  color: #8e725a;
-  margin-bottom: 8px;
-
-}
-
-.card-cookie-img {
-  width: clamp(20px, 2vw, 32px);
-  height: auto;
-  flex-shrink: 0;
-  animation: float-cookie 3.2s ease-in-out infinite;
-}
-.card-cookie-img.unsafe-cookie-img {
-  animation: float-cookie-unsafe 3.2s ease-in-out infinite;
-}
-
-.card-list {
-  list-style: disc;
-  padding-left: 18px;
-  margin-bottom: 6px;
-}
-.card-list li {
-  font-size: clamp(10px, 1vw, 13px);
-  font-weight: 400;
-  color: #8e725a;
-  line-height: 1.5;
-
-}
-
-.card-includes {
-  font-size: clamp(10px, 0.95vw, 12px);
-  font-weight: 300;
-  color: #8e725a;
-  font-style: italic;
-}
-
 .table-bg {
   position: fixed;
   bottom: 0;
@@ -365,26 +246,12 @@ html, body {
   stroke-width: 0.4;
 }
 
-.thumb-img { width: clamp(18px, 1.8vw, 26px); height: auto; flex-shrink: 0; }
-
 .hd-filter-svg {
   position: absolute;
   overflow: hidden;
   width: 0;
   height: 0;
 }
-
-/* ─── COOKIE FLOAT ANIMATIONS ───────────────── */
-@keyframes float-cookie {
-  0%, 100% { transform: translateY(0px); }
-  50%       { transform: translateY(-5px); }
-}
-
-@keyframes float-cookie-unsafe {
-  0%, 100% { transform: rotate(6deg) translateY(0px); }
-  50%       { transform: rotate(6deg) translateY(-5px); }
-}
-
 
 /* ─── SETTINGS (today's content, until Task 7) ─ */
 /* The Settings window's card, kept for the question (.fp-ask-card); the window's rows

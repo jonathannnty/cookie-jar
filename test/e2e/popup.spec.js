@@ -49,8 +49,8 @@ before(async () => {
     // browser.
     hostRules: ['MAP github.com ~NOTFOUND', 'MAP formspree.io ~NOTFOUND'],
   });
-  // The first-open view has been answered (popup-first-open shows it).
-  await setNotices({ firstOpen: 'shown' });
+  // The first-open view (popup-first-open shows it) and the full page's welcome have been answered.
+  await setNotices({ firstOpen: 'shown', welcome: 'shown' });
   await recordOutside();
 });
 
@@ -1390,7 +1390,7 @@ test('popup-typing-note: a banner left alone because the person was typing says 
 });
 
 test('popup-first-open: the welcome view stands in for the rows until Got it, then the banners notice until OK', { timeout: 90000 }, async (t) => {
-  t.after(() => setNotices({ firstOpen: 'shown' }));
+  t.after(() => setNotices({ firstOpen: 'shown', welcome: 'shown' }));
   const { page } = await openPage(t, 'welcome.test', '/cwarn.html');
   await setNotices({});
   const first = await openPopup(t, page);
@@ -2151,7 +2151,7 @@ const styleOf = (popup, selector, pseudo = null) => popup.evaluate(([sel, ps]) =
 }, [selector, pseudo]);
 
 test("popup-look (5.6): the sheets' and questions' buttons are the popup's pills, the main one brown and the others cream, with the hand-drawn outline; the sheets are cards titled in the notices' font", { timeout: 120000 }, async (t) => {
-  t.after(() => Promise.all([resume('look.test'), setNotices({ firstOpen: 'shown' })]));
+  t.after(() => Promise.all([resume('look.test'), setNotices({ firstOpen: 'shown', welcome: 'shown' })]));
   const { page } = await openPage(t, 'look.test', '/cwarn.html');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);
