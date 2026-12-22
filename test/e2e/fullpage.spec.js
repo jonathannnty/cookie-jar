@@ -1,18 +1,17 @@
-// Options and the full page (stories G8, H8, H11). The full page's Back returns to the
-// tab it was opened from (?from=<tabId>) and never navigates. Its settings are the
-// popup's three rows. Per-site rules are keyed by site, and stored strings show as
-// text. Both pages export the same format, pauses included, from the settings in force,
-// and import through the normalisers typed input goes through, writing nothing before
-// Import (import.spec.js has the preview): a malformed file writes nothing; an import
-// stores its settings in one write, or none (the page says it was not saved), and only
-// then its pauses; and one whose pauses the worker refuses or does not answer never
-// shows success. A typed pattern is written at Add pattern, after its preview. Options shows
-// the categories Cookie Jar always keeps as "Always kept". The full page lists the paused
-// sites with their reason, source and expiry, and Resume ends each (F4); "Forget Cookie
-// Jar's history" asks first and keeps only the person's own choices (H10). Opened from a
-// tab, Home's first card is This site (spec 5.4): every reason there with all its buttons,
-// Your settings and every note, following the tab; of an incognito tab it shows and asks
-// nothing (H3, H8). Pages open as tabs.
+// The full page (stories G8, H8, H11). Its Back returns to the tab it was opened from
+// (?from=<tabId>) and never navigates. Its settings are the popup's three rows. Per-site
+// rules are keyed by site, and stored strings show as text. It exports the settings file,
+// pauses included, from the settings in force, and imports through the normalisers typed
+// input goes through, writing nothing before Import (import.spec.js has the preview): a
+// malformed file writes nothing; an import stores its settings in one write, or none (the
+// page says it was not saved), and only then its pauses; and one whose pauses the worker
+// refuses or does not answer never shows success. A typed pattern is written at Add
+// pattern, after its preview. The full page lists the paused sites with their reason,
+// source and expiry, and Resume ends each (F4); "Forget Cookie Jar's history" asks first
+// and keeps only the person's own choices (H10). Opened from a tab, Home's first card is
+// This site (spec 5.4): every reason there with all its buttons, Your settings and every
+// note, following the tab; of an incognito tab it shows and asks nothing (H3, H8). Pages
+// open as tabs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -168,10 +167,6 @@ async function openSites(t) {
 const NOT_SAVED = 'The change was not saved. Try again.';
 const PAUSES_NOT = 'Imported, but not the paused sites. Try again.';
 const IMPORTS = {
-  options: {
-    path: 'options/options.html', input: '#importFile', preview: '#importPreview', changes: '#importChanges', confirm: '#importConfirm',
-    status: ['#saveStatus'], ok: 'Imported ✓', failed: 'Import failed — invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
-  },
   fullpage: {
     path: 'fullpage/fullpage.html', settings: '#section-settings', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
     status: ['#fpImportSettings', '#fpImportError', '#fpImportNotSaved'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
@@ -559,23 +554,17 @@ test('extra-rules-presets: a named preset shows its reason, previews before it i
   await until('_ga* is removed', async () => !(await readSync('customRules')).blockedPatterns.includes('_ga*'));
 });
 
-test('fullpage-export: the full page exports Options\' format, the user\'s pauses included', { timeout: 60000 }, async (t) => {
+test('fullpage-export: the full page exports the settings file, the user\'s pauses included', { timeout: 60000 }, async (t) => {
   await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['exported.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
   t.after(() => resume(['exported.example']));
   const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
   const fromFullPage = await exported(fullPage, '#fpExportSettings');
-  const options = await openExtensionPage(t, 'options/options.html');
-  const fromOptions = await exported(options, '#btnExport');
   assert.deepEqual(Object.keys(fromFullPage), ['version', 'exportedAt', 'preferences', 'customRules', 'pausedSites', 'pausedDomains']);
-  assert.deepEqual(Object.keys(fromFullPage), Object.keys(fromOptions), 'the same fields as Options');
   assert.ok(fromFullPage.pausedSites.includes('exported.example'), JSON.stringify(fromFullPage.pausedSites));
-  const { exportedAt: _a, ...fullPageRest } = fromFullPage;
-  const { exportedAt: _b, ...optionsRest } = fromOptions;
-  assert.deepEqual(fullPageRest, optionsRest, 'the same contents as Options');
 });
 
 // Addition 2: with nothing in sync, an older install's local copy is in force, and is exported.
-test('fullpage-export: with sync empty and an older install\'s settings in local storage, both pages export the local ones', { timeout: 60000 }, async (t) => {
+test('fullpage-export: with sync empty and an older install\'s settings in local storage, the full page exports the local ones', { timeout: 60000 }, async (t) => {
   const local = {
     preferences: { mode: 'advanced', categories: { analytics: true } },
     customRules: { domains: [{ domain: 'local.example', overrides: { tracking: false } }], maxAgeDays: 7, blockedPatterns: ['_ga*'] },
@@ -584,15 +573,13 @@ test('fullpage-export: with sync empty and an older install\'s settings in local
   await removeSync(['preferences', 'customRules']);
   await ctx.sw.evaluate((items) => chrome.storage.local.set(items), local);
   const expected = await ctx.sw.evaluate((saved) => CookiePrefs.mergePrefs(saved), local.preferences);
-  for (const [path, button] of [['fullpage/fullpage.html#settings/backup', '#fpExportSettings'], ['options/options.html', '#btnExport']]) {
-    const page = await openExtensionPage(t, path);
-    const file = await exported(page, button);
-    assert.deepEqual(file.preferences, expected, `${path}: the local preferences`);
-    assert.deepEqual(file.customRules, local.customRules, `${path}: the local per-site rules`);
-  }
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
+  const file = await exported(page, '#fpExportSettings');
+  assert.deepEqual(file.preferences, expected, 'the local preferences');
+  assert.deepEqual(file.customRules, local.customRules, 'the local per-site rules');
 });
 
-for (const which of ['options', 'fullpage']) {
+for (const which of ['fullpage']) {
   test(`${which}-import: rules are keyed by site, and pauses of either format go through the worker`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['imp.example', 'old.example'])]));
     await resetPrefs();
@@ -624,11 +611,7 @@ for (const which of ['options', 'fullpage']) {
     const paused = await pausedSites();
     assert.ok(paused.includes('imp.example') && paused.includes('old.example'), JSON.stringify(paused));
     // The page shows what it imported.
-    if (which === 'options') {
-      assert.equal(await page.locator('#modeAdvancedCard').evaluate((el) => el.classList.contains('selected')), true);
-    } else {
-      await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked === false);
-    }
+    await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked === false);
   });
 
   test(`${which}-import: patterns that would match everything or are not text are dropped, exact names are kept, and the age rule is kept only as a whole number of days`, { timeout: 60000 }, async (t) => {
@@ -680,35 +663,31 @@ for (const which of ['options', 'fullpage']) {
     assert.deepEqual(await readAllSync(), before, 'nothing written');
     assert.ok(!(await pausedSites()).includes('unsaved.example'), 'no pause');
     assert.equal(await page.locator(IMPORTS[which].preview).isVisible(), true, 'the preview stays, to try again');
-    if (which === 'fullpage') {
-      // The preview is a modal: the page behind it is inert, so the preview itself says so.
-      assert.equal(await page.evaluate(() => document.querySelector('#fpImportPreview [role="alert"]:not([hidden])')?.textContent ?? null), NOT_SAVED,
-        'the preview says the import was not saved');
-      assert.equal(await page.locator('#fpImportError').isVisible(), false, 'not the page behind it');
-      await page.keyboard.press('Escape');
-      await page.waitForFunction(() => !document.getElementById('fpImportPreview').open);
-      // The dialog's close event comes a moment after it closes.
-      await page.waitForFunction(() => [...document.querySelectorAll('#fpImportPreview [role="alert"]')].every((el) => el.hidden && el.textContent === ''),
-        null, { timeout: 5000 });
-    }
+    // The preview is a modal: the page behind it is inert, so the preview itself says so.
+    assert.equal(await page.evaluate(() => document.querySelector('#fpImportPreview [role="alert"]:not([hidden])')?.textContent ?? null), NOT_SAVED,
+      'the preview says the import was not saved');
+    assert.equal(await page.locator('#fpImportError').isVisible(), false, 'not the page behind it');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('fpImportPreview').open);
+    // The dialog's close event comes a moment after it closes.
+    await page.waitForFunction(() => [...document.querySelectorAll('#fpImportPreview [role="alert"]')].every((el) => el.hidden && el.textContent === ''),
+      null, { timeout: 5000 });
   });
 
-  if (which === 'fullpage') {
-    test('fullpage-import-back: going Back with the import preview open closes it and the page still responds', { timeout: 60000 }, async (t) => {
-      const page = await openExtensionPage(t, 'fullpage/fullpage.html#home');
-      await page.evaluate(() => { location.hash = '#settings/backup'; });
-      await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
-      await page.setInputFiles('#fpImportFile', {
-        name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ version: 1, preferences: { mode: 'advanced' } })),
-      });
-      await page.waitForFunction(() => document.getElementById('fpImportPreview').open && document.getElementById('fpImportChanges').childElementCount > 0);
-      await page.goBack();
-      await page.waitForFunction(() => !document.getElementById('section-home').hidden);
-      assert.equal(await page.evaluate(() => document.getElementById('fpImportPreview').open), false, 'the preview is closed');
-      await page.click('#nav-statistics');
-      await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+  test('fullpage-import-back: going Back with the import preview open closes it and the page still responds', { timeout: 60000 }, async (t) => {
+    const page = await openExtensionPage(t, 'fullpage/fullpage.html#home');
+    await page.evaluate(() => { location.hash = '#settings/backup'; });
+    await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+    await page.setInputFiles('#fpImportFile', {
+      name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ version: 1, preferences: { mode: 'advanced' } })),
     });
-  }
+    await page.waitForFunction(() => document.getElementById('fpImportPreview').open && document.getElementById('fpImportChanges').childElementCount > 0);
+    await page.goBack();
+    await page.waitForFunction(() => !document.getElementById('section-home').hidden);
+    assert.equal(await page.evaluate(() => document.getElementById('fpImportPreview').open), false, 'the preview is closed');
+    await page.click('#nav-statistics');
+    await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+  });
 
   test(`${which}-import: a malformed file shows the import failed and writes nothing`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules')]));
@@ -755,81 +734,6 @@ test('fullpage-import: an open Sites list shows the imported rules, and Remove t
   await page.locator('#sitesList > li[data-site="b.example"]').getByRole('button', { name: 'Remove' }).click();
   await until('a rule is removed', async () => (await readSync('customRules')).domains.length === 1);
   assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'a.example', overrides: {} }]);
-});
-
-test('options-advanced: Necessary, Session and Authentication show "Always kept"; Third-party and Unknown are gone', { timeout: 60000 }, async (t) => {
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.locator('#advancedRows .pref-row').first().waitFor({ state: 'attached' });
-  await page.click('#modeAdvancedCard');
-  const rows = page.locator('#advancedRows .pref-row');
-  assert.deepEqual(await rows.locator('.pref-name').allTextContents(),
-    ['Necessary', 'Session', 'Authentication', 'Functional', 'Analytics', 'Tracking', 'Advertising']);
-  assert.deepEqual(await rows.locator('.tag').allTextContents(),
-    ['Always kept', 'Always kept', 'Always kept', 'Optional', 'Optional', 'Optional', 'Optional']);
-  assert.deepEqual(await rows.locator('input').evaluateAll((els) => els.map((el) => [el.dataset.cat, el.disabled])), [
-    ['necessary', true], ['session', true], ['authentication', true],
-    ['functional', false], ['analytics', false], ['tracking', false], ['advertising', false],
-  ]);
-  assert.deepEqual(await rows.locator('input:disabled').evaluateAll((els) => els.map((el) => el.checked)), [true, true, true]);
-});
-
-test('options-simple: Site preferences shows and saves simple.functional', { timeout: 60000 }, async (t) => {
-  t.after(resetPrefs);
-  const defaults = await defaultPrefs();
-  await writeSync({ preferences: { ...defaults, simple: { ...defaults.simple, functional: false } } });
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.locator('#advancedRows .pref-row').first().waitFor({ state: 'attached' });
-  const row = page.locator('#sectionSimple .pref-row:has(#simpleFunctional)');
-  assert.equal(await row.locator('.pref-name').textContent(), 'Site preferences');
-  assert.equal(await row.locator('.pref-desc').textContent(), 'Remember settings like language and layout (functional cookies).');
-  assert.equal(await page.locator('#simpleFunctional').isChecked(), false, 'shows the stored setting');
-  await row.locator('.toggle').click();
-  await page.click('#btnSave');
-  await until('simple.functional is saved', async () => (await readSync('preferences')).simple.functional === true);
-  assert.deepEqual((await readSync('preferences')).categories, defaults.categories, 'no category written');
-});
-
-test('options-simple: the Simple card and rows say what they do', { timeout: 60000 }, async (t) => {
-  const page = await openExtensionPage(t, 'options/options.html');
-  const necessary = page.locator('#sectionSimple .pref-row', { has: page.locator('.pref-name', { hasText: /^Necessary Cookies$/ }) });
-  assert.deepEqual({
-    card: await page.locator('#modeSimpleCard .mode-card-desc').textContent(),
-    necessaryTags: await necessary.locator('.tag').allTextContents(),
-    optionalDesc: await page.locator('#sectionSimple .pref-row:has(#simpleOptional) .pref-desc').textContent(),
-  }, {
-    card: 'Necessary cookies are always kept. One toggle for Optional cookies and one for Site preferences. Great for most users.',
-    necessaryTags: ['Always kept'],
-    optionalDesc: 'Analytics, tracking and advertising.',
-  });
-});
-
-test('options-simple: the Site preferences switch is named by its row', { timeout: 60000 }, async (t) => {
-  const page = await openExtensionPage(t, 'options/options.html');
-  const named = page.getByRole('checkbox', { name: 'Site preferences', exact: true });
-  assert.equal(await named.count(), 1, 'one switch named "Site preferences"');
-  assert.equal(await named.getAttribute('id'), 'simpleFunctional');
-});
-
-test('options-reset: Reset says what it keeps, and keeps it', { timeout: 60000 }, async (t) => {
-  t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['kept.example'])]));
-  const defaults = await defaultPrefs();
-  const customRules = { domains: [{ domain: 'kept.example', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['_ga*'] };
-  await writeSync({ preferences: { ...defaults, mode: 'advanced', simple: { ...defaults.simple, functional: false } }, customRules });
-  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['kept.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.locator('#modeAdvancedCard.selected').waitFor();
-  const asked = new Promise((resolve) => {
-    page.once('dialog', async (dialog) => {
-      resolve(dialog.message());
-      await dialog.accept();
-    });
-  });
-  await page.click('#btnReset');
-  assert.equal(await asked, 'Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.');
-  await until('the preferences are reset', async () => (await readSync('preferences')).mode === 'simple');
-  assert.deepEqual(await readSync('preferences'), await ctx.sw.evaluate(() => CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS)));
-  assert.deepEqual(await readSync('customRules'), customRules, 'the rules, patterns and age rule are kept');
-  assert.ok((await pausedSites()).includes('kept.example'), 'the pause is kept');
 });
 
 test('settings-reset: Reset asks in a dialog what it keeps, and keeps it', { timeout: 60000 }, async (t) => {

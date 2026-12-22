@@ -253,9 +253,9 @@ html, body {
   height: 0;
 }
 
-/* ─── SETTINGS (today's content, until Task 7) ─ */
-/* The Settings window's card, kept for the question (.fp-ask-card); the window's rows
-   and import now sit in the Settings section. */
+/* ─── DIALOGS (spec 4.2) ─────────────────────── */
+/* The Settings-modal look: the card of every dialog (a question, the import preview, the
+   list of other sites, the contact form). */
 .fp-settings-modal {
   position: relative;
   background: linear-gradient(90deg, #f4d6be 0%, #f2dcca 100%);
@@ -283,13 +283,6 @@ html, body {
   z-index: 10;
 }
 
-.fp-io-row {
-  display: flex;
-  gap: 8px;
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid rgba(102,87,71,0.15);
-}
 .fp-io-btn {
   flex: 1;
   background: rgba(102,87,71,0.1);
@@ -389,13 +382,6 @@ html, body {
   margin-bottom: 10px;
   line-height: 1.5;
 }
-.cust-section-desc code {
-  background: rgba(102,87,71,0.1);
-  border-radius: 4px;
-  padding: 1px 4px;
-  font-size: 0.95em;
-  color: #665747;
-}
 
 .cust-input {
   flex: 1;
@@ -428,8 +414,6 @@ html, body {
 
 .fp-inline-error { margin-top: 6px; font-size: clamp(10px, 0.9vw, 12px); font-weight: 500; color: #943030; }
 
-/* Rendered while empty: it is a live region, so what it then says is announced. */
-.cust-forget-status { margin: 8px 0 0; }
 .cust-domain-hint { font-size: clamp(9px, 0.8vw, 11px); color: #b09080; font-style: italic; }
 
 /* ─── THE LEGAL PAGES ────────────────────────── */

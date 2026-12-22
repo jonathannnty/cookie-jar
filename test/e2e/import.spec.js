@@ -1,4 +1,4 @@
-// Import preview and pattern preview (stories H11, B11). Options and the full page show
+// Import preview and pattern preview (stories H11, B11). The full page shows
 // what a settings file would change before anything is written: its HTML shows as text,
 // its __proto__ and constructor keys reach no prototype, and its pauses merge or replace
 // the person's. A pattern, typed or in a file, first lists the stored cookies it would
@@ -71,11 +71,6 @@ async function openExtensionPage(t, pagePath) {
 // Each page's import: where it opens, its file input, preview and buttons, and where it
 // says the import worked.
 const PAGES = {
-  options: {
-    path: 'options/options.html', open: async () => {},
-    input: '#importFile', preview: '#importPreview', changes: '#importChanges', merge: '#importMerge', replace: '#importReplace',
-    confirm: '#importConfirm', cancel: '#importCancel', status: '#saveStatus', ok: 'Imported ✓',
-  },
   fullpage: {
     path: 'fullpage/fullpage.html', open: (page) => page.click('#nav-settings'),
     input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', merge: '#fpImportMerge', replace: '#fpImportReplace',
@@ -110,7 +105,7 @@ const previewOf = (page, which) => page.evaluate((list) => {
 }, PAGES[which].changes);
 const linesOf = async (page, which) => (await previewOf(page, which)).filter((e) => e.area !== 'Not imported').map((e) => [e.area, e.text]);
 
-for (const which of ['options', 'fullpage']) {
+for (const which of ['fullpage']) {
   test(`import-preview (${which}): a hostile file shows what it would change, as text, and nothing is written before Import; then it is stored normalised, reaching no prototype`, { timeout: 90000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['mine.example', 'legacy.example', 'paused.example'])]));
     await resetPrefs();
@@ -209,12 +204,10 @@ for (const which of ['options', 'fullpage']) {
     assert.deepEqual(await readSync('customRules'), { ...imported, floorOverrides: ['remember_me'] });
 
     // The full page's Settings > Extra rules, where the import is, shows the imported pattern as text.
-    if (which === 'fullpage') {
-      const chip = page.locator('.cust-pattern-chip', { hasText: 'onerror' });
-      await chip.waitFor();
-      assert.equal(await chip.evaluate((el) => el.firstChild.textContent), `${HTML} `);
-      assert.equal(await page.locator('.cust-pattern-chip img').count(), 0, 'no img element in the pattern');
-    }
+    const chip = page.locator('.cust-pattern-chip', { hasText: 'onerror' });
+    await chip.waitFor();
+    assert.equal(await chip.evaluate((el) => el.firstChild.textContent), `${HTML} `);
+    assert.equal(await page.locator('.cust-pattern-chip img').count(), 0, 'no img element in the pattern');
     assert.deepEqual(page.dialogs, [], 'no script from the file ran');
   });
 }
@@ -223,14 +216,14 @@ for (const which of ['options', 'fullpage']) {
 // chrome.storage.sync.set (CookieJarSettings.writeKeys), so that a failure stores neither.
 // In Chrome itself, nothing stubbed: a set of two keys, one over QUOTA_BYTES_PER_ITEM, in
 // either order, stores neither key; and so does writeKeys, called as an import calls it.
-for (const which of ['options', 'fullpage']) {
+for (const which of ['fullpage']) {
   test(`import-size (${which}): a file over 256 KB is refused before it is read: the page says so, shows no preview and writes nothing`, { timeout: 60000 }, async (t) => {
     const page = await openExtensionPage(t, PAGES[which].path);
     const { input, preview } = PAGES[which];
     await PAGES[which].open(page);
     const stored = await readAllSync();
     const tooBig = 'Import failed: this file is too big to be a Cookie Jar settings file.';
-    const message = which === 'options' ? '#saveStatus' : '#fpImportError';
+    const message = '#fpImportError';
     // A valid settings file, padded past the limit.
     const big = JSON.stringify({ preferences: { mode: 'simple' }, padding: ' '.repeat(256 * 1024) });
     await page.setInputFiles(input, { name: 'big.json', mimeType: 'application/json', buffer: Buffer.from(big) });
@@ -245,7 +238,7 @@ test('sync-quota: a two-key set with one key over the item quota stores neither 
   t.after(() => Promise.all([resetPrefs(), removeSync(['customRules', 'quotaSmall', 'quotaBig'])]));
   await resetPrefs();
   await removeSync(['customRules', 'quotaSmall', 'quotaBig']);
-  const page = await openExtensionPage(t, 'options/options.html');
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   const result = await page.evaluate(async () => {
     const quota = chrome.storage.sync.QUOTA_BYTES_PER_ITEM;
     const big = 'x'.repeat(quota);
@@ -299,8 +292,8 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
   await ctx.context.addCookies(COOKIES);
   const stored = await readAllSync();
 
-  // 1. Importing a file with the pattern, on either page, lists them under it, before Import.
-  for (const which of ['options', 'fullpage']) {
+  // 1. Importing a file with the pattern on the full page lists them under it, before Import.
+  for (const which of ['fullpage']) {
     const page = await openExtensionPage(t, PAGES[which].path);
     await PAGES[which].open(page);
     await choose(page, which, 'session-pattern.json');

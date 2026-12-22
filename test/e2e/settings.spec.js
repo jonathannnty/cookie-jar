@@ -273,34 +273,22 @@ test("settings-parts: the six parts are listed under Settings; opening Settings 
   await markedAt('history', '#settings/history');
 });
 
-test('settings-options: Options shows a change made elsewhere at once and keeps the person\'s unsaved one; Save writes only that; a save that cannot be stored says so', { timeout: 60000 }, async (t) => {
+test('settings-at-once: a change made elsewhere shows in Settings at once; a change in Settings is stored at once, and one that cannot be stored says so', { timeout: 60000 }, async (t) => {
   t.after(resetPrefs);
   await resetPrefs();
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.waitForFunction(() => document.getElementById('autoConsentEnabled').checked && document.getElementById('simpleFunctional').checked);
-
-  // The person turns Site preferences off, and has not saved.
-  await page.locator('#sectionSimple .pref-row:has(#simpleFunctional) .toggle').click();
-  assert.equal(await page.textContent('#saveStatus'), 'Unsaved changes');
-  // Auto-reject is turned off elsewhere (the popup, or another device by sync).
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings');
+  await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked && document.getElementById('fp-tog-functional').checked);
   const stored = await prefs();
   await writeSync({ preferences: { ...stored, autoConsent: { ...stored.autoConsent, enabled: false } } });
-  await page.waitForFunction(() => document.getElementById('autoConsentEnabled').checked === false);
-  assert.equal(await page.isChecked('#simpleFunctional'), false, 'the unsaved change stays');
-
-  // Save writes the person's change onto what is stored now: auto-reject stays off.
-  await page.click('#btnSave');
-  await until('the change is saved', async () => (await prefs()).simple.functional === false);
+  await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked === false);
+  await page.click('#fp-tog-functional');
+  await until('the change is stored', async () => (await prefs()).simple.functional === false);
   assert.equal((await prefs()).autoConsent.enabled, false, 'the change made elsewhere is kept');
-  assert.equal(await page.textContent('#saveStatus'), 'Saved ✓');
-
-  // A save that cannot be stored says so, stores nothing, and the change stays to save again.
   await failWrites(page);
-  await page.locator('#sectionSimple .pref-row:has(#simpleOptional) .toggle').click();
-  await page.click('#btnSave');
-  await page.waitForFunction((text) => document.getElementById('saveStatus').textContent === text, NOT_SAVED);
-  assert.equal((await prefs()).simple.optional, false, 'nothing stored');
-  assert.equal(await page.isChecked('#simpleOptional'), true, 'the change stays on the page');
+  await page.click('#fp-tog-functional');
+  await page.waitForFunction((text) => document.getElementById('fp-saved-functional').textContent === text, NOT_SAVED);
+  assert.equal((await prefs()).simple.functional, false, 'nothing stored');
+  assert.equal(await page.isChecked('#fp-tog-functional'), false, 'the switch went back');
 });
 
 test('settings-rules: the open full page shows a rule that arrives by sync, and its next edit keeps it', { timeout: 60000 }, async (t) => {
@@ -311,7 +299,7 @@ test('settings-rules: the open full page shows a rule that arrives by sync, and 
   const page = await openSites(t);
   await page.locator('#sitesList > li[data-site="first.example"]').waitFor();
 
-  // A rule for second.example arrives by sync (another device, or an import in Options).
+  // A rule for second.example arrives by sync (another device, or an import in Settings).
   await writeSync({ customRules: { domains: [first, second], maxAgeDays: null, blockedPatterns: [] } });
   await page.locator('#sitesList > li[data-site="second.example"]').waitFor();
   assert.equal(await page.textContent('#sitesTabs [data-tab="rules"]'), 'With rules 2');

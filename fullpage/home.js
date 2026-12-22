@@ -328,9 +328,5 @@ const FullPageHome = (() => {
 
   showWelcome();
 
-  // The stored per-site rules, read once every section script has said what it draws of them
-  // (Home's count, Settings' Extra rules and Sites); FullPageRules then follows them.
-  document.addEventListener('DOMContentLoaded', () => FullPageRules.load());
-
   return { render };
 })();

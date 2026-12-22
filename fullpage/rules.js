@@ -5,7 +5,7 @@
 // change them: Settings' Extra rules (the age rule and the cookie names) and Sites (the
 // per-site rules). current() is what was last read or written; each load and each edit then
 // tells every onChange listener, so each part draws what is stored. It follows customRules,
-// so a change made elsewhere (the popup, Options, another device by sync) shows at once.
+// so a change made elsewhere (the popup, another device by sync) shows at once.
 const FullPageRules = (() => {
   // No per-site rules, no age rule, no patterns: what an install with none stored has.
   const noRules = () => ({ domains: [], maxAgeDays: null, blockedPatterns: [] });
@@ -51,6 +51,10 @@ const FullPageRules = (() => {
   }
 
   CookieJarSettings.follow(['customRules'], () => load());
+  // The first read, once every section script has said what it draws of the rules (Home's
+  // count, Settings' Extra rules and Sites): they load after this one, and DOMContentLoaded
+  // comes once they have all run.
+  document.addEventListener('DOMContentLoaded', () => load());
 
   return {
     current: () => rules,

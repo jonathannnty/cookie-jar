@@ -180,6 +180,16 @@ test("frame-legal: Terms of Use and Privacy Policy open in the frame from the li
   assert.equal(await page.textContent('#heading-privacy'), 'Privacy Policy');
 });
 
+test("options-opens-settings: Chrome's Extension options page opens Settings at On every site", { timeout: 60000 }, async (t) => {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(`chrome-extension://${ctx.extensionId}/options/options.html`);
+  await page.waitForURL(/\/fullpage\/fullpage\.html#settings$/);
+  await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+  assert.equal(await page.locator('#settingsParts a[aria-current="location"]').getAttribute('data-part'), 'on-every-site');
+  assert.equal(await page.locator('#btnSave').count(), 0, 'no Save button');
+});
+
 const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
 test('long-site-name: a 63-character site is cut with an ellipsis in Back, By website and Sites, and nothing reaches past its box', { timeout: 90000 }, async (t) => {
   const site = await ctx.context.newPage();
