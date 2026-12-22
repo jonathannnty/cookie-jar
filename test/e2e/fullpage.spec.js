@@ -518,6 +518,42 @@ test('fullpage-rules: the age rule stores at least 1 day, whatever the days fiel
   assert.deepEqual([await page.isChecked('#custPersistToggle'), await maxAgeDays()], [true, 1], 'the switch shows the stored rule, which is unchanged');
 });
 
+test('extra-age-once: a held ArrowUp in the days field stores the rules once it stops, with the last number, and says Saved', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [], maxAgeDays: 30, blockedPatterns: [] } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  await page.waitForFunction(() => document.getElementById('custPersistToggle').checked && document.getElementById('custMaxDays').value === '30');
+  // The page's writes of the rules, counted.
+  await page.evaluate(() => {
+    window.rulesWrites = 0;
+    const set = chrome.storage.sync.set.bind(chrome.storage.sync);
+    chrome.storage.sync.set = (items) => {
+      if (items && Object.hasOwn(items, 'customRules')) window.rulesWrites += 1;
+      return set(items);
+    };
+  });
+  await page.focus('#custMaxDays');
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowUp');
+  await until('50 days are stored', async () => (await readSync('customRules'))?.maxAgeDays === 50);
+  await sleep(1000);
+  // One write after the last press (two at most, should a press come after a pause).
+  assert.ok(await page.evaluate(() => window.rulesWrites) <= 2, `${await page.evaluate(() => window.rulesWrites)} writes for 20 presses`);
+  assert.equal(await page.textContent('#extraAgeStatus'), 'Saved');
+});
+
+test('extra-age-not-saved: a days number that cannot be stored goes back to the stored one, though the field has focus', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [], maxAgeDays: 30, blockedPatterns: [] } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  await page.waitForFunction(() => document.getElementById('custPersistToggle').checked && document.getElementById('custMaxDays').value === '30');
+  await failWrites(page);
+  await page.fill('#custMaxDays', '45');
+  await page.press('#custMaxDays', 'Enter');
+  await page.waitForFunction((text) => document.getElementById('extraAgeStatus').textContent === text, NOT_SAVED);
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.getElementById('custMaxDays').value]), ['custMaxDays', '30']);
+  assert.equal((await readSync('customRules')).maxAgeDays, 30);
+});
+
 test('fullpage-rules-at-address: opened at #settings/extra-rules, the stored age rule and name pattern show', { timeout: 60000 }, async (t) => {
   t.after(() => removeSync('customRules'));
   await writeSync({ customRules: { domains: [], maxAgeDays: 45, blockedPatterns: ['my_cookie*'] } });
@@ -687,6 +723,36 @@ for (const which of ['fullpage']) {
     assert.equal(await page.evaluate(() => document.getElementById('fpImportPreview').open), false, 'the preview is closed');
     await page.click('#nav-statistics');
     await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+  });
+
+  test('ask-closes-on-section-change: a question left open when Back changes section closes, as Escape does, and changes nothing', { timeout: 60000 }, async (t) => {
+    t.after(resetPrefs);
+    await setPrefs({ autoApply: false });
+    const page = await openExtensionPage(t, 'fullpage/fullpage.html#home');
+    await page.evaluate(() => { location.hash = '#settings/backup'; });
+    await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+    await page.click('#fpReset');
+    await page.waitForFunction(() => document.getElementById('askSheet').open);
+    await page.goBack();
+    await page.waitForFunction(() => !document.getElementById('section-home').hidden);
+    await page.waitForFunction(() => !document.getElementById('askSheet').open, null, { timeout: 5000 });
+    await sleep(300);
+    assert.equal((await readSync('preferences')).autoApply, false, 'nothing was reset');
+    assert.equal(await page.textContent('#fpResetSaved'), '');
+    await page.click('#nav-statistics');
+    await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+  });
+
+  test('fullpage-import-invalid: a file that is no settings file says so in the Import row\'s alert, until the next file is chosen', { timeout: 60000 }, async (t) => {
+    const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
+    const file = (text) => page.setInputFiles('#fpImportFile', { name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+    await file('{not json');
+    await page.waitForFunction(() => document.getElementById('fpImportError').textContent === 'Import failed: this is not a Cookie Jar settings file.' && !document.getElementById('fpImportError').hidden);
+    assert.equal(await page.getAttribute('#fpImportError', 'role'), 'alert');
+    await file(JSON.stringify({ version: 1, preferences: { mode: 'advanced' } }));
+    await page.waitForFunction(() => document.getElementById('fpImportPreview').open);
+    assert.equal(await page.locator('#fpImportError').isHidden(), true);
+    await page.click('#fpImportCancel');
   });
 
   test(`${which}-import: a malformed file shows the import failed and writes nothing`, { timeout: 60000 }, async (t) => {

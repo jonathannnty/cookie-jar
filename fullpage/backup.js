@@ -29,6 +29,10 @@
   // switches, and the rules Sites and Extra rules draw.
   const IMPORT_LABEL = 'Choose a file…';
 
+  // A file that is no settings file: the import button says so for 2 seconds, and the
+  // Import row's alert says it until the next file is chosen.
+  const INVALID_FILE = 'Import failed: this is not a Cookie Jar settings file.';
+
   // The import button says how an import went, for 2 seconds.
   function flashImport(text) {
     const button = document.getElementById('fpImportSettings');
@@ -59,7 +63,10 @@
         showMessage('fpImportError', '');
         showMessage('fpImportNotSaved', '');
       },
-      invalid: () => flashImport('✗ Invalid file'),
+      invalid: () => {
+        flashImport('✗ Invalid file');
+        showMessage('fpImportError', INVALID_FILE);
+      },
       tooBig: () => showMessage('fpImportError', CookieJarSettingsFileUI.FILE_TOO_BIG),
       unread: () => showMessage('fpImportError', SETTINGS_UNREAD),
       notSaved: () => showMessage('fpImportNotSaved', NOT_SAVED),

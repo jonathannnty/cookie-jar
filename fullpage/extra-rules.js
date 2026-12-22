@@ -53,10 +53,30 @@
     editAge((rules) => { rules.maxAgeDays = maxAgeDays; });
   });
 
-  custMaxDays?.addEventListener('change', () => {
+  // The days field's changes are written once they stop for DAYS_WAIT ms, the last one only:
+  // each click on its spin buttons and each ArrowUp or ArrowDown is a change, and a held key
+  // would otherwise pass sync's 120 writes a minute in seconds, after which every sync write
+  // in the extension fails for up to a minute. A change waiting when the page goes is written
+  // then. A write that fails puts the stored days back in the field, focused or not.
+  const DAYS_WAIT = 500;
+  let daysTimer = null;
+  async function saveDays() {
+    clearTimeout(daysTimer);
+    daysTimer = null;
     if (FullPageRules.current().maxAgeDays === null) return;
     const maxAgeDays = Math.max(1, parseInt(custMaxDays.value) || 30);
-    editAge((rules) => { if (rules.maxAgeDays !== null) rules.maxAgeDays = maxAgeDays; });
+    const saved = await FullPageRules.edit((rules) => { if (rules.maxAgeDays !== null) rules.maxAgeDays = maxAgeDays; });
+    showSaved(ageStatus, saved);
+    const stored = FullPageRules.current().maxAgeDays;
+    if (!saved && stored !== null && daysTimer === null) custMaxDays.value = stored;
+  }
+  custMaxDays?.addEventListener('change', () => {
+    if (FullPageRules.current().maxAgeDays === null) return;
+    clearTimeout(daysTimer);
+    daysTimer = setTimeout(saveDays, DAYS_WAIT);
+  });
+  window.addEventListener('pagehide', () => {
+    if (daysTimer !== null) saveDays();
   });
 
   // ── Cookie names: what a pattern would delete, first (B11) ──

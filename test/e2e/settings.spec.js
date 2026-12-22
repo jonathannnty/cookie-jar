@@ -273,6 +273,76 @@ test("settings-parts: the six parts are listed under Settings; opening Settings 
   await markedAt('history', '#settings/history');
 });
 
+// The part marked in the list, and the address.
+const markedPart = (page) => page.evaluate(() => [document.querySelector('#settingsParts a[aria-current="location"]')?.dataset.part, location.hash]);
+// Whether part's top is at the card's top, or the card is at its end.
+const placedAt = (page, part) => page.evaluate((p) => {
+  const scroller = document.querySelector('#card-settings .card-scroll');
+  return Math.abs(document.getElementById(`part-${p}`).getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 4
+    || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+}, part);
+
+test('settings-part-focus: opened at #settings/automation, focus is on the Automation heading, and the next Tab reaches Apply automatically', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/automation');
+  await page.waitForFunction(() => document.activeElement === document.querySelector('#part-automation h2'));
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'fp-tog-autoApply');
+  // Back to a part from another section: focus on that part's heading too.
+  await page.click('#nav-home');
+  await page.goBack();
+  await page.waitForFunction(() => document.activeElement === document.querySelector('#part-automation h2'));
+  // And Statistics' "What these kinds mean" (#help/kinds): on Help's Kinds of cookie.
+  await page.evaluate(() => { location.hash = '#help/kinds'; });
+  await page.waitForFunction(() => document.activeElement === document.querySelector('#part-kinds h2'));
+});
+
+test('settings-hold-exemption: at #settings/automation (1280x650), a click on Apply automatically keeps Automation marked and the address #settings/automation', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/automation');
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.waitForFunction(() => document.getElementById('fp-tog-autoApply').checked);
+  assert.deepEqual(await markedPart(page), ['automation', '#settings/automation']);
+  // Turning it off shows the notes on the rows above, which grows the card above the part.
+  await page.click('#fp-tog-autoApply');
+  await until('autoApply is off', async () => (await prefs()).autoApply === false);
+  await page.waitForFunction(() => !document.getElementById('fp-note-trackers').hidden);
+  await sleep(500);
+  assert.deepEqual(await markedPart(page), ['automation', '#settings/automation']);
+  assert.equal(await placedAt(page, 'automation'), true, 'Automation is still placed at the top');
+});
+
+test('settings-hold-focus-in: focus coming into the card from the list ends the hold, so the next scroll marks the part in view', { timeout: 60000 }, async (t) => {
+  // At 1280×650 from the start: History is placed at load, the card at its end.
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(10000);
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.goto(`chrome-extension://${ctx.extensionId}/fullpage/fullpage.html#settings/history`);
+  await page.waitForFunction(() => document.querySelector('#settingsParts a[aria-current="location"]')?.dataset.part === 'history');
+  assert.equal(await placedAt(page, 'history'), true);
+  // Tab from the list's last link into the card.
+  await page.focus('#nav-privacy');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.querySelector('#card-settings .card-scroll').contains(document.activeElement)), true, 'focus is in the card');
+  await page.locator('#card-settings .card-scroll').evaluate((el) => { el.scrollTop = 0; });
+  await page.waitForFunction(() => document.querySelector('#settingsParts a[aria-current="location"]')?.dataset.part === 'on-every-site' && location.hash === '#settings/on-every-site');
+});
+
+test('settings-kind-described: a kind\'s switch is described by its description and its Keep or Delete', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/cookie-kinds');
+  await page.click('#kindsOpen');
+  const described = (kind) => page.evaluate((k) => document.querySelector(`#kindsList input[data-kind="${k}"]`).getAttribute('aria-describedby')
+    .split(' ').map((id) => document.getElementById(id).textContent), kind);
+  await page.waitForFunction(() => document.getElementById('fp-kind-keep-analytics').textContent !== '');
+  const analytics = await described('analytics');
+  assert.equal(analytics.length, 2);
+  assert.match(analytics[1], /^(Keep|Delete)$/);
+  assert.deepEqual((await described('necessary')).slice(1), ['Keep', 'Always kept']);
+});
+
 test('settings-at-once: a change made elsewhere shows in Settings at once; a change in Settings is stored at once, and one that cannot be stored says so', { timeout: 60000 }, async (t) => {
   t.after(resetPrefs);
   await resetPrefs();

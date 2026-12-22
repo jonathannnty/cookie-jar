@@ -6,11 +6,12 @@
 // change of it (a link, Back, a typed address) shows that section, marks its link with
 // aria-current="page" and moves focus to its heading. At load the page shows the address's
 // section without moving focus, and writes no address: a page opened with none keeps none.
+// An address that names a part (#settings/automation, #help/kinds), at load or by any change,
+// moves focus to that part's heading instead, so the next Tab goes on from there.
 // A click on the link of the section shown does nothing. The section scripts say what they
 // do when their section shows and hides (on), read the route (route), and keep their own
 // state in the address with replace, which shows nothing. Settings marks the part it shows
-// in the list (markPart); a change of address within the section shown that names a part
-// moves focus to that part's heading instead of the section's.
+// in the list (markPart).
 //
 // Back returns to the tab the page was opened from (?from=<tabId>), shown only then. It says
 // 'Back to <site>' once This site has read the tab's site (setHere), else 'Back to your tab'
@@ -33,10 +34,11 @@ const FullPageFrame = (() => {
   const sectionOf = (link) => link.hash.slice(1);
 
   // Shows the route's section, and only it, marks its link, and shows the Settings parts
-  // only in Settings; then the handlers of the section left say it hides, and the shown
-  // section's say it shows, each with the route. focus: whether its heading takes focus;
-  // 'part': the heading of the route's part, when it has one, without scrolling (the
-  // section has placed it).
+  // only in Settings; then a question left open (#askSheet, popup/ask.js) closes, as Escape
+  // closes it (it resolves null), since it was about the section left; then the handlers of
+  // the section left say it hides, and the shown section's say it shows, each with the route.
+  // Focus then goes to the heading of the route's part, when it names one, without
+  // scrolling (the section has placed it); else, when focus says so, to the section's heading.
   function show(route, { focus }) {
     const left = shownSection;
     current = route;
@@ -51,9 +53,13 @@ const FullPageFrame = (() => {
     }
     const parts = document.getElementById('settingsParts');
     if (parts) parts.hidden = route.section !== 'settings';
-    if (left !== null && left !== route.section) for (const handler of handlers[left]) handler.hide?.();
+    if (left !== null && left !== route.section) {
+      const question = document.getElementById('askSheet');
+      if (question?.open) question.close();
+      for (const handler of handlers[left]) handler.hide?.();
+    }
     for (const handler of handlers[route.section]) handler.show?.({ ...route });
-    const partHeading = focus === 'part' && route.part ? document.querySelector(`#part-${route.part} h2`) : null;
+    const partHeading = route.part ? document.querySelector(`#part-${route.part} h2`) : null;
     if (partHeading) partHeading.focus({ preventScroll: true });
     else if (focus) document.getElementById(`heading-${route.section}`)?.focus();
   }
@@ -72,13 +78,14 @@ const FullPageFrame = (() => {
     });
   }
   // Back, Forward, a typed address or a part's link: the route it names, unless it is shown
-  // already. Within the section shown, a route that names a part focuses that part.
+  // already; focus to its part's heading, or with none to the section's.
   window.addEventListener('hashchange', () => {
     const next = CookieJarRoute.parse(location.hash, location.search);
     if (CookieJarRoute.toHash(next) === CookieJarRoute.toHash(current)) return;
-    show(next, { focus: next.section === shownSection ? 'part' : true });
+    show(next, { focus: true });
   });
-  // At load, once every section script has said what it does.
+  // At load, once every section script has said what it does: focus moves only to a part
+  // the address names.
   document.addEventListener('DOMContentLoaded', () => show(current, { focus: false }));
 
   const version = document.getElementById('fpVersion');

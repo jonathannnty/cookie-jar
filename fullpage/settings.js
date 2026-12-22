@@ -69,13 +69,14 @@ const FullPageSettings = (() => {
   const kindsSimple = document.getElementById('kindsSimple');
 
   // A kind's row: its label and description, Keep or Delete, its switch (named by the label,
-  // described by the description) and the status of its last change. A locked kind's switch
-  // is disabled and on, and the row says it is always kept.
+  // described by the description and Keep or Delete, so that what checked means is said) and
+  // the status of its last change. A locked kind's switch is disabled and on, and the row
+  // says it is always kept.
   function kindRow({ id, label, description, locked }) {
     const input = make('input', { type: 'checkbox', className: 'sw', disabled: locked, checked: locked });
     input.dataset.kind = id;
     input.setAttribute('aria-labelledby', `fp-kind-label-${id}`);
-    input.setAttribute('aria-describedby', locked ? `fp-kind-desc-${id} fp-kind-tag-${id}` : `fp-kind-desc-${id}`);
+    input.setAttribute('aria-describedby', `fp-kind-desc-${id} fp-kind-keep-${id}${locked ? ` fp-kind-tag-${id}` : ''}`);
     // The value is taken at the click: a drawing before the write runs (the previous save's,
     // or a change followed from elsewhere) may set the switch back to what is stored.
     input.addEventListener('change', () => {

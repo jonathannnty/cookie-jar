@@ -71,11 +71,19 @@ const placedParts = new WeakMap();
 // The person's own scrolling in a scroller: each of these ends a hold, but a press on a
 // control in it, or a control's own Space or Enter, does not: it scrolls nothing, and the
 // scroll anchoring that follows when the control changes sizes above it is not the person's.
-const OWN_SCROLLING = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+// Space on a link does end it: a link is not pressed by Space, which scrolls. Focus coming
+// into the scroller from outside it (Tab from the list) ends it too, since what takes focus
+// is brought into view; but not focus the page moves itself, to a heading (tabindex="-1",
+// which only the page focuses), nor the focus a press on a control brings (placePart).
+const OWN_SCROLLING = ['wheel', 'touchmove', 'pointerdown', 'keydown', 'focusin'];
 const CONTROL = 'input, button, select, textarea, a[href], label';
 function scrollsItself(event, scroller) {
   if (event.type === 'pointerdown') return event.target === scroller || event.button === 1 || !event.target.closest?.(CONTROL);
-  if (event.type === 'keydown') return !([' ', 'Enter'].includes(event.key) && event.target.closest?.(CONTROL));
+  if (event.type === 'keydown') {
+    if (event.key === ' ' && event.target.closest?.('a[href]')) return true;
+    return !([' ', 'Enter'].includes(event.key) && event.target.closest?.(CONTROL));
+  }
+  if (event.type === 'focusin') return event.relatedTarget instanceof Node && !scroller.contains(event.relatedTarget) && !event.target.matches?.('[tabindex="-1"]');
   return true;
 }
 
@@ -91,8 +99,18 @@ function placePart(scroller, part) {
     scroller.scrollTo({ top, behavior: 'instant' });
   };
   const observer = new ResizeObserver(() => { if (holding) place(); });
+  // A press on a control just now: the focus it brings is the press's, not the person's
+  // moving in (it comes in the same task as the pointerdown).
+  let pressing = false;
   function release(event) {
-    if (event && !scrollsItself(event, scroller)) return;
+    if (event?.type === 'focusin' && pressing) return;
+    if (event && !scrollsItself(event, scroller)) {
+      if (event.type === 'pointerdown') {
+        pressing = true;
+        setTimeout(() => { pressing = false; });
+      }
+      return;
+    }
     holding = false;
     observer.disconnect();
     for (const type of OWN_SCROLLING) scroller.removeEventListener(type, release);
