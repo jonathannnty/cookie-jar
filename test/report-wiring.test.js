@@ -346,6 +346,13 @@ test('OPEN_FULL_PAGE opens the full page in front, and in the background while t
   r = await open({ tabId: 2, panel: 'site' });
   assert.equal(r.tab.url, `${FULL_PAGE}?from=2&panel=site`);
 
+  r = await open({ tabId: 1, panel: 'automation' });
+  assert.equal(r.tab.url, `${FULL_PAGE}?from=1#settings/automation`);
+  r = await open({ panel: 'automation' });
+  assert.equal(r.tab.url, `${FULL_PAGE}#settings/automation`);
+  r = await open({ tabId: 1, panel: 'stats' });
+  assert.equal(r.tab.url, `${FULL_PAGE}?from=1`, 'no other panel');
+
   await h.live(2);
   r = await open({ tabId: 2 });
   assert.deepEqual(r.reply, { ok: true, active: false });

@@ -382,7 +382,23 @@ body {
   line-height: 13px;
   color: var(--c-muted);
 }
-/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
+/* The note is a button that opens Settings > Automation: the note's own look, underlined as
+   a link. A button inherits no font family, and sits stretched in the flex column. */
+button.toggle-note {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  text-align: start;
+  text-decoration: underline;
+  align-self: flex-start;
+  cursor: pointer;
+}
+button.toggle-note:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+/* "Apply automatically" is off in Settings: the row changes nothing (PC21). */
 .toggle-row.inactive .cookie-toggle,
 .toggle-row.inactive .toggle-label { opacity: 0.55; }
 .toggle-row.inactive .cookie-toggle { cursor: not-allowed; }

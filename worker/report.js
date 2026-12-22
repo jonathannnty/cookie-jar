@@ -467,7 +467,8 @@ const CJReport = (() => {
 
   // OPEN_FULL_PAGE: the full page, placed as placeFor says for the tab it came from (a tab
   // that is gone, or no tabId, gives in front). ?from= names the tab when there is one;
-  // panel 'site' adds &panel=site. {ok: true, active}: active false means it opened behind.
+  // panel 'site' adds &panel=site, and panel 'automation' opens at Settings > Automation
+  // (#settings/automation). {ok: true, active}: active false means it opened behind.
   async function openFullPage(tabId, panel) {
     let tab = null;
     if (Number.isInteger(tabId)) {
@@ -477,7 +478,8 @@ const CJReport = (() => {
     }
     const place = await placeFor(tab);
     const query = (Number.isInteger(tabId) ? `?from=${tabId}` : '') + (panel === 'site' && Number.isInteger(tabId) ? '&panel=site' : '');
-    await chrome.tabs.create({ url: chrome.runtime.getURL(`fullpage/fullpage.html${query}`), ...place });
+    const hash = panel === 'automation' ? '#settings/automation' : '';
+    await chrome.tabs.create({ url: chrome.runtime.getURL(`fullpage/fullpage.html${query}${hash}`), ...place });
     return { ok: true, active: place.active };
   }
 

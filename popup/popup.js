@@ -21,7 +21,7 @@ const COOKIE_INFO = {
   // The trackers and site-preference rows' text while they are inactive: nothing is
   // deleted then, whatever the switch shows (PC21, G7).
   inactive: {
-    body: 'Apply automatically is off in Options: Cookie Jar is not deleting any cookies now. Turn it back on there for this switch to take effect.',
+    body: 'Apply automatically is off in Settings: Cookie Jar is not deleting any cookies now. Turn it back on there for this switch to take effect.',
   },
 };
 
@@ -128,7 +128,8 @@ function buildRows() {
     const text = make('span', { className: 'toggle-text' },
       make('span', { className: 'toggle-label', id: `label-${id}`, textContent: label }),
       make('span', { className: 'toggle-scope', id: `scope-${id}`, textContent: 'all sites' }),
-      make('span', { className: 'toggle-note hidden', id: `note-${id}`, textContent: 'Apply automatically is off in Options' }));
+      make('button', { type: 'button', className: 'toggle-note hidden', id: `note-${id}`, textContent: 'Apply automatically is off in Settings' }));
+    text.querySelector('.toggle-note').addEventListener('click', () => openFullPage({ panel: 'automation' }));
     list.append(make('div', { className: 'toggle-row', id: `row-${id}` }, toggle, text, info));
   });
 }

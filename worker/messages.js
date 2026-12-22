@@ -385,7 +385,7 @@ const CJMessages = (() => {
     // click: the issue form, or the full page's contact form with the draft.
     OPEN_REPORT: (msg) => (Number.isInteger(msg.tabId) ? CJReport.open(msg.tabId, msg.route, msg.fields) : { ok: false }),
     // OPEN_FULL_PAGE {tabId, panel}: the full page, placed where report tabs open.
-    OPEN_FULL_PAGE: (msg) => CJReport.openFullPage(Number.isInteger(msg.tabId) ? msg.tabId : null, msg.panel === 'site' ? 'site' : null),
+    OPEN_FULL_PAGE: (msg) => CJReport.openFullPage(Number.isInteger(msg.tabId) ? msg.tabId : null, ['site', 'automation'].includes(msg.panel) ? msg.panel : null),
     // TAKE_REPORT_DRAFT: the full page's contact form takes the draft, {text}, once.
     TAKE_REPORT_DRAFT: () => CJReport.takeDraft(),
     // GET_PAUSES {incognito}: the sites paused in that context, {sites, unsynced}. With

@@ -1687,9 +1687,9 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
     !document.getElementById(`note-${id}`).classList.contains('hidden'),
   ]));
   assert.deepEqual(await rowsShown(), [[null, false], ['true', true], ['true', true]]);
-  assert.equal(await popup.locator('#note-trackers').textContent(), 'Apply automatically is off in Options');
+  assert.equal(await popup.locator('#note-trackers').textContent(), 'Apply automatically is off in Settings');
   // An inactive row's note takes the place of "all sites": each row keeps its two lines (spec 5.2).
-  const OFF = 'Apply automatically is off in Options';
+  const OFF = 'Apply automatically is off in Settings';
   assert.deepEqual(await popup.evaluate(() => [...document.querySelectorAll('#rows .toggle-text')]
     .map((el) => [...el.querySelectorAll('.toggle-scope, .toggle-note')].filter((s) => s.getClientRects().length).map((s) => s.textContent).join('|'))),
   ['all sites', OFF, OFF]);
@@ -1713,11 +1713,19 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
     await popup.waitForFunction(() => document.getElementById('infoPopover').classList.contains('visible'));
     texts.push(await popup.locator('#infoBody').textContent());
   }
-  assert.match(texts[2], /^Apply automatically is off in Options/, "the trackers row's ⓘ says why it is inactive");
+  assert.match(texts[2], /^Apply automatically is off in Settings/, "the trackers row's ⓘ says why it is inactive");
   for (const text of texts) assert.doesNotMatch(text, /(?<!not )\bdelet(?:es|ing)\b/i);
   await reachReport(popup, 'applyoff.test', 'cookies-off-by-you');
   await waitForStatus(popup, ['Active here']);
   assert.equal(await popup.locator('#btnMore').count(), 0, 'no More for a setting');
+
+  // The note is a link to Settings > Automation.
+  const opened = nextPage(/\/fullpage\/fullpage\.html\?from=\d+#settings\/automation$/);
+  await popup.click('#note-trackers');
+  const full = await opened;
+  t.after(() => full.close());
+  await full.waitForFunction(() => !document.getElementById('section-settings').hidden);
+  assert.equal(await full.locator('#settingsParts a[aria-current="location"]').getAttribute('data-part'), 'automation');
 });
 
 test('popup-states: a page Cookie Jar has no access to says so, with nothing to pause; its sheet offers only Report this site', { timeout: 90000 }, async (t) => {
