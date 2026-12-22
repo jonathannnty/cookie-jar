@@ -110,6 +110,12 @@ test('stats-by-website-many: 23 sites: ten bars and "13 other sites"; pointing l
   assert.deepEqual([await page.textContent('#otherSitesTitle'), await page.textContent('#otherSitesSub')], ['13 other sites', '91 cookies blocked today']);
   assert.deepEqual(await page.locator('#otherSitesList li').evaluateAll((els) => els.map((li) => [li.querySelector('.site').textContent, li.querySelector('.count').textContent])),
     Object.entries(sites23).slice(10).map(([s, n]) => [s, String(n)]));
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('otherSites').open);
+  assert.equal(await page.evaluate(() => document.activeElement === window.focusedBefore), true, 'Esc closes a list opened by pointing, and focus stays where it was');
+  await page.hover('#statsHeadline');
+  await otherBar.hover();
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
   await page.hover('#otherSitesList');
   await sleep(500);
   assert.equal(await dialog.evaluate((d) => d.open), true, 'the pointer in the list keeps it open');
@@ -137,6 +143,24 @@ test('stats-other-more: with 101 sites the list holds ranks 11 to 100, then "and
   assert.equal(await page.locator('#otherSitesList li:not(.more)').count(), 90);
   assert.deepEqual(await page.locator('#otherSitesList li:not(.more) .site').evaluateAll((els) => [els[0].textContent, els[89].textContent]), ['s011.example', 's100.example']);
   assert.equal(await page.textContent('#otherSitesList li.more'), 'and 1 more');
+});
+
+test('stats-other-sliver: when one site dominates the day, the other sites\' bar is a sliver but can still be pointed at and clicked', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'big.example': 5000, ...Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`small${String(i + 1).padStart(2, '0')}.example`, 1])) } });
+  const page = await openFull(t, '', '#statistics');
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+  const bar = await page.locator('#statsRank .other .bar').evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    const row = el.closest('li').getBoundingClientRect();
+    return { left: b.left, width: b.width, middle: (row.top + row.bottom) / 2 };
+  });
+  assert.ok(bar.width < 24, `the drawn bar is ${bar.width} px wide`);
+  await page.mouse.move(bar.left + 12, bar.middle);
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
+  await page.mouse.click(bar.left + 12, bar.middle);
+  await page.hover('#statsHeadline');
+  await sleep(500);
+  assert.equal(await page.evaluate(() => document.getElementById('otherSites').open), true, 'a click there pins it');
 });
 
 test('stats-sizes: at 1280×650 the rows share the card: about 27 px with 11 rows and 31 px with 10, 10 px apart; the card is the same size in every view and section', { timeout: 60000 }, async (t) => {

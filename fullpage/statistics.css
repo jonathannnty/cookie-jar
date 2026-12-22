@@ -92,6 +92,9 @@
 /* The other sites' bar is a button: a lighter fill and a dashed edge. */
 .bar.other { padding: 0; border: 0; background: #dcc4aa; font: inherit; cursor: pointer; }
 .bar.other::after { border: 1.5px dashed #6b5442; border-left: 0; }
+/* Drawn to scale it can be a sliver: the button's target is at least 24 px wide (WCAG 2.5.8)
+   and the bar's full height, drawn as nothing (a pseudo-element is hit-tested as its button). */
+.bar.other::before { content: ''; position: absolute; inset: 0 auto 0 0; width: max(100%, 24px); }
 .bar.sk { background: rgba(169,132,102,.2); }
 .bar.sk::after { border-color: rgba(102,87,71,.2); }
 .bar.hover::after { border: 2.5px solid #4A3018; border-left: 0; }

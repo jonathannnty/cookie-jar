@@ -40,6 +40,8 @@ const FullPageStatistics = (() => {
   const LIST_GAP = 12;
   const READOUT_GAP = 14;
   const EDGE = 8;
+  // The other sites' bar's narrowest target (statistics.css, .bar.other::before).
+  const OTHER_TARGET = 24;
 
   let view = 'by-website';
   let period = '7-days';
@@ -189,7 +191,6 @@ const FullPageStatistics = (() => {
       openOthers();
       pinned = true;
     });
-    bar.addEventListener('keydown', escapeCloses);
     return make('li', { className: 'rank-row other' },
       make('span', { className: 'nm other', textContent: name }),
       make('div', { className: 'track' }, bar, make('span', { className: 'val', textContent: String(other.count) })));
@@ -257,6 +258,7 @@ const FullPageStatistics = (() => {
     hideReadout();
     otherBar.classList.add('hover');
     otherBar.setAttribute('aria-expanded', 'true');
+    document.addEventListener('keydown', escapeCloses);
     placeOthers();
   }
 
@@ -265,6 +267,7 @@ const FullPageStatistics = (() => {
     clearTimeout(leaveTimer);
     leaveTimer = null;
     pinned = false;
+    document.removeEventListener('keydown', escapeCloses);
     if (!dialog.open) return;
     const inList = dialog.contains(document.activeElement);
     quietly(() => {
@@ -275,15 +278,16 @@ const FullPageStatistics = (() => {
     otherBar?.setAttribute('aria-expanded', 'false');
   }
 
-  // Beside the bar's end, its bottom level with the bar's, inside the chart area across and
-  // inside the card up and down.
+  // Beside the bar's end (or its target's, when the bar is narrower), its bottom level with
+  // the bar's, inside the chart area across and inside the card up and down.
   function placeOthers() {
     if (!otherBar) return;
     const area = chart.getBoundingClientRect();
     const box = card.getBoundingClientRect();
     const bar = otherBar.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = dialog;
-    const left = Math.max(0, Math.min(bar.right - area.left + LIST_GAP, area.width - width));
+    const end = Math.max(bar.right, bar.left + OTHER_TARGET);
+    const left = Math.max(0, Math.min(end - area.left + LIST_GAP, area.width - width));
     const top = Math.max(box.top + EDGE - area.top, Math.min(bar.bottom - area.top - height, box.bottom - EDGE - area.top - height));
     dialog.style.left = `${left}px`;
     dialog.style.top = `${top}px`;
@@ -306,7 +310,8 @@ const FullPageStatistics = (() => {
     closeOthers();
   }
 
-  // A non-modal dialog has no Escape of its own.
+  // A non-modal dialog has no Escape of its own: while the list is open, Escape closes it
+  // wherever focus is (it may have been opened by pointing, focus left elsewhere).
   function escapeCloses(event) {
     if (event.key !== 'Escape' || !dialog.open) return;
     event.preventDefault();
@@ -316,7 +321,6 @@ const FullPageStatistics = (() => {
   dialog.addEventListener('pointerenter', () => clearTimeout(leaveTimer));
   dialog.addEventListener('pointerleave', closeSoon);
   dialog.addEventListener('focusout', focusLeft);
-  dialog.addEventListener('keydown', escapeCloses);
   $('otherSitesClose').addEventListener('click', closeOthers);
   // A press outside the bar and the list closes it.
   document.addEventListener('pointerdown', (event) => {
