@@ -214,6 +214,32 @@ test('settings-kinds-not-saved: a kind that cannot be stored says so and goes ba
   assert.equal((await prefs()).mode, 'simple');
 });
 
+test('settings-kinds-quick: two kinds clicked back to back are both stored, even when the switches are drawn again before the second one is written', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/cookie-kinds');
+  await page.click('#kindsOpen');
+  // The page's writes wait until the test lets them go, so the second click's write waits
+  // behind the first, as on a slow store.
+  await page.evaluate(() => {
+    const set = chrome.storage.sync.set.bind(chrome.storage.sync);
+    const held = new Promise((resolve) => { window.testLetWritesGo = resolve; });
+    chrome.storage.sync.set = (items) => held.then(() => set(items));
+  });
+  await page.click('#kindsList input[data-kind="analytics"]');
+  await page.click('#kindsList input[data-kind="tracking"]');
+  // The switches are drawn from what is stored before the writes land, as the first save's
+  // drawing or a change followed from elsewhere draws them.
+  await page.evaluate(() => FullPageSettings.render());
+  await page.evaluate(() => window.testLetWritesGo());
+  await until('both writes are done', async () => (await page.textContent('#kindsList .kind-row[data-kind="tracking"] .saved')) === 'Saved');
+  const { mode, categories } = await prefs();
+  assert.equal(mode, 'advanced');
+  assert.deepEqual([categories.analytics, categories.tracking], [true, true], 'both clicks are stored');
+  await page.waitForFunction(() => document.querySelector('#kindsList input[data-kind="analytics"]').checked
+    && document.querySelector('#kindsList input[data-kind="tracking"]').checked);
+});
+
 test("settings-parts: the six parts are listed under Settings; opening Settings marks the first and leaves the address alone; a chosen part is marked and scrolled as near the top of the card as it can go; the person's scrolling marks the part in view, and the last one at the card's end; reload and Back keep it", { timeout: 60000 }, async (t) => {
   const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings');
   await page.setViewportSize({ width: 1280, height: 650 });

@@ -76,8 +76,12 @@ const FullPageSettings = (() => {
     input.dataset.kind = id;
     input.setAttribute('aria-labelledby', `fp-kind-label-${id}`);
     input.setAttribute('aria-describedby', locked ? `fp-kind-desc-${id} fp-kind-tag-${id}` : `fp-kind-desc-${id}`);
-    input.addEventListener('change', () => save(document.getElementById(`fp-kind-saved-${id}`),
-      (prefs) => CookieJarKinds.withKind(prefs, id, input.checked)));
+    // The value is taken at the click: a drawing before the write runs (the previous save's,
+    // or a change followed from elsewhere) may set the switch back to what is stored.
+    input.addEventListener('change', () => {
+      const keep = input.checked;
+      save(document.getElementById(`fp-kind-saved-${id}`), (prefs) => CookieJarKinds.withKind(prefs, id, keep));
+    });
     const saved = make('span', { className: 'saved', id: `fp-kind-saved-${id}` });
     saved.setAttribute('role', 'status');
     const row = make('div', { className: 'set kind-row' },
