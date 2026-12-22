@@ -37,15 +37,9 @@ let shownSheetNotes = ''; // the answered notes in the Something broken? sheet (
 const inactiveRows = new Set(); // the rows that change nothing now (CookieJarRows.rowsActive)
 const rowStates = {}; // what each row's switch shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf)
 // This popup session's token: when it opened, by the popup's clock. Every GET_SITE_STATUS
-// carries it, so the worker keeps offering Keep paused to the session that first showed an
-// automatic pause, in its later replies too, and to no later session
-// (task-16-round-1-findings I1).
+// carries it, and the worker counts an automatic pause as shown to the session that first
+// showed it (task-16-round-1-findings I1).
 const SESSION = Date.now();
-// The reasons whose Keep paused the person clicked in this session: their notice stays
-// closed while their pause lasts, though the worker still offers it to this session. A
-// status without the reason (the pause ended) forgets it, so a new pause for the same
-// reason is a new notice (render).
-const keptPaused = new Set();
 
 // What the popup says when the worker sends no answer (undefined) to a change.
 const NO_REPLY = 'Cookie Jar did not respond. Try again.';
@@ -202,31 +196,25 @@ async function changeRow(id, checked) {
 }
 
 // ── Status line ────────────────────────────────────────
-// What Keep paused gives: it writes nothing, and says nothing.
+// What an action gives that writes nothing and says nothing (Choose again, which asks its
+// own question).
 const QUIET = CookieJarActions.QUIET;
 
 // The status actions, by name; reason is the reason of the row the button is on. Each
 // resolves true when it did what it says, false when it did not (a write that failed, or
-// a message refused or unanswered), or QUIET (runAction says which, and renders). The
-// messages are the shared module's (utils/status-actions.js); Keep paused is the popup's.
-const ACTIONS = {
-  ...CookieJarActions.create({
-    send: bg,
-    tabId: () => tabId,
-    status: () => status,
-    save: saved,
-    ask: CookieJarAsk.ask,
-    // Choose again closes the "Something broken?" sheet before its question.
-    beforeAsk: () => { if (byId('brokenSheet').open) byId('brokenSheet').close(); },
-  }),
-  // Leaves the automatic pause as it is, and closes its notice (PC14) for the rest of this
-  // popup session (keptPaused). A popup opened later offers no Keep paused: the status that
-  // first showed the pause stamped it shown (the worker's shownOf).
-  'keep-paused': (reason) => {
-    keptPaused.add(reason);
-    return QUIET;
-  },
-};
+// a message refused or unanswered), or QUIET (runAction says which, and renders). They
+// are the shared module's (utils/status-actions.js). The worker's Keep paused has none
+// here, so it gets no button: an automatic pause stays paused with no click, and its row
+// offers Turn back on alone (2026-12-22, the owner's request).
+const ACTIONS = CookieJarActions.create({
+  send: bg,
+  tabId: () => tabId,
+  status: () => status,
+  save: saved,
+  ask: CookieJarAsk.ask,
+  // Choose again closes the "Something broken?" sheet before its question.
+  beforeAsk: () => { if (byId('brokenSheet').open) byId('brokenSheet').close(); },
+});
 
 // Runs a status action. Done, it says so, and what still applies after it (G6:
 // CookieJarStatus.remainingAfter, from the status its button was on); not done, that the
@@ -275,8 +263,8 @@ function keepFocus(reason) {
   if (!next.classList.contains('hidden')) next.focus();
 }
 
-// Whether a status action gets a button: "Something broken?" is the one link on the
-// right, and an action the popup has no handler for gets none (its reason's text shows).
+// Whether a status action gets a button: "Something broken?" is its own link, beside
+// Snooze, and an action the popup has no handler for gets none (its reason's text shows).
 const hasButton = (action) => action !== 'something-broken' && Object.hasOwn(ACTIONS, action);
 
 // ── A site's name in the status row and its note (spec 5.1) ──────────
@@ -314,7 +302,7 @@ function fitSite(site, incognito) {
 // What the status area shows now (CookieJarStatusView.forPopup).
 function statusView() {
   return CookieJarStatusView.forPopup(status, {
-    keptPaused, handles: hasButton, now: Date.now(), shorten: (site) => fitSite(site, status.incognito),
+    handles: hasButton, now: Date.now(), shorten: (site) => fitSite(site, status.incognito),
   });
 }
 
@@ -346,10 +334,6 @@ function noteRow(note, id, text = CookieJarStatus.noteText(note), fullText = tex
   return row;
 }
 
-// The actions that show as their row's main button: "Keep paused", which keeps the site
-// working (spec 5.8; task-16-rulings-1, 1). The others keep the secondary look.
-const MAIN_ACTIONS = new Set(['keep-paused']);
-
 // More on a regular tab: the full page's This site view, where every line and button of the
 // site is. It opens in front, or behind the tab while a call or full screen has it (the
 // popup says so). On an incognito tab, More opens the same view in the popup (openSiteSheet).
@@ -361,13 +345,11 @@ async function openFullPage(extra = {}) {
 
 // The status area (CookieJarStatusView.forPopup, spec 5.1): one row (the dot, the top
 // reason's text, at most two of its buttons, and More when the popup leaves out anything
-// about the site) and at most one note. "Something broken?" is the one link at the line's
-// top right, in every state: it follows the row in the markup, so focus meets it after the
-// row's own buttons, and the row's text wraps around the hidden twin of it that floats right
-// at the start of the body. It stays in place while the row is replaced, so focus on it
-// stays and it is not announced again. The row is replaced only when what it shows changes;
-// focus on one of its buttons (More included) goes back to the same button, else to the
-// first, else to "Something broken?". The row is in a live region.
+// about the site) and at most one note; the row's text takes the line's whole width.
+// "Something broken?" shows in every state, on the jar's last line beside Snooze, out of
+// the live region, so it is never replaced or announced again. The row is replaced only
+// when what it shows changes; focus on one of its buttons (More included) goes back to the
+// same button, else to the first, else to "Something broken?". The row is in a live region.
 function renderStatus() {
   const view = statusView();
   const { note, ...rowView } = view;
@@ -378,7 +360,7 @@ function renderStatus() {
   if (rowKey !== shownRow) {
     shownRow = rowKey;
     const focused = document.activeElement;
-    if (focused && focused !== broken && list.contains(focused) && focused.dataset.action) {
+    if (focused && list.contains(focused) && focused.dataset.action) {
       focusWas = { reason: focused.closest('.status-row')?.dataset.reason, action: focused.dataset.action };
     }
     // Each button is described by the row's text: the row says what it turns back on; the
@@ -386,8 +368,7 @@ function renderStatus() {
     const text = shortenedText('status-text-0', 'status-full-0', view.text, view.fullText);
     text.nodes[0].className = 'status-text';
     const buttons = view.actions.map((action) => {
-      const className = MAIN_ACTIONS.has(action) ? 'status-action status-action--main' : 'status-action';
-      const button = make('button', { type: 'button', className, textContent: CookieJarStatus.popupActionLabel(action) });
+      const button = make('button', { type: 'button', className: 'status-action', textContent: CookieJarStatus.popupActionLabel(action) });
       button.dataset.action = action;
       button.setAttribute('aria-describedby', text.describedBy);
       button.addEventListener('click', () => runAction(action, view.reason));
@@ -402,12 +383,9 @@ function renderStatus() {
     }
     const dot = make('span', { className: `status-dot status-dot--${view.mode}` });
     dot.setAttribute('aria-hidden', 'true');
-    const space = make('span', { className: 'status-broken-space', textContent: CookieJarStatus.actionLabel('something-broken') });
-    space.setAttribute('aria-hidden', 'true');
-    const row = make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' }, space, ...text.nodes, ...buttons));
+    const row = make('div', { className: 'status-row' }, dot, make('span', { className: 'status-body' }, ...text.nodes, ...buttons));
     row.dataset.reason = view.reason;
-    for (const child of [...list.children]) if (child !== broken) child.remove();
-    broken.before(row);
+    list.replaceChildren(row);
   }
   broken.classList.remove('hidden');
   if (focusWas) {
@@ -484,7 +462,6 @@ async function render() {
     return;
   }
   status = next;
-  for (const reason of keptPaused) if (!next.reasons.some((r) => r.reason === reason)) keptPaused.delete(reason);
   renderStatus();
   renderPause();
   renderSiteSheet();
@@ -718,9 +695,9 @@ snoozeMenu.addEventListener('click', (event) => {
 });
 
 // Focus that leaves the menu and its button closes the menu: focusin on another control
-// (a click, or Shift+Tab past the button), or Tab, which moves on past the button. Nothing
-// in the popup follows the button, so that Tab leaves the page and no focusin comes; the
-// menu closes first, which gives focus back to the button, so none stays in it.
+// (a click, or Shift+Tab past the button), or Tab, which moves on past the button. The menu
+// closes before that Tab moves focus, which gives focus back to the button, so the Tab goes
+// on from there to "Something broken?" and none stays in the menu.
 document.addEventListener('focusin', (event) => {
   if (snoozeMenu.matches(':popover-open') && !snoozeMenu.contains(event.target) && event.target !== snoozeBtn) {
     snoozeMenu.hidePopover();

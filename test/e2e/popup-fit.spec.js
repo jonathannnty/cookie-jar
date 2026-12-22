@@ -178,7 +178,7 @@ const measure = ([want, STUBBED]) => (async () => {
     const found = [];
     const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (!node.textContent.trim() || node.parentElement.closest('.status-broken-space, .sr-only, button')) continue;
+      if (!node.textContent.trim() || node.parentElement.closest('.sr-only, button')) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       found.push(...range.getClientRects());
@@ -194,7 +194,8 @@ const measure = ([want, STUBBED]) => (async () => {
   const note = document.querySelector('#statusNotes .status-note');
   const row = document.querySelector('#statusRows .status-row');
   const broken = document.getElementById('btnBroken');
-  const twin = row.querySelector('.status-broken-space');
+  const middle = (el) => (box(el).top + box(el).bottom) / 2;
+  const shownNotice = [...document.querySelectorAll('.notice')].find((n) => !n.classList.contains('hidden'));
   const view = statusView();
   const settingsTexts = [...CookieJarStatus.SETTINGS_REASONS].flatMap((reason) => [true, false]
     .map((others) => CookieJarStatus.text(reason, { site: status.site, others })));
@@ -210,10 +211,14 @@ const measure = ([want, STUBBED]) => (async () => {
     sideways: body.scrollWidth - body.clientWidth,
     dot: box(row.querySelector('.status-dot')).left,
     broken: box(broken).right,
+    brokenShown: !broken.classList.contains('hidden') && broken.getClientRects().length > 0,
+    brokenInStatus: document.getElementById('statusLine').contains(broken),
+    brokenMiddle: middle(broken),
+    snoozeMiddle: middle(document.getElementById('btnSnooze')),
+    brokenLeft: box(broken).left,
+    snoozeRight: box(document.getElementById('btnSnooze')).right,
     brokenTop: box(broken).top,
-    rowTop: box(row).top,
-    brokenWidth: box(broken).width,
-    twinWidth: twin ? box(twin).width : null,
+    noticeBottom: shownNotice ? box(shownNotice).bottom : null,
     snooze: box(document.getElementById('btnSnooze')).left,
     statusLines: linesOf(row),
     noteLines: note ? linesOf(note) : 0,
@@ -249,20 +254,25 @@ function check(m, c, state) {
     // rows, their looks and Snooze's place do not apply while it shows.
     if (m.notice?.id !== state.notice) problems.push(`shows notice ${m.notice?.id}, wanted ${state.notice}`);
     if (m.rowsShown || m.snoozeShown) problems.push('the rows or Snooze show beside the notice');
+    // "Something broken?" stays, on the jar's last line, under the notice.
+    if (m.noticeBottom !== null && m.brokenTop < m.noticeBottom - 0.5) problems.push(`Something broken? top ${m.brokenTop}, above the notice's bottom ${m.noticeBottom}`);
   } else {
     if (m.notice) problems.push(`notice ${m.notice.id} shows`);
     m.gaps.forEach((gap, i) => { if (gap < 8) problems.push(`rows ${i + 1} and ${i + 2} are ${gap} px apart`); });
     near(m.snooze, 44, 'Snooze left');
+    // "Something broken?" is on Snooze's line (2026-12-22, the owner's request): their
+    // middles level, it right of Snooze.
+    near(m.brokenMiddle, m.snoozeMiddle, 'Something broken? middle vs Snooze');
+    if (m.brokenLeft <= m.snoozeRight) problems.push(`Something broken? starts at ${m.brokenLeft}, Snooze ends at ${m.snoozeRight}`);
     if (JSON.stringify(m.inactive) !== JSON.stringify(state.inactive ? [false, true, true] : [false, false, false])) problems.push(`rows inactive: ${m.inactive}`);
     if (state.inactive) m.heights.forEach((h, i) => { if (Math.abs(h - m.heights[0]) > 0.5) problems.push(`row ${i + 1} is ${h} px, the banners row ${m.heights[0]}`); });
   }
   if (m.past.length) problems.push(`passes x = 330: ${m.past.join(', ')}`);
   if (m.sideways > 0) problems.push(`scrolls sideways ${m.sideways} px`);
   near(m.dot, 44, 'dot left');
+  if (!m.brokenShown) problems.push('Something broken? does not show');
+  if (m.brokenInStatus) problems.push('Something broken? is on the status line');
   near(m.broken, 330, 'Something broken? right');
-  near(m.brokenTop, m.rowTop, 'Something broken? top vs the first line');
-  if (m.twinWidth === null) problems.push('no hidden twin');
-  else near(m.twinWidth, m.brokenWidth, 'twin width vs Something broken?');
   if (m.statusLines > 2) problems.push(`status takes ${m.statusLines} lines`);
   if (m.noteLines > 2) problems.push(`note takes ${m.noteLines} lines`);
   if (m.text !== m.view.text) problems.push(`shows "${m.text}", forPopup says "${m.view.text}"`);

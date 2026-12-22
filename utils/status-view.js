@@ -10,24 +10,27 @@ const CookieJarStatusView = (() => {
   // Never a button in the popup: Something broken? is its own link, and Clear and reload
   // signs people out, so it waits for its warning in the This site view.
   const NEVER_BUTTONS = new Set(['something-broken', 'clear-and-reload']);
+  // Never offered on either page, so never a button and never a reason for More: Something
+  // broken? is its own link, and Keep paused, which the worker still offers on an automatic
+  // pause, would only leave the pause as it is: no click keeps it so (2026-12-22, the
+  // owner's request), and the row offers Turn back on alone.
+  const NOT_OFFERED = new Set(['keep-paused', 'something-broken']);
 
-  // status: the worker's reply. opts: {keptPaused: Set of reasons whose Keep paused was
-  // clicked, handles(action): can this page run it, now, shorten(site): the form of a site
-  // the text and the note draw (the popup's fitSite; CookieJarStatus.shortSite by default)}.
-  function forPopup(status, { keptPaused, handles, now, shorten = S.shortSite }) {
+  // status: the worker's reply. opts: {handles(action): can this page run it, now,
+  // shorten(site): the form of a site the text and the note draw (the popup's fitSite;
+  // CookieJarStatus.shortSite by default)}.
+  function forPopup(status, { handles, now, shorten = S.shortSite }) {
     const site = status.site;
     const shown = status.reasons.filter((r) => !S.SETTINGS_REASONS.has(r.reason));
     const first = shown[0];
     const reason = first ? first.reason : 'active';
     const ctx = { incognito: status.incognito, until: first ? first.until : null, now };
 
-    // The reason's actions this page can run; a clicked Keep paused is gone.
+    // The reason's actions this page can run.
     const offered = status.actions
-      .filter((a) => a.reason === reason && a.action !== 'something-broken' && handles(a.action)
-        && !(a.action === 'keep-paused' && keptPaused.has(reason)))
+      .filter((a) => a.reason === reason && !NOT_OFFERED.has(a.action) && handles(a.action))
       .map((a) => a.action);
     const actions = offered.filter((a) => !NEVER_BUTTONS.has(a));
-    actions.sort((a, b) => (b === 'keep-paused') - (a === 'keep-paused'));
     const buttons = actions.slice(0, MAX_BUTTONS);
 
     const withText = status.notes.filter((n) => S.noteText(n));
@@ -50,10 +53,6 @@ const CookieJarStatusView = (() => {
     'banners-off-by-you': { text: 'Banners left to you on all sites', action: 'banners-on' },
     'cookies-off-by-you': { text: 'Trackers are not deleted on any site (your settings)', action: 'turn-on' },
   };
-  // Never in the full page's reason rows either: Keep paused is the popup's, and Something
-  // broken? is its own link.
-  const NOT_IN_ROWS = new Set(['keep-paused', 'something-broken']);
-
   // What the full page's This site view lists (spec 5.4): every reason in its full words with
   // all its buttons, the settings lines, and every note. status: the worker's reply, or null
   // when there is none. settingsReasons: CookieJarPolicy.settingsReasons(prefs). opts:
@@ -72,7 +71,7 @@ const CookieJarStatusView = (() => {
     const offered = [];
     const reasons = shown.map((r) => {
       const actions = statusActions
-        .filter((a) => a.reason === r.reason && !NOT_IN_ROWS.has(a.action) && handles(a.action)
+        .filter((a) => a.reason === r.reason && !NOT_OFFERED.has(a.action) && handles(a.action)
           // A button that would do what one on a row above does shows only there.
           && !offered.some((o) => o.action === a.action && S.remainingAfter(o, [r]).length === 0))
         .map((a) => a.action);

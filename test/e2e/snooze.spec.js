@@ -276,7 +276,7 @@ test('snooze-menu: the keyboard opens the menu and moves through it; focus goes 
   await menuOpen(true);
   await press('Tab');
   await menuOpen(false);
-  assert.notEqual(await focused(), 'the button', 'focus moved on');
+  assert.equal(await popup.evaluate(() => document.activeElement.id), 'btnBroken', 'focus moved on to "Something broken?", beside Snooze');
 
   // A click opens it with focus left on the button; a second click closes it.
   await popup.click('#btnSnooze');
@@ -285,13 +285,12 @@ test('snooze-menu: the keyboard opens the menu and moves through it; focus goes 
   await popup.click('#btnSnooze');
   await menuOpen(false);
 
-  // Tab from the button closes the open menu too. Nothing in the popup follows the button,
-  // so focus leaves the page, and the menu does not stay open behind it.
+  // Tab from the button closes the open menu too, and goes on to "Something broken?".
   await popup.click('#btnSnooze');
   await menuOpen(true);
   await press('Tab');
   await menuOpen(false);
-  assert.notEqual(await focused(), 'the button', 'focus moved on');
+  assert.equal(await popup.evaluate(() => document.activeElement.id), 'btnBroken', 'focus moved on to "Something broken?", beside Snooze');
   assert.deepEqual(errorsOf.get(popup), []);
 });
 

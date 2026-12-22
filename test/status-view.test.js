@@ -19,13 +19,14 @@ const status = (reasons, extra = {}) => ({
   actions: reasons.flatMap((reason) => P.ACTIONS[reason].map((action) => ({ reason, action }))),
   ...extra,
 });
-const view = (s, o = {}) => V.forPopup(s, { keptPaused: new Set(), handles: () => true, now: NOW, ...o });
+const view = (s, o = {}) => V.forPopup(s, { handles: () => true, now: NOW, ...o });
 const answered = { kind: 'answered', at: new Date(2026, 11, 12, 9, 0).getTime(), platform: 'x', action: 'choose-again' };
 
-test('forPopup: the first reason that is not a setting shows, with at most two buttons, main first, and More for the one left out', () => {
+test('forPopup: the first reason that is not a setting shows, with at most two buttons, and More for the one left out', () => {
   const v = view(status(['auto-redirect-loop']));
   assert.equal(v.reason, 'auto-redirect-loop');
-  assert.deepEqual(Array.from(v.actions), ['keep-paused', 'turn-back-on']);
+  // Turn back on alone: Keep paused is never offered, and Clear and reload waits for More.
+  assert.deepEqual(Array.from(v.actions), ['turn-back-on']);
   assert.equal(v.text, 'Paused here: site kept redirecting');
   assert.equal(v.more, true);
   assert.equal(v.mode, 'paused');
@@ -63,8 +64,12 @@ test('forPopup: another reason, a second note, or an action left out shows More'
   assert.equal(v.more, false);
 });
 
-test('forPopup: Keep paused, once clicked, goes and does not count toward More', () => {
-  const v = view(status(['auto-reloads']), { keptPaused: new Set(['auto-reloads']) });
+// 2026-12-22, the owner's request: an automatic pause shows one button. Keep paused, which
+// the worker still offers, is never a button and never counts toward More.
+test('forPopup: an automatic pause for reloads offers Turn back on alone, and no More', () => {
+  const s = status(['auto-reloads']);
+  assert.deepEqual(s.actions.map((a) => a.action), ['keep-paused', 'turn-back-on'], 'the worker offers Keep paused');
+  const v = view(s);
   assert.deepEqual(Array.from(v.actions), ['turn-back-on']);
   assert.equal(v.more, false);
 });
@@ -78,7 +83,7 @@ test('forPopup: Something broken? and an action the page cannot run are never bu
   assert.equal(noReload.more, false);
   // Turn back on cannot run: it is no button and no More. Clear and reload is never a button, but it counts.
   const some = view(status(['auto-redirect-loop']), { handles: (a) => a !== 'turn-back-on' });
-  assert.deepEqual(Array.from(some.actions), ['keep-paused']);
+  assert.deepEqual(Array.from(some.actions), []);
   assert.equal(some.more, true);
 });
 
@@ -91,7 +96,7 @@ test('forPopup: for every pair of reasons, the first that is not a setting shows
       const first = SETTINGS.includes(a) ? b : a;
       const expected = SETTINGS.includes(first) ? 'active' : first;
       assert.equal(v.reason, expected, `${a} + ${b}`);
-      const all = Array.from(P.ACTIONS[expected]).filter((x) => x !== 'something-broken');
+      const all = Array.from(P.ACTIONS[expected]).filter((x) => x !== 'something-broken' && x !== 'keep-paused');
       const want = all.filter((x) => x !== 'clear-and-reload');
       assert.deepEqual(Array.from(v.actions), want.slice(0, 2), `${a} + ${b}`);
       const otherNonSetting = !SETTINGS.includes(a) && !SETTINGS.includes(b);

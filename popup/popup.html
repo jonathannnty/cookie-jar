@@ -53,31 +53,14 @@
 
   <!-- ══ Jar body: what Cookie Jar does on this tab, then the rows that act on all sites ══ -->
   <div class="widget-body" id="widgetBody">
-    <!-- Status line: one row per reason, from GET_SITE_STATUS. "Something broken?" sits
-         on the right of the first row: popup.js puts it after that row, so focus meets
-         it where it shows. -->
+    <!-- Status line: one row per reason, from GET_SITE_STATUS. -->
     <div class="status-line" id="statusLine" aria-live="polite">
-      <div class="status-rows" id="statusRows">
-        <button type="button" class="status-link hidden" id="btnBroken"></button>
-      </div>
+      <div class="status-rows" id="statusRows"></div>
     </div>
     <div class="status-notes" id="statusNotes"></div>
 
     <!-- The three rows (CookieJarRows.ROWS), rendered by popup.js -->
     <div class="toggle-list" id="rows"></div>
-
-    <!-- The fourth row: Snooze, in every tab of this Chrome profile. Its menu sits right
-         after its button; popup.js places it, shows the snooze's end on the button, and
-         labels Resume now. -->
-    <div class="snooze-row" id="snoozeRow">
-      <button type="button" class="snooze-btn" id="btnSnooze" aria-haspopup="menu" aria-expanded="false" popovertarget="snoozeMenu">Snooze…</button>
-      <div class="snooze-menu" id="snoozeMenu" popover="auto" role="menu" aria-labelledby="btnSnooze">
-        <button type="button" role="menuitem" tabindex="-1" data-choice="1h">1 hour</button>
-        <button type="button" role="menuitem" tabindex="-1" data-choice="3h">3 hours</button>
-        <button type="button" role="menuitem" tabindex="-1" data-choice="tomorrow">Until tomorrow</button>
-        <button type="button" role="menuitem" tabindex="-1" class="snooze-resume hidden" id="snoozeResume"></button>
-      </div>
-    </div>
 
     <!-- First open: in place of the rows until "Got it" -->
     <section class="notice hidden" id="firstOpen" aria-labelledby="firstOpenTitle">
@@ -91,6 +74,26 @@
       <p class="notice-text">Auto-reject is off, so cookie banners now stay visible. Cookie Jar no longer hides them.</p>
       <button type="button" class="btn btn-save" id="btnNoticeOk">OK</button>
     </section>
+
+    <!-- The jar's last line, under the rows (or a notice): Snooze on the left and
+         "Something broken?" on the right. It comes last in the markup, so focus meets
+         Snooze, then "Something broken?", as they show. A notice hides Snooze, never
+         "Something broken?" (popup.js's renderNotices). -->
+    <div class="popup-foot">
+      <!-- The fourth row: Snooze, in every tab of this Chrome profile. Its menu sits right
+           after its button; popup.js places it, shows the snooze's end on the button, and
+           labels Resume now. -->
+      <div class="snooze-row" id="snoozeRow">
+        <button type="button" class="snooze-btn" id="btnSnooze" aria-haspopup="menu" aria-expanded="false" popovertarget="snoozeMenu">Snooze…</button>
+        <div class="snooze-menu" id="snoozeMenu" popover="auto" role="menu" aria-labelledby="btnSnooze">
+          <button type="button" role="menuitem" tabindex="-1" data-choice="1h">1 hour</button>
+          <button type="button" role="menuitem" tabindex="-1" data-choice="3h">3 hours</button>
+          <button type="button" role="menuitem" tabindex="-1" data-choice="tomorrow">Until tomorrow</button>
+          <button type="button" role="menuitem" tabindex="-1" class="snooze-resume hidden" id="snoozeResume"></button>
+        </div>
+      </div>
+      <button type="button" class="status-link hidden" id="btnBroken"></button>
+    </div>
   </div><!-- .widget-body -->
 
   <!-- ══ "Something broken?" sheet (non-modal; the old settings overlay's look) ══ -->
