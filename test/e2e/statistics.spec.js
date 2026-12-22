@@ -183,6 +183,69 @@ test('stats-sizes: at 1280×650 the rows share the card: about 27 px with 11 row
   assert.ok((await rowsOf(page)).every((r) => Math.abs(r.height - 31) <= 4));
 });
 
+// The last element matching selector in the Statistics card, once each scroller in the card
+// that holds it (the rows', the card's under its views) is scrolled to its end, the inner
+// one first, as the person scrolls: its text, whether it is inside the card and inside each
+// of those scrollers, whether the card ends inside the window, and whether the page itself
+// has scrolled (it never may: html and body hide their overflow).
+const lastReached = (page, selector) => page.evaluate((sel) => {
+  const card = document.getElementById('card-statistics');
+  const all = card.querySelectorAll(sel);
+  const el = all[all.length - 1];
+  const scrollers = [];
+  for (let up = el.parentElement; up !== card; up = up.parentElement) {
+    if (['auto', 'scroll'].includes(getComputedStyle(up).overflowY)) scrollers.push(up);
+  }
+  for (const scroller of scrollers) scroller.scrollTop = scroller.scrollHeight;
+  const inside = (a, b) => a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
+  const r = el.getBoundingClientRect();
+  const c = card.getBoundingClientRect();
+  return {
+    text: el.textContent,
+    inCard: inside(r, c),
+    inScroller: scrollers.every((scroller) => inside(r, scroller.getBoundingClientRect())),
+    cardInWindow: c.top >= 0 && c.bottom <= innerHeight + 0.5,
+    pageScrolled: document.documentElement.scrollTop + document.body.scrollTop > 0,
+  };
+}, selector);
+
+test('stats-short-window: in a short window and at 200% zoom the rows stay inside the card and the last one can be reached', { timeout: 90000 }, async (t) => {
+  await seedStats({ sites: sites23, days: { 1: { tracking: 40, analytics: 20, unknown: 9, advertising: 5, functional: 3, 'third-party': 1 } } });
+  const page = await openFull(t, '', '#statistics');
+  const reachedAll = { inCard: true, inScroller: true, cardInWindow: true, pageScrolled: false };
+  for (const [width, height] of [[1280, 500], [640, 360]]) {
+    const size = `${width}×${height}`;
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => { location.hash = '#statistics/by-website'; });
+    await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+    const last = await lastReached(page, '#statsRank > li');
+    assert.deepEqual(last, { text: last.text, ...reachedAll }, `${size}: By website's last row`);
+    assert.match(last.text, /^13 other sites/, size);
+    // The other sites' list, opened from its bar there, is inside the card and the window.
+    await page.locator('#statsRank .other .bar').focus();
+    await page.waitForFunction(() => document.getElementById('otherSites').open);
+    assert.equal(await page.evaluate(() => {
+      const r = document.getElementById('otherSites').getBoundingClientRect();
+      const c = document.getElementById('card-statistics').getBoundingClientRect();
+      return r.top >= c.top - 0.5 && r.bottom <= c.bottom + 0.5 && r.left >= c.left - 0.5 && r.right <= c.right + 0.5 && r.bottom <= innerHeight;
+    }), true, `${size}: the other sites' list is inside the card`);
+    await page.keyboard.press('Escape');
+    // Over time's chart, then its table's last row; Breakdown's last kind.
+    await page.click('#statsViews [data-view="over-time"]');
+    await page.waitForFunction(() => document.querySelectorAll('#statsLine .pt').length === 7);
+    const line = await lastReached(page, '#statsLine');
+    assert.deepEqual(line, { text: line.text, ...reachedAll }, `${size}: Over time's chart`);
+    await page.click('#statsTableToggle');
+    const row = await lastReached(page, '#statsTable tbody tr');
+    assert.deepEqual(row, { text: row.text, ...reachedAll }, `${size}: the table's last row`);
+    await page.click('#statsTableToggle');
+    await page.click('#statsViews [data-view="breakdown"]');
+    await page.waitForFunction(() => document.querySelectorAll('#statsKinds > li').length === 6);
+    const kind = await lastReached(page, '#statsKinds > li');
+    assert.deepEqual(kind, { text: kind.text, ...reachedAll }, `${size}: Breakdown's last kind`);
+  }
+});
+
 test('stats-address: the view and period are in the address; Over time and Breakdown share the period; By website has none', { timeout: 60000 }, async (t) => {
   const page = await openFull(t, '', '#statistics/over-time/30-days');
   const pressed = (group) => page.locator(`${group} [aria-pressed="true"]`).evaluate((el) => el.dataset.view ?? el.dataset.period);

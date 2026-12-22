@@ -1484,6 +1484,21 @@ test("home-boxes: Today's counts, read again when the page is shown again; the t
   assert.match(new URL(page.url()).hash, /^#statistics/);
 });
 
+test("home-mixed: a switch whose kinds disagree says Mixed in a neutral chip, neither On's green nor Off's", { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  const defaults = await defaultPrefs();
+  await writeSync({ preferences: { ...defaults, mode: 'advanced', categories: { ...defaults.categories, analytics: true } } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  const chip = page.locator('#homeEvery .sw-row[data-row="trackers"] .st');
+  await page.waitForFunction(() => document.querySelector('#homeEvery .sw-row[data-row="trackers"] .st').textContent === 'Mixed');
+  const look = (el) => { const s = getComputedStyle(el); return [s.backgroundColor, s.color]; };
+  const on = await page.locator('#homeEvery .sw-row[data-row="banners"] .st').evaluate(look);
+  const [mixed, classes] = await Promise.all([chip.evaluate(look), chip.evaluate((el) => [...el.classList])]);
+  assert.deepEqual(classes, ['st', 'mixed']);
+  assert.notDeepEqual(mixed, on, 'not the On green');
+  assert.notEqual(mixed[0], 'rgb(236, 201, 189)', "not Off's red");
+});
+
 // The tab's top frame reports a call, as content.js's LIVE_STATE does; it lasts 30 s with no
 // heartbeat (CJLive).
 const startCall = (tabId) => ctx.sw.evaluate(async (id) => {

@@ -36,7 +36,7 @@ const FullPageStatistics = (() => {
   const readout = $('readout');
   const dialog = $('otherSites');
   const list = $('otherSitesList');
-  const card = $('card-statistics');
+  const body = $('statsBody');
 
   const NOTHING_TODAY = 'No cookies blocked yet today.';
   const SEE_OVER_TIME = 'See Over time';
@@ -52,6 +52,8 @@ const FullPageStatistics = (() => {
   const EDGE = 8;
   // The other sites' bar's narrowest target (statistics.css, .bar.other::before).
   const OTHER_TARGET = 24;
+  // The least the list of the other sites is cut to, to fit a short card.
+  const LIST_MIN = 48;
 
   let view = 'by-website';
   let period = '7-days';
@@ -419,11 +421,16 @@ const FullPageStatistics = (() => {
   }
 
   // Beside the bar's end (or its target's, when the bar is narrower), its bottom level with
-  // the bar's, inside the chart area across and inside the card up and down.
+  // the bar's, inside the chart area across and, up and down, inside what the card shows
+  // under its views (.st-body, which scrolls in a short card). In a card too short for it
+  // (a short window, or 150-200% zoom), its list is cut to fit, and scrolls.
   function placeOthers() {
     if (!otherBar) return;
+    const box = body.getBoundingClientRect();
+    list.style.maxHeight = '';
+    const over = dialog.offsetHeight - (box.height - 2 * EDGE);
+    if (over > 0) list.style.maxHeight = `${Math.max(LIST_MIN, list.clientHeight - over)}px`;
     const area = chart.getBoundingClientRect();
-    const box = card.getBoundingClientRect();
     const bar = otherBar.getBoundingClientRect();
     const { offsetWidth: width, offsetHeight: height } = dialog;
     const end = Math.max(bar.right, bar.left + OTHER_TARGET);
@@ -458,6 +465,13 @@ const FullPageStatistics = (() => {
     closeOthers();
   }
 
+  // The rows scroll in a short chart area, and the card under its views in a short card: the
+  // open list follows its bar.
+  for (const scroller of [rank, body]) {
+    scroller.addEventListener('scroll', () => {
+      if (dialog.open) placeOthers();
+    }, { passive: true });
+  }
   dialog.addEventListener('pointerenter', () => clearTimeout(leaveTimer));
   dialog.addEventListener('pointerleave', closeSoon);
   dialog.addEventListener('focusout', focusLeft);

@@ -268,6 +268,7 @@ const FullPageHome = (() => {
       const st = row.querySelector('.st');
       st.textContent = STATES[state];
       st.classList.toggle('off', state === 'off');
+      st.classList.toggle('mixed', state === 'mixed');
       row.querySelector('.note').hidden = id === 'banners' || active[id];
     }
   }

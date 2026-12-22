@@ -6,25 +6,9 @@
    as the mockup spaces them, so the section card's gap goes. */
 #card-statistics { gap: 0; }
 
-/* The top row: the views on the left, "Download daily counts (CSV)" and what it says on
-   the right. */
+/* The top row: the views on the left (.seg, fullpage.css), "Download daily counts (CSV)"
+   and what it says on the right. */
 .st-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.seg:not([hidden]) { display: inline-flex; gap: 4px; background: rgba(91,74,56,.12); border-radius: 12px; padding: 4px; }
-.seg button {
-  padding: 6px 16px;
-  border: 0;
-  border-radius: 9px;
-  background: none;
-  font: inherit;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.3;
-  color: #5b4a38;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.seg button[aria-pressed="true"] { background: #6B5442; color: #F6E7D6; }
-.seg.small button { font-size: 15px; padding: 5px 13px; }
 .st-dl { display: flex; align-items: center; gap: 10px; }
 .dl {
   padding: 0;
@@ -54,14 +38,21 @@
 #statsSentence { font-size: 17px; font-weight: 400; color: #5c4636; }
 .when { font-size: 14px; color: #6b5442; padding-bottom: 6px; }
 
-/* The chart area: what is left of the card under the headline. The list of the other
-   sites is placed in it (statistics.js). */
-#statsChart { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+/* Under the views, the headline, the chart area and the note (.st-body): the chart area
+   takes what is left of the card. In a card too short to give the chart area 120 px (a
+   short window, or 150-200% zoom), the three scroll together under the views, so nothing
+   is cut off. The list of the other sites is placed in the chart area (statistics.js),
+   inside what .st-body shows. */
+.st-body { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #665747 transparent; }
+#statsChart { flex: 1 1 0; min-height: 120px; position: relative; display: flex; flex-direction: column; }
 
 /* Ranked bars: a name column of 150 px, then the bar and its count. In By website (.fill)
-   the rows share the chart area's height, 10 px apart, so the bars grow to fill it. */
+   the rows share the chart area's height, 10 px apart, so the bars grow to fill it. In a
+   chart area too short for them (a short window, or 150-200% zoom), each row keeps 24 px
+   and the rows scroll inside the chart area, the card's other parts staying put (spec 4.1);
+   the list of the other sites, beside the rows and not in them, is not cut by it. */
 .rank:not([hidden]) { display: grid; row-gap: 8px; list-style: none; }
-.rank.fill { grid-auto-rows: 1fr; row-gap: 10px; padding-bottom: 6px; flex: 1; min-height: 0; }
+.rank.fill { grid-auto-rows: minmax(24px, 1fr); row-gap: 10px; padding-bottom: 6px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #665747 transparent; }
 .rank-row { display: grid; grid-template-columns: 150px 1fr; column-gap: 12px; align-items: center; }
 .nm { text-align: right; font-size: 15px; color: #5c4636; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nm.other { font-weight: 600; color: #4A3018; }
