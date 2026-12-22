@@ -641,23 +641,7 @@ html, body {
 .fp-ask-buttons .btn-cancel { background: rgba(102,87,71,0.1); border: 1.5px solid rgba(102,87,71,0.25); color: #665747; font-weight: 500; }
 .fp-ask-buttons .btn-cancel:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
-/* ─── STATS PANEL ────────────────────────────── */
-.stats-panel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 38px;
-}
-
-.stats-card {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 14px 18px;
-}
-
+/* ─── THE COUNT ROW (Sites' rule count, until Task 13) ─ */
 .stats-header {
   display: flex;
   justify-content: space-between;
@@ -679,102 +663,6 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-}
-
-.stats-export-btn {
-  background: none;
-  border: none;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 5px 8px;
-  border-radius: 8px;
-  transition: background 0.12s;
-  flex-shrink: 0;
-}
-.stats-export-btn img {
-  width: clamp(14px, 1.3vw, 18px);
-  height: clamp(14px, 1.3vw, 18px);
-  display: block;
-  filter: drop-shadow(0 1px 1px rgba(102,87,71,0.3));
-}
-.stats-export-btn:hover { background: rgba(102,87,71,0.12); }
-
-.stats-controls {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.stats-type-btns,
-.stats-period-btns {
-  display: flex;
-  gap: 3px;
-  background: rgba(142, 114, 90, 0.1);
-  border-radius: 10px;
-  padding: 3px;
-}
-
-.stats-btn {
-  background: none;
-  border: none;
-  cursor: pointer;
-  font-family: 'Fredoka', 'Trebuchet MS', sans-serif;
-  font-size: clamp(11px, 1.05vw, 14px);
-  font-weight: 500;
-  color: #8e725a;
-  padding: 5px 11px;
-  border-radius: 8px;
-  transition: background 0.15s, color 0.15s;
-  line-height: 1;
-}
-.stats-btn.active {
-  background: #665747;
-  color: #f4d6be;
-}
-.stats-btn:not(.active):hover { background: rgba(102, 87, 71, 0.12); }
-
-.stats-chart-area {
-  flex: 1;
-  min-height: 180px;
-  display: flex;
-  flex-direction: column;
-  position: relative;
-}
-
-#statsCanvas {
-  width: 100%;
-  flex: 1;
-  min-height: 0;
-  display: block;
-}
-
-.stats-loading {
-  display: none;
-  position: absolute;
-  inset: 0;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
-.stats-loading.visible { display: flex; }
-.stats-spinner {
-  width: 36px;
-  height: 36px;
-  animation: chart-spin 0.85s linear infinite;
-}
-@keyframes chart-spin { to { transform: rotate(360deg); } }
-
-.stats-empty {
-  flex-shrink: 0;
-  padding: 6px 0 2px;
-  font-size: clamp(11px, 1.05vw, 13px);
-  color: #665747;
-  font-style: italic;
-  text-align: center;
-  pointer-events: none;
 }
 
 /* ─── CUSTOMIZE PANEL ────────────────────────── */

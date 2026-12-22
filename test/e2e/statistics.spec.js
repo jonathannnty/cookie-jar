@@ -1,0 +1,248 @@
+// The full page's Statistics (spec 4.4): one card, the same size in every view, with By
+// website, Over time and Breakdown; the headline's big number and its sentence; By website
+// as ten ranked rows that share the card's height, skeleton rows where there are fewer
+// sites, and one "other sites" bar whose list opens beside it, by pointer or keyboard,
+// without moving focus; the view and period in the address; the daily counts as a CSV.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { startServer } from './server.js';
+import { prepareExtension, launch } from './harness.js';
+
+let server;
+let ctx;
+
+before(async () => {
+  server = await startServer();
+  ctx = await launch({ extensionDir: await prepareExtension() });
+  // The popup's first-open view and the full page's welcome have been answered.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } }));
+});
+
+after(async () => {
+  try {
+    await ctx?.close();
+  } finally {
+    await server?.close();
+  }
+});
+
+// fullpage.html with query and hash, in a new tab.
+async function openFull(t, query = '', hash = '') {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  page.setDefaultTimeout(10000);
+  await page.goto(`chrome-extension://${ctx.extensionId}/fullpage/fullpage.html${query}${hash}`);
+  return page;
+}
+
+// Writes local stats in CookieJarStats' format (utils/stats.js:4-23), in the worker: today's
+// tracking deletions by site (sites), today's with no site (unlinked), today's by kind with no
+// site (kinds), and earlier days' kinds ({daysBack: {category: n}}), dates from
+// CookieJarStats.dateKey(new Date(y, m, d - back, 12)).
+const seedStats = (counts = {}) => ctx.sw.evaluate((c) => {
+  const now = new Date();
+  const keyOf = (back) => CookieJarStats.dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - back, 12).getTime());
+  const today = keyOf(0);
+  const days = {};
+  const count = (key, category, n) => {
+    if (!n) return;
+    if (!Object.hasOwn(days, key)) days[key] = { total: 0, byCategory: {} };
+    days[key].total += n;
+    days[key].byCategory[category] = (Object.hasOwn(days[key].byCategory, category) ? days[key].byCategory[category] : 0) + n;
+  };
+  const sites = c.sites ?? {};
+  for (const n of Object.values(sites)) count(today, 'tracking', n);
+  count(today, 'tracking', c.unlinked ?? 0);
+  for (const [category, n] of Object.entries(c.kinds ?? {})) count(today, category, n);
+  for (const [back, kinds] of Object.entries(c.days ?? {})) {
+    for (const [category, n] of Object.entries(kinds)) count(keyOf(Number(back)), category, n);
+  }
+  const hours = new Array(24).fill(0);
+  hours[now.getHours()] = Object.hasOwn(days, today) ? days[today].total : 0;
+  const stats = { format: CookieJarStats.FORMAT, days, today: { date: today, hours, bySite: { ...sites } } };
+  return CJState.writer.run(() => chrome.storage.local.set({ stats }));
+}, counts);
+// #statsRank's rows as drawn.
+const rowsOf = (page) => page.locator('#statsRank > li').evaluateAll((els) => els.map((li) => {
+  const bar = li.querySelector('.bar').getBoundingClientRect();
+  const row = li.getBoundingClientRect();
+  return { name: li.querySelector('.nm').textContent, value: li.querySelector('.val')?.textContent ?? '', sk: li.classList.contains('sk'),
+    other: li.classList.contains('other'), hidden: li.getAttribute('aria-hidden'), label: li.getAttribute('aria-label'),
+    width: bar.width, top: row.top, bottom: row.bottom, height: row.height };
+}));
+const sites23 = Object.fromEntries(Array.from({ length: 23 }, (_, i) => [`site${String(i + 1).padStart(2, '0')}.example`, 23 - i]));
+
+test('stats-by-website-few: three sites: three bars ranked, seven silent skeleton rows, today only', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'a.example': 30, 'b.example': 20, '<img src=x>': 10 } });
+  const page = await openFull(t, '', '#statistics');
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 10);
+  const rows = await rowsOf(page);
+  assert.deepEqual(rows.filter((r) => !r.sk).map((r) => [r.name, r.value, r.label]),
+    [['a.example', '30', 'a.example, 30 cookies'], ['b.example', '20', 'b.example, 20 cookies'], ['<img src=x>', '10', '<img src=x>, 10 cookies']]);
+  const sk = rows.filter((r) => r.sk);
+  assert.equal(sk.length, 7);
+  assert.ok(sk.every((r) => r.hidden === 'true' && r.name === '' && r.value === '' && Math.abs(r.width - sk[0].width) < 0.5));
+  assert.ok(sk[0].width <= rows[2].width + 0.5, 'no longer than the smallest real bar');
+  assert.equal(await page.textContent('#statsHeadline'), '60 cookies blocked today, on 3 sites');
+  assert.equal(await page.textContent('#statsWhen'), 'Today, since midnight. Site names are kept for one day.');
+  assert.equal(await page.locator('#statsPeriods').isVisible(), false);
+  assert.equal(await page.locator('#statsRank img').count(), 0);
+});
+
+test('stats-by-website-many: 23 sites: ten bars and "13 other sites"; pointing lists them beside it without moving focus, the list keeps it open, a click pins it, Esc or × closes it', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: sites23, unlinked: 5 });
+  const page = await openFull(t, '', '#statistics');
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+  const rows = await rowsOf(page);
+  assert.deepEqual(rows.slice(0, 10).map((r) => r.name), Object.keys(sites23).slice(0, 10));
+  assert.deepEqual([rows[10].name, rows[10].value, rows[10].other], ['13 other sites', '91', true]);
+  assert.equal(await page.textContent('#statsHeadline'), '281 cookies blocked today, on 23 sites');
+  assert.equal(await page.textContent('#statsNote'), '5 more not linked to a site');
+  const dialog = page.locator('#otherSites');
+  const otherBar = page.locator('#statsRank .other .bar');
+  await page.evaluate(() => { window.focusedBefore = document.activeElement; });
+  await otherBar.hover();
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
+  assert.equal(await dialog.evaluate((d) => d.matches(':modal')), false, 'it does not lock the page');
+  assert.equal(await page.evaluate(() => document.activeElement === window.focusedBefore), true, 'pointing moves no focus');
+  assert.deepEqual([await page.locator('#readout').isHidden(), await otherBar.evaluate((el) => el.classList.contains('hover'))], [true, true], 'the other bar shows its list and .hover, not the readout');
+  assert.deepEqual([await page.textContent('#otherSitesTitle'), await page.textContent('#otherSitesSub')], ['13 other sites', '91 cookies blocked today']);
+  assert.deepEqual(await page.locator('#otherSitesList li').evaluateAll((els) => els.map((li) => [li.querySelector('.site').textContent, li.querySelector('.count').textContent])),
+    Object.entries(sites23).slice(10).map(([s, n]) => [s, String(n)]));
+  await page.hover('#otherSitesList');
+  await sleep(500);
+  assert.equal(await dialog.evaluate((d) => d.open), true, 'the pointer in the list keeps it open');
+  await page.hover('#statsHeadline');
+  await page.waitForFunction(() => !document.getElementById('otherSites').open);
+  await page.click('#statsRank .other .bar');
+  await page.hover('#statsHeadline');
+  await sleep(500);
+  assert.equal(await dialog.evaluate((d) => d.open), true, 'a click keeps it open');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('otherSites').open);
+  await otherBar.click();
+  await page.click('#otherSitesClose');
+  await page.waitForFunction(() => !document.getElementById('otherSites').open);
+  await sleep(300);
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('otherSites').open, document.activeElement.classList.contains('other')]), [false, true], '× closes it, and focus goes back to the bar without opening it again');
+});
+
+test('stats-other-more: with 101 sites the list holds ranks 11 to 100, then "and 1 more"', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`s${String(i + 1).padStart(3, '0')}.example`, 200 - i])) });
+  const page = await openFull(t, '', '#statistics');
+  await page.click('#statsRank .other .bar');
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
+  assert.equal(await page.textContent('#otherSitesTitle'), '91 other sites');
+  assert.equal(await page.locator('#otherSitesList li:not(.more)').count(), 90);
+  assert.deepEqual(await page.locator('#otherSitesList li:not(.more) .site').evaluateAll((els) => [els[0].textContent, els[89].textContent]), ['s011.example', 's100.example']);
+  assert.equal(await page.textContent('#otherSitesList li.more'), 'and 1 more');
+});
+
+test('stats-sizes: at 1280×650 the rows share the card: about 27 px with 11 rows and 31 px with 10, 10 px apart; the card is the same size in every view and section', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: sites23 });
+  const page = await openFull(t, '', '#statistics');
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 11);
+  const rows = await rowsOf(page);
+  assert.ok(rows.every((r) => Math.abs(r.height - 27) <= 4), JSON.stringify(rows.map((r) => r.height)));
+  for (let i = 1; i < rows.length; i++) assert.ok(Math.abs(rows[i].top - rows[i - 1].bottom - 10) <= 0.5, `gap ${i}`);
+  const card = () => page.locator('#card-statistics').evaluate((el) => JSON.stringify(el.getBoundingClientRect()));
+  const first = await card();
+  for (const view of ['over-time', 'breakdown', 'by-website']) {
+    await page.click(`#statsViews [data-view="${view}"]`);
+    assert.equal(await card(), first, view);
+  }
+  await seedStats({ sites: Object.fromEntries(Object.entries(sites23).slice(0, 10)) });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li').length === 10);
+  assert.ok((await rowsOf(page)).every((r) => Math.abs(r.height - 31) <= 4));
+});
+
+test('stats-address: the view and period are in the address; Over time and Breakdown share the period; By website has none', { timeout: 60000 }, async (t) => {
+  const page = await openFull(t, '', '#statistics/over-time/30-days');
+  const pressed = (group) => page.locator(`${group} [aria-pressed="true"]`).evaluate((el) => el.dataset.view ?? el.dataset.period);
+  assert.deepEqual([await pressed('#statsViews'), await pressed('#statsPeriods')], ['over-time', '30-days']);
+  await page.click('#statsViews [data-view="breakdown"]');
+  assert.deepEqual([new URL(page.url()).hash, await pressed('#statsPeriods')], ['#statistics/breakdown/30-days', '30-days']);
+  await page.click('#statsViews [data-view="by-website"]');
+  assert.equal(new URL(page.url()).hash, '#statistics/by-website');
+  assert.equal(await page.locator('#statsPeriods').isVisible(), false);
+  await page.reload();
+  assert.equal(await pressed('#statsViews'), 'by-website');
+});
+
+test('stats-headlines: counts have no thousands separators; the CSV downloads every kept day', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'a.example': 11 }, days: { 1: { tracking: 1500 }, 3: { analytics: 1600 } } });
+  const page = await openFull(t, '', '#statistics/over-time/7-days');
+  await page.waitForFunction(() => document.getElementById('statsHeadline').textContent === '3111 cookies blocked in the last 7 days');
+  await page.click('#statsViews [data-view="breakdown"]');
+  await page.waitForFunction(() => document.getElementById('statsHeadline').textContent === '3111 cookies blocked in the last 7 days, by kind');
+  await page.click('#statsPeriods [data-period="today"]');
+  await page.waitForFunction(() => document.getElementById('statsHeadline').textContent === '11 cookies blocked today, by kind');
+  const download = page.waitForEvent('download');
+  await page.click('#statsExportBtn');
+  assert.match((await download).suggestedFilename(), /^cookie-jar-stats-\d{4}-\d{2}-\d{2}\.csv$/);
+});
+
+test('stats-readout: pointing at a bar shows its count and name, and darkens its edge', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'a.example': 30 } });
+  const page = await openFull(t, '', '#statistics');
+  await page.hover('#statsRank li:not(.sk) .bar');
+  await page.waitForFunction(() => !document.getElementById('readout').hidden);
+  assert.deepEqual([await page.textContent('#readout b'), await page.textContent('#readout span')], ['30 cookies', 'a.example']);
+  assert.equal(await page.locator('#statsRank li:not(.sk) .bar').evaluate((el) => el.classList.contains('hover')), true);
+  await page.hover('#statsHeadline');
+  await page.waitForFunction(() => document.getElementById('readout').hidden);
+});
+
+// Review Focus 1.
+test('stats-refresh-on-return: coming back to the page shows what is stored now', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: { 'a.example': 2 } });
+  const page = await openFull(t, '', '#statistics');
+  await page.waitForFunction(() => document.getElementById('statsHeadline').textContent === '2 cookies blocked today, on 1 site');
+  await seedStats({ sites: { 'a.example': 2, 'b.example': 3 } });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => document.getElementById('statsHeadline').textContent === '5 cookies blocked today, on 2 sites');
+});
+
+// Review Focus 3.
+test('stats-nothing-yet: with nothing counted every view says so, and the CSV says there is nothing to download', { timeout: 60000 }, async (t) => {
+  await ctx.sw.evaluate(() => chrome.storage.local.remove('stats'));
+  const page = await openFull(t, '', '#statistics');
+  await page.waitForFunction(() => document.querySelectorAll('#statsRank > li.sk').length === 10);
+  assert.equal(await page.textContent('#statsHeadline'), '0 cookies blocked today');
+  assert.equal(await page.textContent('#statsNote'), 'No cookies blocked yet today. See Over time');
+  await page.getByRole('link', { name: 'See Over time' }).click();
+  assert.equal(new URL(page.url()).hash, '#statistics/over-time/7-days');
+  await page.waitForFunction(() => document.getElementById('statsEmpty').textContent === 'No cookies blocked in this period.');
+  await page.click('#statsViews [data-view="breakdown"]');
+  assert.equal(await page.locator('#statsEmpty').isVisible(), true);
+  let downloaded = false;
+  page.on('download', () => { downloaded = true; });
+  await page.click('#statsExportBtn');
+  await page.waitForFunction(() => document.getElementById('statsExportStatus').textContent === 'Nothing counted yet.');
+  await sleep(1000);
+  assert.equal(downloaded, false);
+});
+
+// Review Focus 5.
+test('stats-other-keyboard: Tab to "other sites" opens its list with focus left on the bar, Enter keeps it, Tab reaches its ×, Esc closes it and focus is back on the bar with the list closed', { timeout: 60000 }, async (t) => {
+  await seedStats({ sites: sites23 });
+  const page = await openFull(t, '', '#statistics');
+  const bar = page.locator('#statsRank .other .bar');
+  const onBar = () => page.evaluate(() => document.activeElement.classList.contains('other'));
+  await bar.focus();
+  await page.waitForFunction(() => document.getElementById('otherSites').open);
+  assert.equal(await bar.getAttribute('aria-expanded'), 'true');
+  assert.equal(await onBar(), true, 'opening the list leaves focus on the bar');
+  await page.keyboard.press('Enter');
+  assert.deepEqual([await page.evaluate(() => document.getElementById('otherSites').open), await onBar()], [true, true], 'Enter pins it and leaves focus on the bar');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'otherSitesClose');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('otherSites').open);
+  assert.equal(await onBar(), true);
+  await sleep(300);
+  assert.equal(await page.evaluate(() => document.getElementById('otherSites').open), false, 'focus put back on the bar does not open the list again');
+});

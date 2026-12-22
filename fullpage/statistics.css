@@ -1,0 +1,178 @@
+/* ─── STATISTICS (spec 4.4; statistics.js) ────── */
+/* One card, its height the frame's in every view (4.1): the views and the download at the
+   top, the headline under them, then the chart area, which takes what is left; By website's
+   rows share it equally. The look is the approved mockup's
+   (.superpowers/brainstorm/1657-1797762328/content/statistics.html). The card's parts sit
+   as the mockup spaces them, so the section card's gap goes. */
+#card-statistics { gap: 0; }
+
+/* The top row: the views on the left, "Download daily counts (CSV)" and what it says on
+   the right. */
+.st-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.seg:not([hidden]) { display: inline-flex; gap: 4px; background: rgba(91,74,56,.12); border-radius: 12px; padding: 4px; }
+.seg button {
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  font: inherit;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: #5b4a38;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.seg button[aria-pressed="true"] { background: #6B5442; color: #F6E7D6; }
+.seg.small button { font-size: 15px; padding: 5px 13px; }
+.st-dl { display: flex; align-items: center; gap: 10px; }
+.dl {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  color: #6b5442;
+  text-decoration: underline;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#statsExportStatus { font-size: 14px; color: #6b5442; }
+
+/* The headline: the total, big and stroked in its own colour, then its sentence; on the
+   right By website's line or the period buttons. */
+.st-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 14px 0; }
+.hero { display: flex; align-items: baseline; gap: 12px; }
+.big {
+  font-family: 'Fredoka One', 'Fredoka', sans-serif;
+  font-size: 48px;
+  color: #6B4A2E;
+  line-height: 1;
+  -webkit-text-stroke: 1.6px #6B4A2E;
+  paint-order: stroke fill;
+}
+#statsSentence { font-size: 17px; font-weight: 400; color: #5c4636; }
+.when { font-size: 14px; color: #6b5442; padding-bottom: 6px; }
+
+/* The chart area: what is left of the card under the headline. The list of the other
+   sites is placed in it (statistics.js). */
+#statsChart { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
+
+/* Ranked bars: a name column of 150 px, then the bar and its count. In By website (.fill)
+   the rows share the chart area's height, 10 px apart, so the bars grow to fill it. */
+.rank:not([hidden]) { display: grid; row-gap: 8px; list-style: none; }
+.rank.fill { grid-auto-rows: 1fr; row-gap: 10px; padding-bottom: 6px; flex: 1; min-height: 0; }
+.rank-row { display: grid; grid-template-columns: 150px 1fr; column-gap: 12px; align-items: center; }
+.nm { text-align: right; font-size: 15px; color: #5c4636; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nm.other { font-weight: 600; color: #4A3018; }
+/* A skeleton row's name: a faint short pill. */
+.nm.sk { justify-self: end; width: 64px; height: 10px; border-radius: 5px; background: rgba(142,114,90,.16); }
+/* The count sits by the bar's middle. */
+.track { display: flex; align-items: center; gap: 8px; height: 24px; border-left: 2px solid #8e725a; }
+.rank.fill .track, .rank.fill .bar { height: 100%; }
+/* A bar's length is its share of the longest (--f); rounded only at the data end. */
+.bar {
+  position: relative;
+  height: 24px;
+  flex: none;
+  width: calc((100% - 64px) * var(--f));
+  border-radius: 0 6px 6px 0;
+  background: linear-gradient(to right, #a98466, #c9aa8e);
+}
+.bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid rgba(102,87,71,.55);
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+  pointer-events: none;
+  filter: url(#hd2);
+}
+/* The other sites' bar is a button: a lighter fill and a dashed edge. */
+.bar.other { padding: 0; border: 0; background: #dcc4aa; font: inherit; cursor: pointer; }
+.bar.other::after { border: 1.5px dashed #6b5442; border-left: 0; }
+.bar.sk { background: rgba(169,132,102,.2); }
+.bar.sk::after { border-color: rgba(102,87,71,.2); }
+.bar.hover::after { border: 2.5px solid #4A3018; border-left: 0; }
+.val { font-size: 14px; font-weight: 600; color: #4A3018; }
+
+#statsCanvas:not([hidden]) { display: block; width: 100%; flex: 1; min-height: 0; }
+#statsEmpty { margin: auto 0; font-size: 14px; color: #6b5442; font-style: italic; text-align: center; }
+
+/* The line under the chart, and its links. */
+#statsNote { margin-top: 12px; font-size: 14px; color: #6b5442; }
+#statsNote a { color: #7a5536; text-decoration: underline; font-size: 14px; }
+
+/* The list of the other sites: a non-modal <dialog> in the dialogs' look, placed beside
+   its bar in the chart area (statistics.js sets left and top). The dialog is only the
+   frame; its card (.fp-settings-modal) takes the list's size and edge. */
+#otherSites { position: absolute; inset: auto; margin: 0; padding: 0; width: 312px; max-width: 100%; z-index: 5; }
+#otherSites > .fp-settings-modal {
+  width: auto;
+  max-height: none;
+  padding: 16px 18px 12px;
+  border-radius: 22px;
+  overflow: visible;
+  background: linear-gradient(90deg, #f4d6be 0%, #f2dcca 100%);
+  box-shadow: inset 0 -3px 6px rgba(82,63,43,.3), inset 0 14px 14px rgba(121,98,62,.16), 0 10px 26px rgba(60,40,20,.28);
+}
+#otherSites > .fp-settings-modal::after { inset: -1px; border: 3px solid #665747; border-radius: 22px; filter: url(#hd); }
+#otherSitesTitle {
+  padding-right: 36px;
+  font-family: 'Fredoka One', 'Fredoka', sans-serif;
+  font-size: 21px;
+  font-weight: 400;
+  color: #8e725a;
+  line-height: 1.1;
+}
+#otherSitesSub { font-size: 14px; color: #6b5442; margin-top: 2px; }
+/* It scrolls when long, and its scroll stays in it. */
+#otherSitesList {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0 2px 0 0;
+  max-height: 166px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #665747 transparent;
+}
+#otherSitesList li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 2px; border-bottom: 1px solid rgba(102,87,71,.18); font-size: 15px; color: #5c4636; }
+#otherSitesList .site { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#otherSitesList .count { font-weight: 600; color: #4A3018; }
+#otherSitesList .more { font-style: italic; color: #6b5442; }
+#otherSitesClose {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(91,74,56,.12);
+  font: inherit;
+  font-size: 15px;
+  color: #4A3018;
+  cursor: pointer;
+}
+
+/* The readout: by the pointer, inside the window (statistics.js places it); the value in
+   bold over its label. It never takes the pointer. */
+#readout {
+  position: fixed;
+  z-index: 200;
+  max-width: 270px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #faeee3 0%, #fbf3ea 100%);
+  box-shadow: 0 4px 14px rgba(60,40,20,.22);
+  font-size: 14px;
+  color: #5c4636;
+  line-height: 1.35;
+  pointer-events: none;
+}
+#readout::after { content: ''; position: absolute; inset: 0; border: 2px solid #665747; border-radius: 12px; pointer-events: none; filter: url(#hd); }
+#readout b { display: block; font-size: 16px; color: #4A3018; }

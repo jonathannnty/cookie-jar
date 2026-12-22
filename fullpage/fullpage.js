@@ -96,48 +96,9 @@ async function changeRow(id, checked) {
 buildRows();
 renderRows();
 
-// ── Stats panel ────────────────────────────────────────
-const statsPanel  = document.getElementById('statsPanel');
+// ── Statistics' canvas charts (Over time and Breakdown, until Task 5) ──
+// statistics.js draws them on #statsCanvas and keeps what was drawn in chartHitData.
 const statsCanvas = document.getElementById('statsCanvas');
-const statsEmpty  = document.getElementById('statsEmpty');
-const statsCount  = document.getElementById('statsCount');
-
-let statsVisible  = false;
-let activeType    = 'bar';
-let activePeriod  = 'today';
-
-// Statistics draws when it shows, and on a resize while it shows.
-FullPageFrame.on('statistics', {
-  show: () => {
-    statsVisible = true;
-    renderStats();
-  },
-  hide: () => { statsVisible = false; },
-});
-
-// Period / type button clicks
-statsPanel?.querySelectorAll('.stats-type-btns .stats-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    statsPanel.querySelectorAll('.stats-type-btns .stats-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    activeType = btn.dataset.type;
-    renderStats();
-  });
-});
-
-statsPanel?.querySelectorAll('.stats-period-btns .stats-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    statsPanel.querySelectorAll('.stats-period-btns .stats-btn').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    activePeriod = btn.dataset.period;
-    renderStats();
-  });
-});
-
-// Redraw on resize
-if (statsCanvas) {
-  new ResizeObserver(() => { if (statsVisible) renderStats(); }).observe(statsCanvas.parentElement);
-}
 
 // ── Chart tooltip + hit testing ────────────────────────
 let chartHitData = null;
@@ -184,42 +145,10 @@ if (statsCanvas) {
       } else {
         hideTooltip();
       }
-    } else if (chartHitData.type === 'bar') {
-      let hit = null;
-      for (const r of chartHitData.regions) {
-        if (mx >= r.x && mx <= r.x + r.w && my >= r.y && my <= r.y + r.h) {
-          hit = r; break;
-        }
-      }
-      if (hit) {
-        showTooltip({ label: hit.label, value: hit.count, color: hit.color }, e.clientX, e.clientY);
-      } else {
-        hideTooltip();
-      }
     }
   });
   statsCanvas.addEventListener('mouseleave', hideTooltip);
 }
-
-// ── Data helpers ───────────────────────────────────────
-// The stats as stored (local `stats`, CookieJarStats), or null when they cannot be read.
-// This page never loads in incognito (spanning mode), so it shows the regular store's
-// counts; the incognito store's stay in session storage (task-19-additions item 1).
-async function readStats() {
-  try {
-    return (await chrome.storage.local.get('stats')).stats ?? null;
-  } catch {
-    return null; // chrome.storage unavailable outside extension context
-  }
-}
-
-// "By Website" draws this many of today's top sites (CookieJarStats.topSites, the top 100).
-const BAR_ROWS = 15;
-// What the chart area says when there is nothing to draw: the page's own text when nothing
-// was counted; for "By Website" over a longer period, that sites are kept for today only (H10).
-const STATS_EMPTY_TEXT = statsEmpty?.textContent ?? '';
-const SITES_TODAY_ONLY = 'Websites are kept for today only. Choose Today to see them.';
-const NO_SITES_TODAY = 'No websites to show for today.';
 
 // ── Canvas chart drawing ───────────────────────────────
 const C = {
@@ -230,13 +159,6 @@ const C = {
   bg:      'transparent',
   accent:  '#7a5c3f',
 };
-
-const LEGEND_ITEMS = [
-  { label: 'Tracking',  color: '#c9806a', stroke: '#8b4d3f', cats: ['tracking', 'third-party', 'advertising'] },
-  { label: 'Analytics', color: '#c4a84e', stroke: '#8b7030', cats: ['analytics'] },
-  { label: 'Safe',      color: '#8aaa7a', stroke: '#4a7a5a', cats: ['session', 'authentication', 'functional'] },
-  { label: 'Unknown',   color: '#a8876a', stroke: '#7a5c3f', cats: ['unknown'] },
-];
 
 function setupCanvas(canvas) {
   const dpr  = window.devicePixelRatio || 1;
@@ -280,138 +202,6 @@ function roughLine(ctx, x1, y1, x2, y2, amp) {
     if (i === 0) ctx.moveTo(x1 + nx * w,          y1 + ny * w);
     else         ctx.lineTo(x1 + dx*t + nx * w,   y1 + dy*t + ny * w);
   }
-}
-
-function drawBarChart(canvas, data) {
-  const { ctx, w, h } = setupCanvas(canvas);
-  ctx.clearRect(0, 0, w, h);
-
-  const isEmpty  = !data.length;
-  const maxVal   = isEmpty ? 5 : Math.max(...data.map(d => d.value), 1);
-  const padLeft  = isEmpty ? 40 : Math.min(160, w * 0.3);
-  const padTop   = 12;
-  const padBot   = 48;
-  const rowCount = isEmpty ? 5 : data.length;
-  const rowH     = (h - padTop - padBot) / rowCount;
-  const barH     = Math.min(rowH * 0.52, 24);
-  const axisY    = h - padBot + 4;
-  const labelFs  = Math.min(11, w * 0.016);
-  // Derive padRight from the actual rendered width of the largest value label
-  const valFs    = Math.min(13, rowH * 0.45);
-  ctx.font = `500 ${valFs}px Fredoka, sans-serif`;
-  const padRight = isEmpty ? 20 : Math.ceil(ctx.measureText(String(maxVal)).width) + 10;
-  const barArea  = w - padLeft - padRight;
-
-  // Vertical grid lines + x-axis count labels
-  ctx.font = `400 ${labelFs}px Fredoka, sans-serif`;
-  ctx.textBaseline = 'top';
-  ctx.textAlign    = 'center';
-  for (let s = 0; s <= 4; s++) {
-    const gx = padLeft + (s / 4) * barArea;
-    if (s > 0) {
-      ctx.lineWidth   = 0.8;
-      ctx.strokeStyle = C.grid;
-      ctx.beginPath(); roughLine(ctx, gx, padTop, gx, axisY, 0.7); ctx.stroke();
-    }
-    if (!isEmpty) {
-      ctx.fillStyle = C.text;
-      ctx.fillText(Math.round((maxVal / 4) * s), gx, axisY + 5);
-    }
-  }
-
-  // Axes
-  const axisColor = isEmpty ? 'rgba(102,87,71,0.3)' : C.text;
-  ctx.strokeStyle = axisColor;
-  ctx.lineWidth   = 1.3;
-  ctx.beginPath(); roughLine(ctx, padLeft, padTop, padLeft, axisY, 1.1); ctx.stroke();
-  ctx.beginPath(); roughLine(ctx, padLeft, axisY, w - padRight + 4, axisY, 0.9); ctx.stroke();
-
-  ctx.font = `500 ${Math.min(13, rowH * 0.45)}px Fredoka, sans-serif`;
-  ctx.textBaseline = 'middle';
-
-  const hitRegions = [];
-
-  if (isEmpty) {
-    const ghostWidths = [0.72, 0.54, 0.40, 0.26, 0.16];
-    ghostWidths.forEach((frac, i) => {
-      const y  = padTop + i * rowH + rowH / 2;
-      const bw = barArea * frac;
-      const r  = Math.min(barH / 2, 6);
-      ctx.fillStyle = 'rgba(168,135,106,0.09)';
-      roundRect(ctx, padLeft, y - barH / 2, bw, barH, r);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(168,135,106,0.22)';
-      ctx.lineWidth   = 0.9;
-      ctx.beginPath(); roughLine(ctx, padLeft, y - barH / 2, padLeft + bw, y - barH / 2, 0.6); ctx.stroke();
-      ctx.beginPath(); roughLine(ctx, padLeft, y + barH / 2, padLeft + bw, y + barH / 2, 0.6); ctx.stroke();
-    });
-  } else {
-    data.forEach((d, i) => {
-      const y   = padTop + i * rowH + rowH / 2;
-      const barW = (d.value / maxVal) * barArea;
-      const r   = Math.min(barH / 2, 6);
-      const bw  = Math.max(barW, r * 2);
-
-      ctx.fillStyle = C.text;
-      ctx.textAlign = 'right';
-      ctx.fillText(d.label.length > 22 ? d.label.slice(0, 21) + '…' : d.label, padLeft - 8, y);
-
-      const hasCats = d.cats && Object.keys(d.cats).length > 0;
-      if (hasCats) {
-        // Stacked segments using clip for rounded corners
-        ctx.save();
-        roundRect(ctx, padLeft, y - barH / 2, bw, barH, r);
-        ctx.clip();
-        let segX = padLeft;
-        for (const item of LEGEND_ITEMS) {
-          const count = item.cats.reduce((s, c) => s + (d.cats[c] || 0), 0);
-          if (!count) continue;
-          const segW = (count / maxVal) * barArea;
-          ctx.fillStyle = item.color;
-          ctx.fillRect(segX, y - barH / 2, segW + 1, barH);
-          hitRegions.push({ x: segX, y: y - barH / 2, w: segW, h: barH, label: item.label, color: item.color, count });
-          segX += segW;
-        }
-        ctx.restore();
-      } else {
-        const grad = ctx.createLinearGradient(padLeft, 0, padLeft + barW, 0);
-        grad.addColorStop(0, C.fill);
-        grad.addColorStop(1, C.fillAlt);
-        ctx.fillStyle = grad;
-        roundRect(ctx, padLeft, y - barH / 2, bw, barH, r);
-        ctx.fill();
-        hitRegions.push({ x: padLeft, y: y - barH / 2, w: bw, h: barH, label: d.label, color: C.fill, count: d.value });
-      }
-
-      ctx.strokeStyle = hasCats ? 'rgba(102,87,71,0.35)' : C.accent;
-      ctx.lineWidth   = 0.9;
-      ctx.beginPath(); roughLine(ctx, padLeft, y - barH / 2, padLeft + bw, y - barH / 2, 0.6); ctx.stroke();
-      ctx.beginPath(); roughLine(ctx, padLeft, y + barH / 2, padLeft + bw, y + barH / 2, 0.6); ctx.stroke();
-
-      ctx.fillStyle = C.text;
-      ctx.textAlign = 'left';
-      ctx.fillText(d.value, padLeft + bw + 6, y);
-    });
-
-    // Legend, for bars split by category (today's sites are counted without categories)
-    if (data.some((d) => d.cats)) {
-      ctx.font = `400 ${labelFs}px Fredoka, sans-serif`;
-      ctx.textBaseline = 'middle';
-      const legY     = h - 14;
-      const legItemW = Math.min(88, (w - padLeft - 8) / LEGEND_ITEMS.length);
-      LEGEND_ITEMS.forEach((item, i) => {
-        const lx = padLeft + i * legItemW;
-        ctx.fillStyle = item.color;
-        roundRect(ctx, lx, legY - 5, 11, 10, 3);
-        ctx.fill();
-        ctx.fillStyle = C.text;
-        ctx.textAlign = 'left';
-        ctx.fillText(item.label, lx + 15, legY);
-      });
-    }
-  }
-
-  return { type: 'bar', regions: hitRegions };
 }
 
 function drawLineChart(canvas, data) {
@@ -1239,56 +1029,6 @@ async function takeReportDraft() {
 }
 takeReportDraft();
 
-// ── Render orchestrator ────────────────────────────────
-// The period's counts (CookieJarStats, at the page's time): the headline its total; "By
-// Website" today's top sites, today only; "Over Time" its series, by hour for Today and by
-// day otherwise; "Breakdown" its categories.
-async function renderStats() {
-  if (!statsCanvas) return;
-
-  const statsLoading = document.getElementById('statsLoading');
-  statsCanvas.style.display = 'none';
-  statsEmpty.style.display  = 'none';
-  if (statsLoading) statsLoading.classList.add('visible');
-
-  const stats = await readStats();
-  const now = Date.now();
-
-  if (statsLoading) statsLoading.classList.remove('visible');
-
-  const { total, byCategory } = CookieJarStats.totals(stats, activePeriod, now);
-  statsCount.textContent = `${total} cookie${total === 1 ? '' : 's'} blocked`;
-
-  let data = [];
-  let emptyText = STATS_EMPTY_TEXT;
-  if (activeType === 'bar') {
-    if (activePeriod !== 'today') emptyText = SITES_TODAY_ONLY;
-    else {
-      data = CookieJarStats.topSites(stats, now).slice(0, BAR_ROWS).map(({ site, count }) => ({ label: site, value: count }));
-      if (total && !data.length) emptyText = NO_SITES_TODAY;
-    }
-  } else if (total) {
-    data = activeType === 'line'
-      ? CookieJarStats.series(stats, activePeriod, now).map((point) => ({ label: point.label, value: point.total }))
-      : Object.entries(byCategory).sort((a, b) => b[1] - a[1]).map(([label, value]) => ({ label, value }));
-  }
-
-  const isEmpty = data.length === 0;
-  statsEmpty.textContent = emptyText;
-  statsEmpty.style.display  = isEmpty ? '' : 'none';
-  statsCanvas.style.display = '';
-
-  requestAnimationFrame(() => {
-    if (activeType === 'bar') {
-      chartHitData = drawBarChart(statsCanvas, data);
-    } else if (activeType === 'line') {
-      chartHitData = drawLineChart(statsCanvas, data);
-    } else {
-      chartHitData = drawDonutChart(statsCanvas, data);
-    }
-  });
-}
-
 // ── Donut chart ────────────────────────────────────────
 const DONUT_COLORS = {
   tracking:       { fill: '#c9806a', stroke: '#8b4d3f' },
@@ -1374,20 +1114,6 @@ function drawDonutChart(canvas, data) {
   return { type: 'donut', slices };
 }
 
-// ── Export stats CSV ───────────────────────────────────
-// Every day kept (90 at most), one row each: date, total, then each category's count
-// (CookieJarStats.toCsv). Nothing is exported before the first count.
-document.getElementById('statsExportBtn')?.addEventListener('click', async () => {
-  const now = Date.now();
-  const stats = CookieJarStats.rollover(await readStats(), now);
-  if (!Object.keys(stats.days).length) return;
-  const blob = new Blob([CookieJarStats.toCsv(stats)], { type: 'text/csv' });
-  const url  = URL.createObjectURL(blob);
-  const a    = Object.assign(document.createElement('a'), { href: url, download: `cookie-jar-stats-${CookieJarStats.dateKey(now)}.csv` });
-  a.click();
-  URL.revokeObjectURL(url);
-});
-
 // ── Export / Import settings ───────────────────────────
 // The same file as Options' (CookieJarSettingsFile.build): the settings in force and the
 // person's paused sites (CookieJarSettings.forFile).
@@ -1400,10 +1126,7 @@ document.getElementById('fpExportSettings')?.addEventListener('click', async () 
     showMessage('fpImportError', SETTINGS_UNREAD);
     return;
   }
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: `cookie-jar-settings-${new Date().toISOString().slice(0, 10)}.json` });
-  a.click();
-  URL.revokeObjectURL(url);
+  download(`cookie-jar-settings-${new Date().toISOString().slice(0, 10)}.json`, new Blob([text], { type: 'application/json' }));
 });
 
 // The flow both settings pages share (CookieJarSettingsFileUI.wireImport): what a file would

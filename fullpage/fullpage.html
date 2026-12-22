@@ -6,6 +6,7 @@
   <title>Cookie Jar</title>
   <link rel="stylesheet" href="../styles/fonts.css">
   <link rel="stylesheet" href="fullpage.css">
+  <link rel="stylesheet" href="statistics.css">
 </head>
 <body>
 
@@ -198,44 +199,44 @@
 
   <section id="section-statistics" data-section="statistics" hidden>
     <h1 id="heading-statistics" tabindex="-1">Statistics</h1>
+    <!-- Statistics (statistics.js): the views and the download, the headline, then the chart
+         area. By website's rows (#statsRank) and the list of the other sites, a non-modal
+         dialog beside their bar, next in the Tab order after it. Over time and Breakdown are
+         drawn on the canvas for now. -->
     <div class="card section-card" id="card-statistics">
-      <div id="statsPanel" class="stats-panel">
-        <div class="info-card stats-card">
-
-          <div class="stats-header">
-            <div class="stats-headline">
-              <p class="stats-count" id="statsCount">— cookies blocked</p>
-            </div>
-            <div class="stats-controls">
-              <div class="stats-type-btns">
-                <button class="stats-btn active" data-type="bar">By Website</button>
-                <button class="stats-btn" data-type="line">Over Time</button>
-                <button class="stats-btn" data-type="donut">Breakdown</button>
-                <button class="stats-export-btn" id="statsExportBtn" title="Export daily counts as CSV">
-                  <img src="../figma/svg/Download.svg" alt="Download CSV" width="16" height="16">
-                </button>
-              </div>
-              <div class="stats-period-btns">
-                <button class="stats-btn active" data-period="today">Today</button>
-                <button class="stats-btn" data-period="week">Week</button>
-                <button class="stats-btn" data-period="month">Month</button>
-                <button class="stats-btn" data-period="all">Last 90 days</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="stats-chart-area">
-            <canvas id="statsCanvas"></canvas>
-            <div class="stats-loading" id="statsLoading" aria-label="Loading">
-              <svg viewBox="0 0 36 36" class="stats-spinner" aria-hidden="true">
-                <circle cx="18" cy="18" r="13" fill="none" stroke="#a8876a" stroke-width="2.5" stroke-dasharray="62 20" stroke-linecap="round"/>
-              </svg>
-            </div>
-            <p class="stats-empty" id="statsEmpty">No cookies blocked yet — browse a few sites and come back.</p>
-          </div>
-
+      <div class="st-top">
+        <div class="seg" id="statsViews" role="group" aria-label="View">
+          <button type="button" data-view="by-website" aria-pressed="true">By website</button>
+          <button type="button" data-view="over-time" aria-pressed="false">Over time</button>
+          <button type="button" data-view="breakdown" aria-pressed="false">Breakdown</button>
+        </div>
+        <span class="st-dl"><button type="button" class="dl" id="statsExportBtn">Download daily counts (CSV)</button><span id="statsExportStatus" role="status"></span></span>
+      </div>
+      <div class="st-head">
+        <p class="hero" id="statsHeadline"><span class="big" id="statsTotal"></span> <span id="statsSentence"></span></p>
+        <p class="when" id="statsWhen">Today, since midnight. Site names are kept for one day.</p>
+        <div class="seg small" id="statsPeriods" role="group" aria-label="Period" hidden>
+          <button type="button" data-period="today" aria-pressed="false">Today</button>
+          <button type="button" data-period="7-days" aria-pressed="true">7 days</button>
+          <button type="button" data-period="30-days" aria-pressed="false">30 days</button>
+          <button type="button" data-period="90-days" aria-pressed="false">90 days</button>
         </div>
       </div>
+      <div id="statsChart">
+        <ol class="rank fill" id="statsRank"></ol>
+        <dialog class="fp-ask" id="otherSites" aria-labelledby="otherSitesTitle">
+          <div class="fp-settings-modal">
+            <button type="button" id="otherSitesClose" aria-label="Close">×</button>
+            <h3 id="otherSitesTitle"></h3>
+            <p id="otherSitesSub"></p>
+            <ul id="otherSitesList" tabindex="0" aria-labelledby="otherSitesTitle"></ul>
+          </div>
+        </dialog>
+        <canvas id="statsCanvas" hidden></canvas>
+        <p id="statsEmpty" hidden>No cookies blocked in this period.</p>
+      </div>
+      <p class="rank-note" id="statsNote" hidden></p>
+      <div id="readout" role="tooltip" hidden><b></b><span></span></div>
     </div>
   </section>
 
@@ -507,9 +508,11 @@
 <script src="../utils/site-view.js"></script>
 <script src="../utils/status-actions.js"></script>
 <script src="../utils/route.js"></script>
+<script src="../utils/stats-view.js"></script>
 <script src="../popup/ask.js"></script>
 <script src="shared.js"></script>
 <script src="frame.js"></script>
+<script src="statistics.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>

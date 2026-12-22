@@ -1,7 +1,7 @@
 'use strict';
 
 // The helpers every full page script uses, top-level so each script loaded after this one
-// sees them: make, redrawKeepingFocus, showMessage and NOT_SAVED.
+// sees them: make, redrawKeepingFocus, showMessage, NOT_SAVED and download.
 
 // An element with the given properties (className, textContent, ...) and children.
 // Stored strings reach the page only this way, as text.
@@ -33,3 +33,10 @@ function showMessage(id, message) {
 
 // What the page says when a change could not be stored.
 const NOT_SAVED = 'The change was not saved. Try again.';
+
+// Saves blob as a file named name: a click on a link to it, which is then let go.
+function download(name, blob) {
+  const url = URL.createObjectURL(blob);
+  make('a', { href: url, download: name }).click();
+  URL.revokeObjectURL(url);
+}
