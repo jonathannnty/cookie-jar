@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="statistics.css">
   <link rel="stylesheet" href="settings.css">
   <link rel="stylesheet" href="sites.css">
+  <link rel="stylesheet" href="help.css">
 </head>
 <body>
 
@@ -379,55 +380,29 @@
     <h1 id="heading-help" tabindex="-1">Help</h1>
     <div class="card section-card" id="card-help">
       <div class="card-scroll">
-        <div id="contactPanel" class="legal-panel">
-          <div class="info-card legal-card">
-            <div class="legal-scroll">
-            <h2 class="legal-title">Contact Us</h2>
-            <p class="legal-intro">Have a question, found a bug, or want to share feedback? Fill out the form below and we'll get back to you.</p>
-            <form class="contact-form" id="contactForm" novalidate>
-              <div class="contact-field">
-                <label class="contact-label" for="cfName">Name</label>
-                <input class="contact-input" type="text" id="cfName" name="name" placeholder="Your name" autocomplete="name">
-              </div>
-              <div class="contact-field">
-                <label class="contact-label" for="cfEmail">Email</label>
-                <input class="contact-input" type="email" id="cfEmail" name="email" placeholder="you@example.com" autocomplete="email">
-              </div>
-              <div class="contact-field">
-                <label class="contact-label" for="cfSubject">Subject</label>
-                <input class="contact-input" type="text" id="cfSubject" name="subject" placeholder="What's this about?">
-              </div>
-              <div class="contact-field">
-                <label class="contact-label" for="cfMessage">Message</label>
-                <textarea class="contact-input contact-textarea" id="cfMessage" name="message" placeholder="Your message…" rows="4"></textarea>
-              </div>
-
-              <!-- reCAPTCHA placeholder -->
-              <div class="recaptcha-box" id="recaptchaBox" aria-label="reCAPTCHA">
-                <div class="recaptcha-left">
-                  <button type="button" class="recaptcha-checkbox" id="recaptchaCheck" aria-label="I'm not a robot" aria-checked="false" role="checkbox">
-                    <svg class="recaptcha-check-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <polyline points="4 12 9 17 20 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
-                  </button>
-                  <span class="recaptcha-label">I'm not a robot</span>
-                </div>
-                <div class="recaptcha-right">
-                  <svg class="recaptcha-logo" viewBox="0 0 64 64" aria-hidden="true">
-                    <circle cx="32" cy="32" r="30" fill="none" stroke="#4a90d9" stroke-width="4"/>
-                    <path d="M32 10 L44 28 H36 V54 H28 V28 H20 Z" fill="#4a90d9"/>
-                  </svg>
-                  <span class="recaptcha-brand">reCAPTCHA</span>
-                  <span class="recaptcha-policy">Privacy · Terms</span>
-                </div>
-              </div>
-
-              <div class="contact-actions">
-                <button type="submit" class="contact-submit" id="contactSubmit">Send Message</button>
-              </div>
-              <p class="contact-success fp-hidden" id="contactSuccess">Thanks! Your message has been sent. We'll be in touch soon.</p>
-            </form>
-            </div>
+        <!-- Help (help.js), in two columns: Questions, five that open one at a time; then
+             Kinds of cookie, one card per kind the classifier uses (help.js draws them), and
+             Get in touch. Contact us opens the contact form in #contactDialog. -->
+        <div class="help-grid">
+          <section id="part-questions">
+            <h2 tabindex="-1">Questions</h2>
+            <details class="q box" name="help-q"><summary>A site looks broken. What do I do?</summary><p>Open the popup on that site and choose "Something broken?". It pauses Cookie Jar there and offers to reload. If you want, it also helps you report the site.</p></details>
+            <details class="q box" name="help-q"><summary>Why are some cookies kept?</summary><p>Cookies that keep you signed in, keep a site secure or remember your choices are kept, so sites keep working. Necessary, session and sign-in cookies are always kept; Settings &gt; Cookie kinds lets you choose the rest.</p></details>
+            <details class="q box" name="help-q"><summary>Why did Cookie Jar pause a site by itself?</summary><p>When a site keeps reloading or redirecting, or its banner keeps coming back, right after Cookie Jar acts, Cookie Jar steps back there for a while. Sites shows why and until when, with Resume.</p></details>
+            <details class="q box" name="help-q"><summary>Does anything leave my browser?</summary><p>Cookie Jar sends nothing on its own. Your settings, rules and paused sites, and the sites where you answer banners yourself, are kept in Chrome's sync storage: with Chrome sync on, Chrome copies them to your Google account and your other devices. Everything else, statistics and history included, stays in this browser. Beyond that, only a message you send with Contact us, or a report you open on GitHub, leaves it.</p></details>
+            <details class="q box" name="help-q"><summary>What happens during a call or full screen?</summary><p>While a tab is in a call or full screen, Cookie Jar holds still there, so nothing reloads or signs you out mid-call. It carries on once the call or full screen ends.</p></details>
+          </section>
+          <div class="help-side">
+            <section id="part-kinds">
+              <h2 tabindex="-1">Kinds of cookie</h2>
+              <div class="kinds" id="helpKinds"></div>
+            </section>
+            <section id="part-contact" class="box">
+              <h2 tabindex="-1">Get in touch</h2>
+              <p>Write to us, or report a broken site from the popup.</p>
+              <button type="button" class="pill main" id="helpContact">Contact us</button><a class="pill" id="helpGitHub" target="_blank" rel="noopener">Open on GitHub</a>
+              <p class="help-legal"><a href="#terms">Terms of Use</a> · <a href="#privacy">Privacy Policy</a></p>
+            </section>
           </div>
         </div>
       </div>
@@ -480,7 +455,7 @@
         <p class="legal-body">The Extension accesses cookie metadata (name, domain, expiry, and flags such as HttpOnly and Secure) from your browser in order to classify and selectively block cookies. Cookie values are never read, stored, or transmitted. The Extension does not access your browsing history, form data, passwords, or any other personal information.</p>
 
         <h3 class="legal-heading">3. Local Storage Only</h3>
-        <p class="legal-body">All data generated by the Extension — including your cookie category preferences, custom rules, per-domain overrides, and the blocked-cookie log used for Statistics — is stored exclusively in your browser using <code>chrome.storage.local</code>. This data never leaves your device and is not accessible to Snickerdoodles or any third party.</p>
+        <p class="legal-body">All data generated by the Extension — including your cookie category preferences, custom rules, per-domain overrides, and the daily counts used for Statistics — is stored exclusively in your browser using <code>chrome.storage.local</code>. This data never leaves your device and is not accessible to Snickerdoodles or any third party.</p>
 
         <h3 class="legal-heading">4. Cookie Classification</h3>
         <p class="legal-body">Cookies are classified locally using pattern-matching rules and heuristics bundled within the Extension. No cookie names, domains, or metadata are sent to any external server for classification or analysis. Classification happens entirely on your device.</p>
@@ -498,7 +473,7 @@
         <p class="legal-body">We may update this Privacy Policy from time to time to reflect changes in the Extension's functionality or applicable law. The effective date at the top of this page will reflect the most recent revision. We encourage you to review this policy periodically.</p>
 
         <h3 class="legal-heading">9. Contact</h3>
-        <p class="legal-body">If you have questions or concerns about this Privacy Policy or the Extension's data practices, please reach out using the <a href="#help" class="legal-link">Contact form</a>.</p>
+        <p class="legal-body">If you have questions or concerns about this Privacy Policy or the Extension's data practices, please reach out using the <a href="#help" class="legal-link" data-open="contact">Contact form</a>.</p>
       </div>
     </div>
   </section>
@@ -536,6 +511,61 @@
   </div>
 </dialog>
 
+<!-- ══ CONTACT ═════════════════════════════════════════ -->
+<!-- The contact form (help.js): Help's Contact us, the privacy text's Contact form link, and
+     the popup's "Send privately" (?panel=contact&report=1, filled with the report) open it. A
+     modal dialog beside the page's other dialogs, so that it never sits under a hidden
+     section. Nothing is sent until the form is. -->
+<dialog class="fp-ask" id="contactDialog" aria-labelledby="contactTitle">
+  <div class="fp-settings-modal">
+    <h2 id="contactTitle">Contact us</h2>
+    <button type="button" id="contactClose" aria-label="Close">×</button>
+    <form class="contact-form" id="contactForm" novalidate>
+      <div class="contact-field">
+        <label class="contact-label" for="cfName">Name</label>
+        <input class="contact-input" type="text" id="cfName" name="name" placeholder="Your name" autocomplete="name" autofocus>
+      </div>
+      <div class="contact-field">
+        <label class="contact-label" for="cfEmail">Email</label>
+        <input class="contact-input" type="email" id="cfEmail" name="email" placeholder="you@example.com" autocomplete="email">
+      </div>
+      <div class="contact-field">
+        <label class="contact-label" for="cfSubject">Subject</label>
+        <input class="contact-input" type="text" id="cfSubject" name="subject" placeholder="What's this about?">
+      </div>
+      <div class="contact-field">
+        <label class="contact-label" for="cfMessage">Message</label>
+        <textarea class="contact-input contact-textarea" id="cfMessage" name="message" placeholder="Your message…" rows="4"></textarea>
+      </div>
+
+      <!-- reCAPTCHA placeholder -->
+      <div class="recaptcha-box" id="recaptchaBox" aria-label="reCAPTCHA">
+        <div class="recaptcha-left">
+          <button type="button" class="recaptcha-checkbox" id="recaptchaCheck" aria-label="I'm not a robot" aria-checked="false" role="checkbox">
+            <svg class="recaptcha-check-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <polyline points="4 12 9 17 20 6" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <span class="recaptcha-label">I'm not a robot</span>
+        </div>
+        <div class="recaptcha-right">
+          <svg class="recaptcha-logo" viewBox="0 0 64 64" aria-hidden="true">
+            <circle cx="32" cy="32" r="30" fill="none" stroke="#4a90d9" stroke-width="4"/>
+            <path d="M32 10 L44 28 H36 V54 H28 V28 H20 Z" fill="#4a90d9"/>
+          </svg>
+          <span class="recaptcha-brand">reCAPTCHA</span>
+          <span class="recaptcha-policy">Privacy · Terms</span>
+        </div>
+      </div>
+
+      <div class="contact-actions">
+        <button type="submit" class="contact-submit" id="contactSubmit">Send Message</button>
+      </div>
+      <p class="contact-success fp-hidden" id="contactSuccess">Thanks! Your message has been sent. We'll be in touch soon.</p>
+    </form>
+  </div>
+</dialog>
+
 <script src="../utils/cookie-classifier.js"></script>
 <script src="../utils/prefs.js"></script>
 <script src="../utils/settings.js"></script>
@@ -566,5 +596,6 @@
 <script src="extra-rules.js"></script>
 <script src="backup.js"></script>
 <script src="fullpage.js"></script>
+<script src="help.js"></script>
 </body>
 </html>

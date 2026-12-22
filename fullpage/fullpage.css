@@ -565,50 +565,10 @@ html, body {
 .cust-forget-status { margin: 8px 0 0; }
 .cust-domain-hint { font-size: clamp(9px, 0.8vw, 11px); color: #b09080; font-style: italic; }
 
-/* ─── LEGAL PANELS ───────────────────────────── */
-.legal-panel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 38px;
-}
-
-.legal-card {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding: 20px 28px 28px;
-}
-
-.legal-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: #665747 transparent;
-}
-.legal-scroll::-webkit-scrollbar { width: 6px; }
-.legal-scroll::-webkit-scrollbar-track { background: transparent; }
-.legal-scroll::-webkit-scrollbar-thumb { background: #665747; border-radius: 6px; }
-
-.legal-title {
-  font-size: clamp(18px, 2.2vw, 30px);
-  font-weight: 700;
-  color: #8e725a;
-  margin-bottom: 4px;
-  line-height: 1.1;
-}
+/* ─── THE LEGAL PAGES ────────────────────────── */
 .legal-effective {
   font-size: clamp(10px, 0.9vw, 12px);
   color: #a08060;
-  margin-bottom: 18px;
-}
-.legal-intro {
-  font-size: clamp(11px, 1.1vw, 14px);
-  color: #8e6f48;
-  line-height: 1.6;
   margin-bottom: 18px;
 }
 .legal-heading {

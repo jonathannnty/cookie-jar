@@ -1048,6 +1048,51 @@ test('sites-empty: with no site, "No sites yet" and what shows here', { timeout:
   assert.match((await page.textContent('#sitesEmpty')).trim(), /^No sites yet/);
 });
 
+test('help: in two columns, the questions open one at a time and say what leaves the browser; one card per kind says what it is and whether it is kept; Contact us opens the form in a dialog; GitHub and the legal pages are linked', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  // The mockup's two columns: Questions on the left; Kinds of cookie, then Get in touch, on the right.
+  assert.equal(await page.evaluate(() => {
+    const [q, k, c] = ['part-questions', 'part-kinds', 'part-contact'].map((id) => document.getElementById(id).getBoundingClientRect());
+    return k.left >= q.right && Math.abs(c.left - k.left) < 1 && c.top >= k.bottom;
+  }), true, 'two columns');
+  assert.deepEqual(await page.locator('#part-questions summary').allTextContents(), ['A site looks broken. What do I do?', 'Why are some cookies kept?',
+    'Why did Cookie Jar pause a site by itself?', 'Does anything leave my browser?', 'What happens during a call or full screen?']);
+  const open = () => page.locator('#part-questions details').evaluateAll((els) => els.map((el) => el.open));
+  await page.click('#part-questions details:nth-of-type(1) summary');
+  await page.click('#part-questions details:nth-of-type(2) summary');
+  assert.deepEqual(await open(), [false, true, false, false, false]);
+  await page.click('#part-questions details:nth-of-type(4) summary');
+  assert.equal(await page.textContent('#part-questions details:nth-of-type(4) p'),
+    "Cookie Jar sends nothing on its own. Your settings, rules and paused sites, and the sites where you answer banners yourself, are kept in Chrome's sync storage: with Chrome sync on, Chrome copies them to your Google account and your other devices. Everything else, statistics and history included, stays in this browser. Beyond that, only a message you send with Contact us, or a report you open on GitHub, leaves it.");
+  assert.deepEqual(await page.locator('#part-kinds .kind-card').evaluateAll((els) => els.map((el) => [el.querySelector('h3').textContent, el.querySelector('p').textContent, el.querySelector('.kind-default').textContent])),
+    [['Necessary', 'Sign-in and security.', 'Always kept'], ['Session', 'Gone when you close the browser.', 'Always kept'], ['Authentication', 'Keeps you signed in.', 'Always kept'],
+      ['Tracking', 'Follows you across sites.', 'Deleted by default'], ['Advertising', 'Picks and measures ads.', 'Deleted by default'], ['Analytics', 'How people use a site.', 'Deleted by default'],
+      ['Functional', 'Your choices on a site.', 'Kept by default'], ['Third-party', 'Set by a site other than the one you are on.', 'Kept by default'], ['Unknown', 'Purpose not recognised.', 'Kept by default']]);
+  await page.click('#helpContact');
+  await page.waitForFunction(() => document.getElementById('contactDialog').matches(':modal'));
+  assert.equal(await page.locator('#contactDialog #recaptchaCheck').count(), 1);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('contactDialog').open && document.activeElement?.id === 'helpContact');
+  assert.match(await page.getAttribute('#helpGitHub', 'href'), /^https:\/\/github\.com\/[^/]+\/cookie-jar$/);
+  // Help's own links to the legal pages (the list's foot is hidden in a narrow window).
+  await page.click('#part-contact a[href="#terms"]');
+  await page.waitForFunction(() => !document.getElementById('section-terms').hidden);
+  await page.click('#nav-help');
+  await page.click('#part-contact a[href="#privacy"]');
+  await page.waitForFunction(() => !document.getElementById('section-privacy').hidden);
+  await page.click('#card-privacy a.legal-link');
+  await page.waitForFunction(() => document.getElementById('contactDialog').open);
+  // #help/kinds scrolls Kinds as near the top of the card as it can go: to the top, or to the
+  // card's end when the card cannot scroll that far (in two columns Kinds starts at the grid's
+  // top, beside Questions).
+  const kinds = await openExtensionPage(t, 'fullpage/fullpage.html#help/kinds');
+  await kinds.waitForFunction(() => {
+    const scroller = document.querySelector('#card-help .card-scroll');
+    return Math.abs(document.getElementById('part-kinds').getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 4
+      || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+  });
+});
+
 test('forget-history: Forget asks first and says what it cleared and kept; all stats, diagnostics and automatic pauses are gone, and the person\'s own pause remains', { timeout: 90000 }, async (t) => {
   t.after(() => resume(['kept.test', 'forgot.test']));
   // Cookie Jar deletes the trackers of a page: its stats, category counts included, and the

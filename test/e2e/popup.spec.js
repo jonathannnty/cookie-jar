@@ -1036,7 +1036,7 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   t.after(() => full.close());
   assert.ok(full.url().endsWith(`&from=${tabId}`), full.url());
   await full.waitForFunction(() => document.getElementById('cfMessage').value !== '', null, { polling: 50 });
-  assert.equal(await full.locator('#contactPanel').isVisible(), true);
+  await full.waitForFunction(() => document.getElementById('contactDialog').open && document.getElementById('contactDialog').matches(':modal'));
   assert.equal(await full.inputValue('#cfSubject'), 'Broken site report');
   assert.equal(await full.inputValue('#cfMessage'), report.preview);
   assert.equal(await ctx.sw.evaluate(async () => (await chrome.storage.session.get('reportDraft')).reportDraft), undefined,
