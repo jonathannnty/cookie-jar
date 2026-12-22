@@ -611,7 +611,8 @@ html, body {
 }
 
 /* ─── CONTACT SUBMIT / SUCCESS ───────────────── */
-.contact-actions { display: flex; }
+.contact-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.contact-actions .fp-inline-error { margin: 0; flex: 1 1 14em; }
 .contact-submit {
   background: #665747;
   color: #f4d6be;

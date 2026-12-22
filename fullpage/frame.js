@@ -33,8 +33,8 @@ const FullPageFrame = (() => {
   const links = [...document.querySelectorAll('#sections > li > a, .side-foot a')];
   const sectionOf = (link) => link.hash.slice(1);
 
-  // Shows the route's section, and only it, marks its link, and shows the Settings parts
-  // only in Settings; then a question left open (#askSheet, popup/ask.js) closes, as Escape
+  // Shows the route's section, and only it, marks its link, names it in the tab's title
+  // ('Settings – Cookie Jar'), and shows the Settings parts only in Settings; then a question left open (#askSheet, popup/ask.js) closes, as Escape
   // closes it (it resolves null), since it was about the section left; then the handlers of
   // the section left say it hides, and the shown section's say it shows, each with the route.
   // Focus then goes to the heading of the route's part, when it names one, without
@@ -53,6 +53,9 @@ const FullPageFrame = (() => {
     }
     const parts = document.getElementById('settingsParts');
     if (parts) parts.hidden = route.section !== 'settings';
+    // The tab's title names the section, so Back's list of pages tells them apart.
+    const heading = document.getElementById(`heading-${route.section}`)?.textContent;
+    document.title = heading ? `${heading} – Cookie Jar` : 'Cookie Jar';
     if (left !== null && left !== route.section) {
       const question = document.getElementById('askSheet');
       if (question?.open) question.close();

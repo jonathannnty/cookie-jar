@@ -54,7 +54,9 @@ const FullPageSites = (() => {
   const statuses = new Map();
 
   // Reads the paused sites, then draws. A read that works takes away the message of one that
-  // did not; one that does not keeps the list as it was.
+  // did not; one that does not keeps the list as it was, or, when none has worked yet, draws
+  // the list with no paused sites, so that the per-site rules (read from customRules on their
+  // own) show, can be edited and removed, and Add opens the new site's row.
   async function render() {
     const read = ++reads;
     let reply = null;
@@ -62,6 +64,10 @@ const FullPageSites = (() => {
     if (read !== reads) return;
     if (!Array.isArray(reply?.sites)) {
       showMessage('sitesError', PAUSED_UNREAD);
+      if (pauses === null) {
+        pauses = [];
+        draw();
+      }
       return;
     }
     if ($('sitesError').textContent === PAUSED_UNREAD) showMessage('sitesError', '');

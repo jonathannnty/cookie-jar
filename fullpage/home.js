@@ -183,11 +183,15 @@ const FullPageHome = (() => {
   }
 
   // ── The welcome (first visit only) ─────────────────────
-  // Shown while notices.welcome is not yet 'shown'. Once it shows on a visible page (at
-  // load, or at the first visibilitychange to visible: the install opens the page in a
-  // background tab), it is stored as shown, next to the popup's notices, so no later visit
-  // shows it, dismissed or not. It stays on this page until Got it hides it.
+  // Shown while notices.welcome is not yet 'shown'. Once it is seen, that is once Home is
+  // the section on screen and the page is visible (at load, at the first visibilitychange
+  // to visible: the install opens the page in a background tab, or at the first switch to
+  // Home: a first visit may start in Settings, from Extension options or the popup's note),
+  // it is stored as shown, next to the popup's notices, so no later visit shows it,
+  // dismissed or not. It stays on this page until Got it hides it.
   const welcome = $('welcome');
+  // The welcome is on Home and not yet stored as shown (set once notices are read).
+  let welcomeWaits = false;
 
   // Stores the welcome as shown, keeping the other notices as stored now; a write that fails
   // leaves it for the next visit.
@@ -207,16 +211,17 @@ const FullPageHome = (() => {
     }
     if (notices?.welcome === 'shown') return;
     welcome.hidden = false;
-    if (document.visibilityState === 'visible') {
-      welcomeShown();
-      return;
-    }
-    document.addEventListener('visibilitychange', function seen() {
-      if (document.visibilityState !== 'visible') return;
-      document.removeEventListener('visibilitychange', seen);
-      welcomeShown();
-    });
+    welcomeWaits = true;
+    welcomeSeen();
   }
+
+  // Stores the welcome as shown once it is seen: Home on screen, the page visible.
+  function welcomeSeen() {
+    if (!welcomeWaits || !shown || document.visibilityState !== 'visible') return;
+    welcomeWaits = false;
+    welcomeShown();
+  }
+  document.addEventListener('visibilitychange', welcomeSeen);
 
   $('welcomeDone').addEventListener('click', () => {
     welcome.hidden = true;
@@ -309,6 +314,7 @@ const FullPageHome = (() => {
   FullPageFrame.on('home', {
     show: () => {
       shown = true;
+      welcomeSeen();
       render();
     },
     hide: () => {

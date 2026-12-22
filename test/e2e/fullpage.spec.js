@@ -1018,6 +1018,27 @@ test('sites-empty: with no site, "No sites yet" and what shows here', { timeout:
   assert.match((await page.textContent('#sitesEmpty')).trim(), /^No sites yet/);
 });
 
+test('sites-unread: with no answer to the paused sites, Sites says so and still shows the per-site rules, which can be edited, and Add opens the new row', { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([handleAsUsual(), removeSync('customRules')]));
+  await writeSync({ customRules: { domains: [{ domain: 'unread.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  await ctx.sw.evaluate(() => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    CJMessages.handle = (msg, sender) => (msg?.type === 'GET_PAUSES' ? Promise.resolve(undefined) : real(msg, sender));
+  });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  const row = page.locator('#sitesList > li[data-site="unread.example"]');
+  await row.waitFor();
+  assert.equal(await page.textContent('#sitesError'), 'The paused sites could not be read. Try again.');
+  await row.getByRole('button', { name: 'Edit rules' }).click();
+  await row.locator('button[data-action="analytics:allow"]').click();
+  await until('analytics is allowed', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);
+  await page.click('#sitesAdd');
+  await page.fill('#sitesAddInput', 'added.example');
+  await page.click('#sitesAddConfirm');
+  await page.locator('#sitesList > li[data-site="added.example"] .site-edit').waitFor();
+});
+
 test('help: in two columns, the questions open one at a time and say what leaves the browser; one card per kind says what it is and whether it is kept; Contact us opens the form in a dialog; GitHub and the legal pages are linked', { timeout: 60000 }, async (t) => {
   const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
   // The mockup's two columns: Questions on the left; Kinds of cookie, then Get in touch, on the right.
@@ -1061,6 +1082,54 @@ test('help: in two columns, the questions open one at a time and say what leaves
     return Math.abs(document.getElementById('part-kinds').getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 4
       || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
   });
+});
+
+test('help-report-no-draft: "Send privately" with no draft kept opens the contact form empty on Help, but not once Help has been left', { timeout: 60000 }, async (t) => {
+  t.after(handleAsUsual);
+  // No draft: the worker has none (none was kept, or it was taken before a reload).
+  await ctx.sw.evaluate(() => CJReport.takeDraft());
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html?panel=contact&report=1');
+  await page.waitForFunction(() => document.getElementById('contactDialog').open);
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('cfSubject').value, document.getElementById('cfMessage').value]), ['', '']);
+  assert.equal(await page.evaluate(() => !document.getElementById('section-help').hidden), true);
+  // The worker answers late; the person has gone to Home by then.
+  await ctx.sw.evaluate(() => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    CJMessages.handle = (msg, sender) => (msg?.type === 'TAKE_REPORT_DRAFT' ? new Promise((resolve) => setTimeout(() => resolve(real(msg, sender)), 1500)) : real(msg, sender));
+  });
+  const late = await openExtensionPage(t, 'fullpage/fullpage.html?panel=contact&report=1');
+  await late.click('#nav-home');
+  await sleep(2500);
+  assert.equal(await late.evaluate(() => document.getElementById('contactDialog').open), false, 'not opened over Home');
+});
+
+test('help-contact-missing: Send with a field empty or the robot box unticked says what is missing beside Send and focuses the first of it; the next Send clears it', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  // Nothing goes out in this test: the form's send is answered in the page.
+  await page.route('https://formspree.io/**', (route) => route.fulfill({ status: 200, body: '{}', contentType: 'application/json' }));
+  await page.evaluate(() => { window.fetch = async () => new Response('{}', { status: 200 }); });
+  await page.click('#helpContact');
+  await page.waitForFunction(() => document.getElementById('contactDialog').open);
+  const MISSING = 'Fill in every field and tick "I\'m not a robot" first.';
+  await page.click('#contactSubmit');
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('contactMissing').textContent, document.getElementById('contactMissing').hidden,
+    document.getElementById('contactMissing').getAttribute('role'), document.activeElement.id]), [MISSING, false, 'alert', 'cfName']);
+  await page.fill('#cfName', 'A');
+  await page.fill('#cfEmail', 'a@example.com');
+  await page.fill('#cfSubject', 'Hello');
+  await page.fill('#cfMessage', 'Hi');
+  await page.click('#contactSubmit');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'recaptchaCheck', 'the robot box, the first missing');
+  await page.click('#recaptchaCheck');
+  await page.click('#contactSubmit');
+  assert.equal(await page.locator('#contactMissing').isHidden(), true);
+});
+
+test('help-kept-answer: "Why are some cookies kept?" names the kinds Settings lets you choose, and the ones kept unless an extra rule deletes them', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  assert.equal(await page.textContent('#part-questions details:nth-of-type(2) p'),
+    'Cookies that keep you signed in, keep a site secure or remember your choices are kept, so sites keep working. Necessary, session and sign-in cookies are always kept. Settings > Cookie kinds lets you choose tracking, advertising, analytics and functional cookies; third-party and unknown cookies are kept unless an extra rule deletes them.');
 });
 
 test('forget-history: Forget asks first and says what it cleared and kept; all stats, diagnostics and automatic pauses are gone, and the person\'s own pause remains', { timeout: 90000 }, async (t) => {
@@ -1513,6 +1582,19 @@ test('home-welcome: the welcome shows on the first visit only: it is stored as s
   await page.click('#welcomeDone');
   await page.locator('#welcome').waitFor({ state: 'hidden' });
   assert.equal(await page.evaluate(() => document.activeElement.id), 'heading-home');
+});
+
+test('home-welcome-elsewhere: a first visit that starts in Settings stores no welcome; the welcome shows once Home does, and only then is stored as shown', { timeout: 60000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } })));
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings');
+  await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+  await sleep(800);
+  assert.equal((await readLocal('notices')).welcome, undefined, 'not seen in Settings');
+  await page.click('#nav-home');
+  await page.locator('#welcome').waitFor();
+  await until('the welcome is stored as shown', async () => (await readLocal('notices'))?.welcome === 'shown');
+  assert.equal((await readLocal('notices')).firstOpen, 'shown');
 });
 
 test("home-boxes: Today's counts, read again when the page is shown again; the three switches' states; how many sites are treated differently; the links to Sites and Statistics", { timeout: 60000 }, async (t) => {

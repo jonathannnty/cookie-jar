@@ -71,6 +71,9 @@ const FullPageHelp = (() => {
   });
 
   // ── The contact form ──
+  // Send with a field left empty or the robot box unticked sends nothing, says what is
+  // missing beside Send (an alert, until the next Send) and puts focus on the first of it.
+  const MISSING = 'Fill in every field and tick "I\'m not a robot" first.';
   let recaptchaPassed = false;
 
   $('recaptchaCheck')?.addEventListener('click', function () {
@@ -88,7 +91,13 @@ const FullPageHelp = (() => {
     const message = $('cfMessage')?.value.trim();
     const success = $('contactSuccess');
     const submit  = $('contactSubmit');
-    if (!name || !email || !subject || !message || !recaptchaPassed) return;
+    const missing = [[name, 'cfName'], [email, 'cfEmail'], [subject, 'cfSubject'], [message, 'cfMessage'], [recaptchaPassed, 'recaptchaCheck']]
+      .find(([value]) => !value);
+    showMessage('contactMissing', missing ? MISSING : '');
+    if (missing) {
+      $(missing[1])?.focus();
+      return;
+    }
 
     submit.disabled = true;
 
@@ -126,17 +135,21 @@ const FullPageHelp = (() => {
 
   // The popup's "Send privately" (spec 5.10) opens this page with ?panel=contact&report=1:
   // the contact form, with "Broken site report" as the subject and the report the person
-  // previewed as the message, taken from the worker once (TAKE_REPORT_DRAFT), then opened.
-  // Nothing is sent until the person submits the form.
+  // previewed as the message, taken from the worker once (TAKE_REPORT_DRAFT), then opened;
+  // with no draft (none was kept, or it was taken before a reload), the form opens empty, as
+  // the old page's did. It opens only while Help is on screen: left before the draft came,
+  // Help does not open it over another section. Nothing is sent until the person submits it.
   async function takeReportDraft() {
     const draft = await chrome.runtime.sendMessage({ type: 'TAKE_REPORT_DRAFT' }).catch(() => null);
-    if (!draft || typeof draft.text !== 'string') return;
-    $('cfSubject').value = 'Broken site report';
-    $('cfMessage').value = draft.text;
-    openContact();
+    if (draft && typeof draft.text === 'string') {
+      $('cfSubject').value = 'Broken site report';
+      $('cfMessage').value = draft.text;
+    }
+    if (helpShown) openContact();
   }
 
   let draftTaken = false;
+  let helpShown = false;
   // Leaving the section the form was opened over (Back, say) closes it: a modal left open
   // over a hidden section would leave the page shown inert behind it.
   const closeContact = () => {
@@ -144,6 +157,7 @@ const FullPageHelp = (() => {
   };
   FullPageFrame.on('help', {
     show(route) {
+      helpShown = true;
       const part = route.part ? $(`part-${route.part}`) : null;
       if (part && scroller) placePart(scroller, part);
       if (route.report && !draftTaken) {
@@ -151,7 +165,10 @@ const FullPageHelp = (() => {
         takeReportDraft();
       }
     },
-    hide: closeContact,
+    hide() {
+      helpShown = false;
+      closeContact();
+    },
   });
   FullPageFrame.on('privacy', { hide: closeContact });
 

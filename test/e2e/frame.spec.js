@@ -168,6 +168,15 @@ test("frame-click-address: a section's show handler sees its own address, and Ba
   assert.equal(await page.evaluate(() => location.hash), '#sites');
 });
 
+test("frame-title: the tab's title names the section shown, '<heading> – Cookie Jar'", { timeout: 60000 }, async (t) => {
+  const page = await openFull(t);
+  assert.equal(await page.title(), 'Home – Cookie Jar');
+  for (const [s, heading] of [['statistics', 'Statistics'], ['sites', 'Sites'], ['settings', 'Settings'], ['help', 'Help'], ['terms', 'Terms of Use'], ['privacy', 'Privacy Policy']]) {
+    await page.click(`#nav-${s}`);
+    await page.waitForFunction((title) => document.title === title, `${heading} – Cookie Jar`);
+  }
+});
+
 test("frame-legal: Terms of Use and Privacy Policy open in the frame from the list's foot", { timeout: 60000 }, async (t) => {
   const page = await openFull(t);
   await page.click('#nav-terms');

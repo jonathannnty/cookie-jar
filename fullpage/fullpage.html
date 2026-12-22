@@ -297,7 +297,7 @@
           <section id="part-questions">
             <h2 tabindex="-1">Questions</h2>
             <details class="q box" name="help-q"><summary>A site looks broken. What do I do?</summary><p>Open the popup on that site and choose "Something broken?". It pauses Cookie Jar there and offers to reload. If you want, it also helps you report the site.</p></details>
-            <details class="q box" name="help-q"><summary>Why are some cookies kept?</summary><p>Cookies that keep you signed in, keep a site secure or remember your choices are kept, so sites keep working. Necessary, session and sign-in cookies are always kept; Settings &gt; Cookie kinds lets you choose the rest.</p></details>
+            <details class="q box" name="help-q"><summary>Why are some cookies kept?</summary><p>Cookies that keep you signed in, keep a site secure or remember your choices are kept, so sites keep working. Necessary, session and sign-in cookies are always kept. Settings &gt; Cookie kinds lets you choose tracking, advertising, analytics and functional cookies; third-party and unknown cookies are kept unless an extra rule deletes them.</p></details>
             <details class="q box" name="help-q"><summary>Why did Cookie Jar pause a site by itself?</summary><p>When a site keeps reloading or redirecting, or its banner keeps coming back, right after Cookie Jar acts, Cookie Jar steps back there for a while. Sites shows why and until when, with Resume.</p></details>
             <details class="q box" name="help-q"><summary>Does anything leave my browser?</summary><p>Cookie Jar sends nothing on its own. Your settings, rules and paused sites, and the sites where you answer banners yourself, are kept in Chrome's sync storage: with Chrome sync on, Chrome copies them to your Google account and your other devices. Everything else, statistics and history included, stays in this browser. Beyond that, only a message you send with Contact us, or a report you open on GitHub, leaves it.</p></details>
             <details class="q box" name="help-q"><summary>What happens during a call or full screen?</summary><p>While a tab is in a call or full screen, Cookie Jar holds still there, so nothing reloads or signs you out mid-call. It carries on once the call or full screen ends.</p></details>
@@ -470,6 +470,7 @@
 
       <div class="contact-actions">
         <button type="submit" class="contact-submit" id="contactSubmit">Send Message</button>
+        <p class="fp-inline-error" id="contactMissing" role="alert" hidden></p>
       </div>
       <p class="contact-success fp-hidden" id="contactSuccess">Thanks! Your message has been sent. We'll be in touch soon.</p>
     </form>
