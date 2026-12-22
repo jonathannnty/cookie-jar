@@ -252,6 +252,27 @@ body {
 /* A row's main action (Keep paused): the main button's colours, as .btn-save has them. */
 .status-action--main { background: var(--c-primary); color: #fff; }
 .status-action--main:hover { background: #7B4B1F; }
+/* On the status line and its notes (Resume, Choose again on this site, Resume now, Turn
+   back on) a button reads as a clickable word, bold and underlined, with no fill or
+   outline; it stays a <button>, with the focus ring below. The main action (Keep paused)
+   and the sheets' buttons keep the pill. */
+.status-line .status-action:not(.status-action--main),
+.status-notes .status-action {
+  margin: 2px 8px 0 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 700;
+  color: var(--c-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.status-line .status-action:not(.status-action--main)::after,
+.status-notes .status-action::after { content: none; }
+.status-line .status-action:not(.status-action--main):hover,
+.status-notes .status-action:hover { background: none; color: var(--c-fg); }
+/* A little room between a note's last word and its button. */
+.status-note .status-action { margin-left: 4px; }
 /* Focus shows on every control a keyboard reaches (G5). */
 .status-action:focus-visible,
 .status-link:focus-visible,
