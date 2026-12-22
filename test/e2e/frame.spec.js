@@ -179,3 +179,29 @@ test("frame-legal: Terms of Use and Privacy Policy open in the frame from the li
   await page.click('#nav-privacy');
   assert.equal(await page.textContent('#heading-privacy'), 'Privacy Policy');
 });
+
+const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
+test('long-site-name: a 63-character site is cut with an ellipsis in Back, By website and Sites, and nothing reaches past its box', { timeout: 90000 }, async (t) => {
+  const site = await ctx.context.newPage();
+  t.after(() => site.close());
+  await site.goto(server.url(LONG, '/plain.html'));
+  const tabId = await tabIdOf(ctx.sw, site);
+  t.after(() => ctx.sw.evaluate((s) => CJMessages.handle({ type: 'RESUME_SITE', site: s, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }), LONG));
+  await ctx.sw.evaluate((id) => CJMessages.handle({ type: 'PAUSE_SITE', tabId: id }, { url: chrome.runtime.getURL('popup/popup.html') }), tabId);
+  await ctx.sw.evaluate((s) => chrome.storage.local.set({ stats: CookieJarStats.addAll(CookieJarStats.empty(Date.now()), [{ category: 'tracking', site: s }], Date.now()) }), LONG);
+  const page = await openFull(t, `?from=${tabId}`);
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.waitForFunction((s) => document.querySelector('#btnBack .back-text').textContent === `Back to ${s}`, LONG);
+  const cut = (selector, within) => page.evaluate(([sel, box]) => {
+    const el = document.querySelector(sel);
+    return { cut: el.scrollWidth > el.clientWidth, inside: el.getBoundingClientRect().right <= document.querySelector(box).getBoundingClientRect().right + 0.5 };
+  }, [selector, within]);
+  assert.deepEqual(await cut('#btnBack .back-text', '#side'), { cut: true, inside: true });
+  await page.click('#nav-statistics');
+  await page.waitForFunction((s) => document.querySelector('#statsRank li:not(.sk) .nm')?.textContent === s, LONG);
+  assert.deepEqual(await cut('#statsRank li:not(.sk) .nm', '#statsRank li:not(.sk)'), { cut: true, inside: true });
+  await page.click('#nav-sites');
+  await page.waitForFunction((s) => document.querySelector(`#sitesList > li[data-site="${s}"]`), LONG);
+  assert.deepEqual(await cut(`#sitesList > li[data-site="${LONG}"] .site`, `#sitesList > li[data-site="${LONG}"] .site-name`), { cut: true, inside: true });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});

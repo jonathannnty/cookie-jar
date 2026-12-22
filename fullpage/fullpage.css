@@ -515,68 +515,7 @@ html, body {
 .fp-ask-buttons .btn-cancel { background: rgba(102,87,71,0.1); border: 1.5px solid rgba(102,87,71,0.25); color: #665747; font-weight: 500; }
 .fp-ask-buttons .btn-cancel:hover { background: rgba(102,87,71,0.18); border-color: #665747; }
 
-/* ─── THE COUNT ROW (Sites' rule count, until Task 13) ─ */
-.stats-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.stats-count {
-  font-size: clamp(11px, 1.1vw, 14px);
-  color: #665747;
-  font-weight: 400;
-}
-
-.stats-headline {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-/* ─── CUSTOMIZE PANEL ────────────────────────── */
-.customize-panel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding-bottom: 38px;
-}
-
-.customize-card {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.cust-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  scrollbar-width: none;
-  margin-top: 12px;
-}
-.cust-body::-webkit-scrollbar { display: none; }
-
-.cust-section {
-  padding: 14px 0;
-  border-bottom: 1px solid rgba(102,87,71,0.15);
-}
-.cust-section:first-child { padding-top: 0; }
-.cust-section:last-child { border-bottom: none; padding-bottom: 0; }
-
-.cust-section-title {
-  font-size: clamp(13px, 1.3vw, 17px);
-  font-weight: 700;
-  color: #8e725a;
-  margin-bottom: 4px;
-}
+/* ─── THE OLD PAGE'S FIELDS (Settings' Extra rules, Backup, the import preview) ─ */
 .cust-section-desc {
   font-size: clamp(10px, 0.9vw, 12px);
   color: #665747;
@@ -590,8 +529,6 @@ html, body {
   font-size: 0.95em;
   color: #665747;
 }
-
-.cust-input-row { display: flex; gap: 8px; align-items: center; }
 
 .cust-input {
   flex: 1;
@@ -624,48 +561,9 @@ html, body {
 
 .fp-inline-error { margin-top: 6px; font-size: clamp(10px, 0.9vw, 12px); font-weight: 500; color: #943030; }
 
-.cust-domain-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-
-.cust-domain-item, .cust-paused-item {
-  background: rgba(255,255,255,0.3);
-  border-radius: 12px;
-  padding: 10px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.cust-domain-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.cust-domain-paused { margin-left: auto; font-size: clamp(9px, 0.8vw, 11px); color: #943030; font-style: italic; }
-
-/* Paused sites: each reason on its line, its source first; the row's buttons at its right. */
-.cust-paused-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.cust-paused-btn { padding: 4px 12px; }
-.cust-paused-reasons { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
-.cust-paused-reason { font-size: clamp(10px, 0.9vw, 12px); color: #665747; line-height: 1.4; }
-.cust-paused-source {
-  display: inline-block; margin-right: 6px; padding: 0 7px; border-radius: 20px;
-  background: rgba(102,87,71,0.12); font-weight: 600; font-size: 0.9em;
-}
 /* Rendered while empty: it is a live region, so what it then says is announced. */
 .cust-forget-status { margin: 8px 0 0; }
-.cust-domain-name { font-size: clamp(11px, 1.1vw, 14px); font-weight: 600; color: #665747; }
-.cust-remove-btn {
-  background: none; border: none; color: #b09080;
-  cursor: pointer; font-size: 16px; line-height: 1; padding: 0 4px;
-}
-.cust-remove-btn:hover { color: #665747; }
-.cust-domain-cats { display: flex; flex-wrap: wrap; gap: 5px; }
 .cust-domain-hint { font-size: clamp(9px, 0.8vw, 11px); color: #b09080; font-style: italic; }
-
-.cust-cat-chip {
-  padding: 3px 8px; border-radius: 20px;
-  font-size: clamp(9px, 0.85vw, 11px); font-weight: 500;
-  cursor: pointer; user-select: none;
-  background: rgba(102,87,71,0.1); color: #8e725a;
-  transition: background 0.15s, color 0.15s;
-}
-.cust-cat-chip.allow { background: rgba(80,160,100,0.22); color: #3c7a50; }
-.cust-cat-chip.block { background: rgba(190,70,70,0.18); color: #943030; }
 
 /* ─── LEGAL PANELS ───────────────────────────── */
 .legal-panel {

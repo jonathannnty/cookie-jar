@@ -59,11 +59,10 @@ async function openExtensionPage(t, path) {
   return page;
 }
 
-// The full page's Customize view, once the page has read the rules.
-async function openRules(t) {
-  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#nav-sites');
+// The full page's Sites, once it has drawn the stored sites (the All tab's count).
+async function openSites(t) {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  await page.waitForFunction(() => /^\d+$/.test(document.querySelector('#sitesTabs [data-tab="all"] .n')?.textContent ?? ''));
   return page;
 }
 
@@ -309,13 +308,13 @@ test('settings-rules: the open full page shows a rule that arrives by sync, and 
   const first = { domain: 'first.example', overrides: {} };
   const second = { domain: 'second.example', overrides: { tracking: false } };
   await writeSync({ customRules: { domains: [first], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
-  await page.locator('.cust-domain-name', { hasText: 'first.example' }).waitFor();
+  const page = await openSites(t);
+  await page.locator('#sitesList > li[data-site="first.example"]').waitFor();
 
   // A rule for second.example arrives by sync (another device, or an import in Options).
   await writeSync({ customRules: { domains: [first, second], maxAgeDays: null, blockedPatterns: [] } });
-  await page.locator('.cust-domain-name', { hasText: 'second.example' }).waitFor();
-  assert.equal(await page.textContent('#custRuleCount'), '2 rules active');
+  await page.locator('#sitesList > li[data-site="second.example"]').waitFor();
+  assert.equal(await page.textContent('#sitesTabs [data-tab="rules"]'), 'With rules 2');
 
   // The person adds a pattern in Settings and allows analytics on first.example in Sites: the
   // rule that arrived stays.
@@ -326,7 +325,9 @@ test('settings-rules: the open full page shows a rule that arrives by sync, and 
   await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
   await until('the pattern is saved', async () => (await readSync('customRules')).blockedPatterns.includes('my_cookie*'));
   await page.click('#nav-sites');
-  await page.locator('.cust-domain-item', { hasText: 'first.example' }).locator('.cust-cat-chip', { hasText: 'Analytics' }).click();
+  const firstRow = page.locator('#sitesList > li[data-site="first.example"]');
+  await firstRow.getByRole('button', { name: 'Edit rules' }).click();
+  await firstRow.locator('button[data-action="analytics:allow"]').click();
   await until('analytics is allowed on first.example', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);
   assert.deepEqual(await readSync('customRules'), {
     domains: [{ domain: 'first.example', overrides: { analytics: true } }, second],

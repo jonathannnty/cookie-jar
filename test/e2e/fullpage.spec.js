@@ -48,14 +48,22 @@ const removeSync = (keys) => ctx.sw.evaluate((k) => chrome.storage.sync.remove(k
 const defaultPrefs = () => ctx.sw.evaluate(() => CookiePrefs.DEFAULT_PREFS);
 const resetPrefs = () => ctx.sw.evaluate(() => chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS }));
 
-// The sites paused outside incognito, as the worker lists them; a resume of each.
+// The sites paused outside incognito, as the worker lists them; a resume of each. The synced
+// list loses them in one write first, so that a resume of many sites (forty, say) stays
+// within sync's writes a minute: each RESUME_SITE then finds its site gone from it and writes
+// it no more, and ends the rest of its pauses.
 const pausedSites = () => ctx.sw.evaluate(async () => (await CJMessages.handle({ type: 'GET_PAUSES', incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') })).sites);
-const resume = (sites) => ctx.sw.evaluate(
-  (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }))),
-  sites,
-);
+const resume = (sites) => ctx.sw.evaluate(async (list) => {
+  const { pausedSites: synced } = await chrome.storage.sync.get('pausedSites');
+  if (Array.isArray(synced) && synced.some((site) => list.includes(site))) {
+    await chrome.storage.sync.set({ pausedSites: synced.filter((site) => !list.includes(site)) });
+  }
+  return Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') })));
+}, sites);
 // The person pauses the sites, as an import does.
 const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
+// A message from the popup, handled in the worker.
+const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
 
 // From now on the worker answers IMPORT_PAUSES as told: 'refuse' replies {ok: false,
 // error}, as a refused import does; 'fail' rejects, so the page gets undefined, as from
@@ -124,6 +132,16 @@ async function openFullPageFrom(t, fromTabId, query = '') {
   return page;
 }
 
+// path on host in a new tab, once content.js has reported its top document.
+async function openWebPage(t, host, path = '/plain.html') {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url(host, path));
+  const tabId = await tabIdOf(ctx.sw, page);
+  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true);
+  return { page, tabId };
+}
+
 // Clicks Back on the full page; resolves once the full page has closed, with the URLs
 // its main frame navigated to meanwhile.
 async function clickBack(fullPage) {
@@ -137,11 +155,10 @@ async function clickBack(fullPage) {
   return navigations;
 }
 
-// The full page's per-site rules, once the stored ones have loaded.
-async function openRules(t) {
-  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#nav-sites');
+// The full page's Sites, once it has drawn the stored sites (the All tab's count).
+async function openSites(t) {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  await page.waitForFunction(() => /^\d+$/.test(document.querySelector('#sitesTabs [data-tab="all"] .n')?.textContent ?? ''));
   return page;
 }
 
@@ -402,24 +419,26 @@ test('fullpage-settings: opening the settings shows the rows as stored, changed 
 test('fullpage-rules: co.uk shows "Enter a site like example.com" and saves nothing; a typed URL is saved as its site', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
-  const page = await openRules(t);
-  const message = page.locator('#custDomainError');
-  await page.fill('#custDomainInput', 'co.uk');
-  await page.click('#custAddDomain');
+  const page = await openSites(t);
+  const message = page.locator('#sitesAddError');
+  await page.click('#sitesAdd');
+  await page.fill('#sitesAddInput', 'co.uk');
+  await page.click('#sitesAddConfirm');
   await message.waitFor();
   assert.equal(await message.textContent(), 'Enter a site like example.com');
   assert.equal(await readSync('customRules'), undefined, 'nothing saved');
-  assert.equal(await page.locator('.cust-domain-item').count(), 0, 'no rule shows');
+  assert.equal(await page.locator('#sitesList > li').count(), 0, 'no rule shows');
 
-  await page.fill('#custDomainInput', 'https://www.Example.com/path?q=1');
-  await page.press('#custDomainInput', 'Enter');
+  await page.fill('#sitesAddInput', 'https://www.Example.com/path?q=1');
+  await page.press('#sitesAddInput', 'Enter');
   await until('the rule is saved', async () => (await readSync('customRules'))?.domains?.length === 1);
   assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'example.com', overrides: {} }]);
   assert.equal(await message.isVisible(), false, 'the message is gone');
-  assert.equal(await page.locator('.cust-domain-name').textContent(), 'example.com');
+  await page.locator('#sitesList > li[data-site="example.com"]').waitFor();
+  assert.deepEqual(await page.locator('#sitesList > li').evaluateAll((els) => els.map((el) => el.dataset.site)), ['example.com']);
 });
 
-test('fullpage-rules: a stored rule and pattern show as text, with chips for tracking, advertising, analytics and functional only', { timeout: 60000 }, async (t) => {
+test('fullpage-rules: a stored rule and pattern show as text, and Edit rules decides tracking, advertising, analytics and functional only', { timeout: 60000 }, async (t) => {
   t.after(() => removeSync('customRules'));
   // Written as stored data: an import would key the rule by site, which drops it.
   await writeSync({
@@ -429,16 +448,17 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
       blockedPatterns: ['<i>p</i>*'],
     },
   });
-  const page = await openRules(t);
-  assert.equal(await page.locator('.cust-domain-name').textContent(), '<b>x</b>.com');
-  assert.equal(await page.locator('.cust-domain-name b').count(), 0, 'no b element in the rule\'s name');
-  const chips = page.locator('.cust-domain-item .cust-cat-chip');
-  assert.deepEqual(await chips.allTextContents(), ['Tracking', 'Ads', 'Analytics', 'Functional']);
-  assert.deepEqual(await chips.evaluateAll((els) => els.map((el) => el.className)),
-    ['cust-cat-chip block', 'cust-cat-chip', 'cust-cat-chip', 'cust-cat-chip allow']);
+  const page = await openSites(t);
+  const row = page.locator('#sitesList > li[data-site="<b>x</b>.com"]');
+  assert.equal(await row.locator('.site').textContent(), '<b>x</b>.com');
+  assert.equal(await row.locator('.tag.block').textContent(), 'Tracking deleted');
+  assert.equal(await row.locator('b').count(), 0, 'no b element in the rule\'s row');
+  await row.getByRole('button', { name: 'Edit rules' }).click();
+  assert.deepEqual(await row.locator('.kind-choice').evaluateAll((els) => els.map((el) => [el.dataset.kind, el.querySelector('.kind').textContent])),
+    [['tracking', 'Tracking'], ['advertising', 'Ads'], ['analytics', 'Analytics'], ['functional', 'Functional']]);
 
-  // The chips and the pattern's × still act on the stored rules.
-  await chips.filter({ hasText: 'Ads' }).click();
+  // Edit rules and the pattern's × still act on the stored rules.
+  await row.locator('button[data-action="advertising:allow"]').click();
   await until('advertising is allowed on the rule', async () => (await readSync('customRules')).domains[0].overrides.advertising === true);
   assert.deepEqual((await readSync('customRules')).domains[0].overrides,
     { session: false, 'third-party': false, tracking: false, functional: true, advertising: true });
@@ -715,11 +735,13 @@ for (const which of ['options', 'fullpage']) {
   });
 }
 
-test('fullpage-import: an open Customize view shows the imported rules, and × removes the rule it is on', { timeout: 60000 }, async (t) => {
+test('fullpage-import: an open Sites list shows the imported rules, and Remove takes away the rule it is on', { timeout: 60000 }, async (t) => {
   t.after(() => removeSync('customRules'));
   await writeSync({ customRules: { domains: [{ domain: 'old.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
-  assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['old.example']);
+  const page = await openSites(t);
+  const sitesShown = () => page.locator('#sitesList > li').evaluateAll((els) => els.map((el) => el.dataset.site));
+  await page.locator('#sitesList > li[data-site="old.example"]').waitFor();
+  assert.deepEqual(await sitesShown(), ['old.example']);
   // The import, in Settings, replaces the rules Sites shows.
   await page.click('#nav-settings');
   const texts = await importOn(page, 'fullpage', {
@@ -728,8 +750,9 @@ test('fullpage-import: an open Customize view shows the imported rules, and × r
   });
   assert.ok(texts.includes(IMPORTS.fullpage.ok), `success shows: ${JSON.stringify(texts)}`);
   await page.click('#nav-sites');
-  assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['a.example', 'b.example']);
-  await page.locator('.cust-domain-item', { hasText: 'b.example' }).locator('.cust-remove-btn').click();
+  await page.locator('#sitesList > li[data-site="b.example"]').waitFor();
+  assert.deepEqual(await sitesShown(), ['a.example', 'b.example']);
+  await page.locator('#sitesList > li[data-site="b.example"]').getByRole('button', { name: 'Remove' }).click();
   await until('a rule is removed', async () => (await readSync('customRules')).domains.length === 1);
   assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'a.example', overrides: {} }]);
 });
@@ -831,7 +854,7 @@ test('settings-reset: Reset asks in a dialog what it keeps, and keeps it', { tim
   assert.equal(await page.textContent('#fpResetSaved'), 'Saved');
 });
 
-// ── Paused sites (story F4) and "Forget Cookie Jar's history" (story H10) ──
+// ── Sites: paused sites and per-site rules (story F4), and "Forget Cookie Jar's history" (story H10) ──
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 // chrome.storage.local and session, read and written in the worker.
@@ -843,10 +866,8 @@ const recordWith = (at, names) => ({
   at, standDown: { lastEnd: null, cool: { R1: null, R2: null } }, banners: { lastEnd: at - WEEK, cool: { R3: null, R4: null } }, names,
 });
 
-// The site's row in the Customize view's Paused sites.
-const pausedRow = (page, site) => page.locator('.cust-paused-item', {
-  has: page.locator('.cust-domain-name', { hasText: new RegExp(`^${site.replace(/\./g, '\\.')}$`) }),
-});
+// The site's row in Sites.
+const pausedRow = (page, site) => page.locator(`#sitesList > li[data-site="${site}"]`);
 
 // A page of the site sets the tracker _fbp, as its own scripts would; resolves once Cookie
 // Jar has deleted it, failing after 10 s.
@@ -858,7 +879,7 @@ async function trackerGoes(t, site) {
   await page.waitForFunction(() => !document.cookie.split('; ').some((c) => c.startsWith('_fbp=')), null, { polling: 100, timeout: 10000 });
 }
 
-test('paused-list: a site paused by the person and one paused automatically show their reason, source and expiry; Resume on each removes it, and a tracker set there afterwards goes within 10 s', { timeout: 90000 }, async (t) => {
+test('sites-list: a site paused by the person and one paused automatically show why, with their end and buttons, in one row each with their rules; Resume on each ends its pause, and a tracker set there afterwards goes within 10 s', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([resume(['mine.test', 'auto.test', 'again.test']), removeSync('customRules')]));
   const now = Date.now();
   const until = now + WEEK;
@@ -871,62 +892,58 @@ test('paused-list: a site paused by the person and one paused automatically show
     breakage: { 'again.test': recordWith(now, ['<b>x</b>', '_fbp']) },
   });
   await writeSync({ customRules: { domains: [{ domain: 'mine.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
+  const page = await openSites(t);
   const mine = pausedRow(page, 'mine.test');
   const auto = pausedRow(page, 'auto.test');
   const again = pausedRow(page, 'again.test');
   await Promise.all([mine.waitFor(), auto.waitFor(), again.waitFor()]);
 
-  // The reason, who paused it, and its end: none for the person's own, the day and time for
-  // the automatic one, and "breaks repeatedly" for a repeat, with the names kept for a report.
-  const end = await page.evaluate((u) => CookieJarStatus.clock(u, Date.now()), until);
-  assert.deepEqual(await mine.locator('.cust-paused-reason').allTextContents(), ['You Paused on mine.test']);
-  assert.deepEqual(await auto.locator('.cust-paused-reason').allTextContents(),
-    [`Automatic This site broke while Cookie Jar was on: page reloaded repeatedly · until ${end}`]);
-  assert.deepEqual(await again.locator('.cust-paused-reason').allTextContents(),
-    ['Automatic Banner handling off here: banner kept returning · breaks repeatedly']);
-  assert.equal(await again.locator('.cust-domain-hint').textContent(), 'Cookie names kept for a report: <b>x</b>, _fbp');
-  assert.equal(await again.locator('b').count(), 0, 'a stored name shows as text');
-  assert.deepEqual(await mine.locator('button').allTextContents(), ['Resume']);
-  assert.deepEqual(await again.locator('button').allTextContents(), ['Resume', 'Copy report']);
-  // The per-site rule of the paused site is not applied while it is paused (G8).
-  const rule = page.locator('.cust-domain-item', { hasText: 'mine.test' });
-  assert.equal(await rule.locator('.cust-domain-paused').textContent(), 'not applied while paused');
-
+  // Why, with the end of the automatic pause and "breaks repeatedly" for a repeat, the names
+  // kept for a report, and the per-site rule of the paused site waiting while it is paused (G8).
+  const why = (row) => row.locator('.why .text').allTextContents();
+  const end = await page.evaluate((u) => CookieJarSitesModel.until(u, Date.now()), until);
+  assert.deepEqual(await why(mine), ['Paused by you. Cookie Jar does nothing here until you resume.', 'Every kind: as on every site.', 'The rules wait while the site is paused.']);
+  assert.deepEqual(await why(auto), [`Paused automatically until ${end}: it kept reloading right after Cookie Jar acted.`]);
+  assert.deepEqual(await why(again), ['Banner handling off automatically: its banner kept coming back.', 'Cookie names kept for a report: <b>x</b>, _fbp']);
+  assert.equal(await again.locator('.mark').textContent(), 'breaks repeatedly');
+  assert.equal(await again.locator('.why[data-key="names"] .text').evaluate((el) => el.childElementCount), 0, 'a stored name shows as text');
+  assert.equal(await mine.locator('.why[data-key="you"] .lead').textContent(), 'Paused by you');
+  assert.deepEqual(await mine.locator('.site-buttons button').allTextContents(), ['Resume', 'Edit rules', 'Remove']);
+  assert.deepEqual(await again.locator('.site-buttons button').allTextContents(), ['Resume', 'Copy report']);
+  assert.deepEqual(await page.locator('#sitesTabs button').allTextContents(), ['All 3', 'Paused 3', 'With rules 1', 'Banners left to you 0']);
   await mine.getByRole('button', { name: 'Resume' }).click();
-  await mine.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li[data-site="mine.test"] .why').length === 1, 'the rules stay; the pause and the wait go');
   await auto.getByRole('button', { name: 'Resume' }).click();
   await auto.waitFor({ state: 'detached' });
   assert.equal((await pausedSites()).includes('mine.test'), false, 'the person\'s pause is gone');
   assert.equal((await readLocal('autoPauses'))['auto.test'], undefined, 'the automatic pause is gone');
-  await rule.locator('.cust-domain-paused').waitFor({ state: 'detached' });
   await trackerGoes(t, 'mine.test');
   await trackerGoes(t, 'auto.test');
 });
 
-test('paused-list: a read that changes nothing redraws nothing; a redraw keeps keyboard focus on the same site\'s same button, or puts it on the list\'s heading', { timeout: 90000 }, async (t) => {
+test('sites-focus: a read that changes nothing redraws nothing; a redraw keeps keyboard focus on the same site\'s same button, or puts it on the list\'s heading', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([resume(['focus-a.test', 'focus-b.test', 'focus-c.test']), removeSync('customRules')]));
   await pause(['focus-b.test']);
   await writeSync({ customRules: { domains: [{ domain: 'focus-c.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
+  const page = await openSites(t);
   const b = pausedRow(page, 'focus-b.test');
   await b.waitFor();
-  const rule = page.locator('.cust-domain-item', { hasText: 'focus-c.test' });
+  const rule = pausedRow(page, 'focus-c.test');
   await rule.waitFor();
   // Where focus is: a button's site and label, or an element's id.
   const focused = () => page.evaluate(() => {
     const el = document.activeElement;
     if (el?.tagName !== 'BUTTON') return el?.id || el?.tagName;
-    return [el.closest('.cust-paused-item, .cust-domain-item')?.querySelector('.cust-domain-name')?.textContent, el.textContent];
+    return [el.closest('.site-row')?.querySelector('.site')?.textContent, el.textContent];
   });
 
   // Reads that change nothing, as a call's writes to session storage bring every 20 s
-  // (renderPaused is what the page runs for each): the button keeps focus, and stays the
-  // same element.
+  // (FullPageSites.render is what the page runs for each): the button keeps focus, and stays
+  // the same element.
   const resumeB = b.getByRole('button', { name: 'Resume' });
   await resumeB.focus();
   const element = await resumeB.elementHandle();
-  for (let i = 0; i < 3; i++) await page.evaluate(() => renderPaused());
+  for (let i = 0; i < 3; i++) await page.evaluate(() => FullPageSites.render());
   assert.equal(await page.evaluate((el) => el.isConnected && document.activeElement === el, element), true, 'nothing redrawn, focus kept');
 
   // The list changes (a site paused elsewhere): focus is on the same site's same button.
@@ -935,18 +952,100 @@ test('paused-list: a read that changes nothing redraws nothing; a redraw keeps k
   await page.waitForFunction((el) => !el.isConnected, element);
   assert.deepEqual(await focused(), ['focus-b.test', 'Resume']);
 
-  // A per-site rule's ×, while its site is paused and the rule redrawn.
-  await rule.getByRole('button', { name: '×' }).focus();
+  // A per-site rule's Remove, while its site is paused and the row redrawn.
+  await rule.getByRole('button', { name: 'Remove' }).focus();
   await pause(['focus-c.test']);
-  await rule.locator('.cust-domain-paused').waitFor();
-  await pausedRow(page, 'focus-c.test').waitFor();
-  assert.deepEqual(await focused(), ['focus-c.test', '×']);
+  await rule.locator('.why[data-key="waits"]').waitFor();
+  assert.deepEqual(await focused(), ['focus-c.test', 'Remove']);
 
   // The button's site leaves the list: focus goes to the list's heading.
   await resumeB.focus();
   await page.keyboard.press('Enter');
   await b.waitFor({ state: 'detached' });
-  await page.waitForFunction(() => document.activeElement?.id === 'custPausedHeading');
+  await page.waitForFunction(() => document.activeElement?.id === 'heading-sites');
+});
+
+test('sites-add-and-edit: + Add a site stores it and opens its rules; each choice saves at once; Done closes; Remove takes the rule away', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await removeSync('customRules');
+  const page = await openSites(t);
+  await page.click('#sitesAdd');
+  await page.fill('#sitesAddInput', 'https://www.Example.com/path');
+  await page.click('#sitesAddConfirm');
+  await until('the site is stored', async () => (await readSync('customRules'))?.domains?.length === 1);
+  assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'example.com', overrides: {} }]);
+  const row = page.locator('#sitesList > li[data-site="example.com"]');
+  const choice = (kind, c) => row.locator(`.kind-choice[data-kind="${kind}"] button[data-action="${kind}:${c}"]`);
+  assert.equal(await choice('analytics', 'inherit').getAttribute('aria-pressed'), 'true');
+  await choice('analytics', 'allow').click();
+  await until('analytics is allowed', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);
+  assert.equal(await row.locator('.kind-choice[data-kind="analytics"] .saved').textContent(), 'Saved');
+  await choice('functional', 'delete').click();
+  await choice('analytics', 'inherit').click();
+  await until('only functional is set', async () => JSON.stringify((await readSync('customRules')).domains[0].overrides) === '{"functional":false}');
+  assert.deepEqual(await row.locator('.tag.block').allTextContents(), ['Functional deleted']);
+  await row.getByRole('button', { name: 'Done' }).click();
+  assert.equal(await row.locator('.site-edit').count(), 0);
+  await row.getByRole('button', { name: 'Remove' }).click();
+  await until('the rule is gone', async () => (await readSync('customRules')).domains.length === 0);
+});
+
+test('sites-edit-not-saved: a choice that cannot be stored says so beside it and goes back', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [{ domain: 'nosave.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openSites(t);
+  const row = page.locator('#sitesList > li[data-site="nosave.example"]');
+  await row.getByRole('button', { name: 'Edit rules' }).click();
+  await failWrites(page);
+  await row.locator('button[data-action="analytics:allow"]').click();
+  await page.waitForFunction((text) => document.querySelector('#sitesList > li[data-site="nosave.example"] .kind-choice[data-kind="analytics"] .saved').textContent === text, NOT_SAVED);
+  assert.deepEqual(await row.locator('.kind-choice[data-kind="analytics"] button[aria-pressed="true"]').allTextContents(), ['As everywhere']);
+});
+
+test('sites-find-and-tabs: with 40 paused sites and one with rules, the list scrolls inside the card while Find and the tabs stay put, a tab narrows the list, Find filters, and the tab counts narrow', { timeout: 90000 }, async (t) => {
+  const sites = Array.from({ length: 40 }, (_, i) => `site-${i}.test`);
+  t.after(() => Promise.all([resume(sites), removeSync('customRules')]));
+  await pause(sites);
+  await writeSync({ customRules: { domains: [{ domain: 'rules-only.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openSites(t);
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 41);
+  const tops = () => page.evaluate(() => ['sitesFind', 'sitesTabs'].map((id) => document.getElementById(id).getBoundingClientRect().top));
+  const before = await tops();
+  assert.equal(await page.locator('#card-sites .card-scroll').evaluate((el) => el.scrollHeight > el.clientHeight), true);
+  await page.locator('#card-sites .card-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  assert.deepEqual(await tops(), before, 'Find and the tabs stay put');
+  await page.click('#sitesTabs [data-tab="rules"]');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 1);
+  assert.deepEqual([await page.getAttribute('#sitesList > li', 'data-site'), await page.getAttribute('#sitesTabs [data-tab="rules"]', 'aria-pressed')], ['rules-only.test', 'true']);
+  await page.click('#sitesTabs [data-tab="paused"]');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 40);
+  assert.equal(await page.locator('#sitesList > li[data-site="rules-only.test"]').count(), 0);
+  await page.click('#sitesTabs [data-tab="all"]');
+  await page.fill('#sitesFind', 'site-1');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 11);
+  assert.deepEqual(await page.locator('#sitesTabs button').allTextContents(), ['All 11', 'Paused 11', 'With rules 0', 'Banners left to you 0']);
+  await page.fill('#sitesFind', 'nothing-here');
+  assert.equal(await page.textContent('#sitesNoMatch'), 'No sites match.');
+  assert.equal(await page.locator('#sitesEmpty').isVisible(), false);
+});
+
+test('sites-here: opened from a tab whose site is in the list, its row comes first, outlined, with "the tab you came from"', { timeout: 90000 }, async (t) => {
+  t.after(() => resume(['zz-here.test', 'aa-other.test']));
+  await pause(['aa-other.test']);
+  const { tabId } = await openWebPage(t, 'zz-here.test');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const page = await openFullPageFrom(t, tabId, '');
+  await page.click('#nav-sites');
+  await page.waitForFunction(() => document.querySelector('#sitesList > li')?.dataset.site === 'zz-here.test');
+  const first = page.locator('#sitesList > li').first();
+  assert.deepEqual([await first.evaluate((li) => li.classList.contains('here')), await first.locator('small').textContent()], [true, 'the tab you came from']);
+});
+
+test('sites-empty: with no site, "No sites yet" and what shows here', { timeout: 60000 }, async (t) => {
+  const page = await openSites(t);
+  await page.waitForFunction(() => !document.getElementById('sitesEmpty').hidden);
+  assert.match((await page.textContent('#sitesEmpty')).trim(), /^No sites yet/);
 });
 
 test('forget-history: Forget asks first and says what it cleared and kept; all stats, diagnostics and automatic pauses are gone, and the person\'s own pause remains', { timeout: 90000 }, async (t) => {
@@ -966,7 +1065,7 @@ test('forget-history: Forget asks first and says what it cleared and kept; all s
   const now = Date.now();
   await writeLocal({ autoPauses: { 'forgot.test': { standDown: { reason: 'auto-reloads', since: now, until: now + WEEK } } } });
   await pause(['kept.test']);
-  const page = await openRules(t);
+  const page = await openSites(t);
   await Promise.all([pausedRow(page, 'forgot.test').waitFor(), pausedRow(page, 'kept.test').waitFor()]);
   await page.click('#nav-settings');
   // The result's live region is rendered while empty, so that what it then says is announced.
@@ -1023,24 +1122,12 @@ const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
 
 // The full page as More opens it: from the tab, at This site.
 const openSiteView = (t, fromTabId) => openFullPageFrom(t, fromTabId, '&panel=site');
-// A message from the popup, handled in the worker.
-const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
 // The preferences in force, with over in place of their own fields.
 const setPrefs = (over) => ctx.sw.evaluate(async (o) => {
   const { preferences } = await chrome.storage.sync.get('preferences');
   await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), ...o } });
 }, over);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-// path on host in a new tab, once content.js has reported its top document.
-async function openWebPage(t, host, path = '/plain.html') {
-  const page = await ctx.context.newPage();
-  t.after(() => page.close());
-  await page.goto(server.url(host, path));
-  const tabId = await tabIdOf(ctx.sw, page);
-  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true);
-  return { page, tabId };
-}
 
 // The regular store's automatic pauses, by site and kind, as the worker reads them.
 const autoPausesOf = () => ctx.sw.evaluate(() => CJBreakage.autoPauses(false));

@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="fullpage.css">
   <link rel="stylesheet" href="statistics.css">
   <link rel="stylesheet" href="settings.css">
+  <link rel="stylesheet" href="sites.css">
 </head>
 <body>
 
@@ -251,42 +252,32 @@
 
   <section id="section-sites" data-section="sites" hidden>
     <h1 id="heading-sites" tabindex="-1">Sites</h1>
+    <!-- Sites (sites.js): every site Cookie Jar treats differently, one row each. Find a site
+         and "+ Add a site", the four tabs with their counts, then the list, which scrolls
+         inside the card while they stay put. A row says what applies there, with its
+         buttons; Edit rules opens the site's choices in its row. -->
     <div class="card section-card" id="card-sites">
+      <div class="tools">
+        <div class="find" role="search"><input type="search" id="sitesFind" placeholder="Find a site" aria-label="Find a site" autocomplete="off" autocapitalize="none" spellcheck="false"></div>
+        <button type="button" id="sitesAdd" aria-expanded="false" aria-controls="sitesAddForm">+ Add a site</button>
+      </div>
+      <div id="sitesAddForm" hidden>
+        <input type="text" id="sitesAddInput" aria-label="Site name" placeholder="example.com" aria-describedby="sitesAddError" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="done">
+        <button type="button" class="pill main" id="sitesAddConfirm">Add</button>
+        <button type="button" class="pill" id="sitesAddCancel">Cancel</button>
+        <p class="fp-inline-error" id="sitesAddError" role="alert" hidden></p>
+      </div>
+      <div class="seg" id="sitesTabs" role="group" aria-label="Show">
+        <button type="button" data-tab="all" aria-pressed="true">All <span class="n"></span></button>
+        <button type="button" data-tab="paused" aria-pressed="false">Paused <span class="n"></span></button>
+        <button type="button" data-tab="rules" aria-pressed="false">With rules <span class="n"></span></button>
+        <button type="button" data-tab="banners" aria-pressed="false">Banners left to you <span class="n"></span></button>
+      </div>
+      <p class="fp-inline-error" id="sitesError" role="alert" hidden></p>
       <div class="card-scroll">
-        <div id="customizePanel" class="customize-panel">
-          <div class="info-card customize-card">
-
-            <div class="stats-header">
-              <div class="stats-headline">
-                <p class="stats-count" id="custRuleCount">— rules active</p>
-              </div>
-            </div>
-            <p class="fp-inline-error" id="custRulesError" role="alert" hidden></p>
-
-            <div class="cust-body">
-
-              <div class="cust-section">
-                <h3 class="cust-section-title" id="custPausedHeading" tabindex="-1">Paused sites</h3>
-                <p class="cust-section-desc">Where Cookie Jar stands down or holds still now, and why: the sites you paused, those paused automatically after they broke, sign-ins and calls under way, and the sites where you answer banners yourself.</p>
-                <p class="fp-inline-error" id="custPausedError" role="alert" hidden></p>
-                <div class="cust-domain-list" id="custPausedList"></div>
-              </div>
-
-              <div class="cust-section">
-                <h3 class="cust-section-title" id="custDomainHeading" tabindex="-1">Per-Domain Rules</h3>
-                <p class="cust-section-desc">Override global preferences for specific sites — for example, allow analytics on a trusted site but block it everywhere else.</p>
-                <div class="cust-input-row">
-                  <input type="text" class="cust-input" id="custDomainInput" placeholder="e.g. example.com" aria-describedby="custDomainError">
-                  <button class="cust-add-btn" id="custAddDomain">Add</button>
-                </div>
-                <p class="fp-inline-error" id="custDomainError" role="alert" hidden></p>
-                <div class="cust-domain-list" id="custDomainList"></div>
-              </div>
-
-            </div>
-
-          </div>
-        </div>
+        <ul id="sitesList" aria-labelledby="heading-sites"></ul>
+        <p id="sitesNoMatch" hidden>No sites match.</p>
+        <div id="sitesEmpty" hidden><p><b>No sites yet</b>Sites you pause, sites Cookie Jar steps back on, and sites with their own rules show here. Pause a site from the popup, or add one here.</p></div>
       </div>
     </div>
   </section>
@@ -564,11 +555,13 @@
 <script src="../utils/route.js"></script>
 <script src="../utils/stats-view.js"></script>
 <script src="../utils/kinds.js"></script>
+<script src="../utils/sites-model.js"></script>
 <script src="../popup/ask.js"></script>
 <script src="shared.js"></script>
 <script src="frame.js"></script>
 <script src="rules.js"></script>
 <script src="statistics.js"></script>
+<script src="sites.js"></script>
 <script src="settings.js"></script>
 <script src="extra-rules.js"></script>
 <script src="backup.js"></script>

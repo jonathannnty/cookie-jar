@@ -50,9 +50,6 @@ const FullPageRules = (() => {
     return true;
   }
 
-  // The rules in force: one per site, the age rule, and each name pattern.
-  const count = () => rules.domains.length + (rules.maxAgeDays !== null ? 1 : 0) + rules.blockedPatterns.length;
-
   CookieJarSettings.follow(['customRules'], () => load());
 
   return {
@@ -60,6 +57,5 @@ const FullPageRules = (() => {
     load,
     edit,
     onChange: (fn) => { listeners.push(fn); },
-    count,
   };
 })();
