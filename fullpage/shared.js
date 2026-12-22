@@ -1,7 +1,8 @@
 'use strict';
 
 // The helpers every full page script uses, top-level so each script loaded after this one
-// sees them: make, redrawKeepingFocus, showMessage, NOT_SAVED and download.
+// sees them: make, redrawKeepingFocus, showMessage, NOT_SAVED, showSaved and SAVED_MS,
+// download and placePart.
 
 // An element with the given properties (className, textContent, ...) and children.
 // Stored strings reach the page only this way, as text.
@@ -34,9 +35,69 @@ function showMessage(id, message) {
 // What the page says when a change could not be stored.
 const NOT_SAVED = 'The change was not saved. Try again.';
 
+// How long "Saved" shows beside a control after its change is stored.
+const SAVED_MS = 3000;
+// Each status element's timer that clears its "Saved".
+const savedTimers = new WeakMap();
+
+// Says beside a control how its change went (status: its role="status" element, so it is
+// announced politely): ok, "Saved", gone after SAVED_MS unless something else shows by
+// then; not ok, NOT_SAVED in red (.failed), kept until the next change of that control.
+function showSaved(status, ok) {
+  if (!status) return;
+  clearTimeout(savedTimers.get(status));
+  const text = ok ? 'Saved' : NOT_SAVED;
+  status.textContent = text;
+  status.classList.toggle('failed', !ok);
+  if (!ok) return;
+  savedTimers.set(status, setTimeout(() => {
+    if (status.textContent === text) status.textContent = '';
+  }, SAVED_MS));
+}
+
 // Saves blob as a file named name: a click on a link to it, which is then let go.
 function download(name, blob) {
   const url = URL.createObjectURL(blob);
   make('a', { href: url, download: name }).click();
   URL.revokeObjectURL(url);
+}
+
+// What each scroller holds in place (placePart): its release, so a later choice replaces it.
+const placedParts = new WeakMap();
+// The person's own scrolling in a scroller: each of these ends a hold, but a press on a
+// control in it, or a control's own Space or Enter, does not: it scrolls nothing, and the
+// scroll anchoring that follows when the control changes sizes above it is not the person's.
+const OWN_SCROLLING = ['wheel', 'touchmove', 'pointerdown', 'keydown'];
+const CONTROL = 'input, button, select, textarea, a[href], label';
+function scrollsItself(event, scroller) {
+  if (event.type === 'pointerdown') return event.target === scroller || event.button === 1 || !event.target.closest?.(CONTROL);
+  if (event.type === 'keydown') return !([' ', 'Enter'].includes(event.key) && event.target.closest?.(CONTROL));
+  return true;
+}
+
+// Scrolls part as near the top of scroller as it can go (the browser stops at the end), and
+// keeps it there while sizes in scroller change (fonts arriving, rows drawn), until the
+// person scrolls scroller themselves; held() says whether it still holds. A later
+// placePart on the same scroller replaces this one.
+function placePart(scroller, part) {
+  placedParts.get(scroller)?.();
+  let holding = true;
+  const place = () => {
+    const top = scroller.scrollTop + part.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTo({ top, behavior: 'instant' });
+  };
+  const observer = new ResizeObserver(() => { if (holding) place(); });
+  function release(event) {
+    if (event && !scrollsItself(event, scroller)) return;
+    holding = false;
+    observer.disconnect();
+    for (const type of OWN_SCROLLING) scroller.removeEventListener(type, release);
+    if (placedParts.get(scroller) === release) placedParts.delete(scroller);
+  }
+  observer.observe(scroller);
+  for (const child of scroller.children) observer.observe(child);
+  for (const type of OWN_SCROLLING) scroller.addEventListener(type, release, { passive: true });
+  placedParts.set(scroller, release);
+  place();
+  return { held: () => holding };
 }

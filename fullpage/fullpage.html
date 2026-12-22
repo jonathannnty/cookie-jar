@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="../styles/fonts.css">
   <link rel="stylesheet" href="fullpage.css">
   <link rel="stylesheet" href="statistics.css">
+  <link rel="stylesheet" href="settings.css">
 </head>
 <body>
 
@@ -38,7 +39,9 @@
 <!-- ══ THE LIST ════════════════════════════════════════ -->
 <!-- The sections (spec 4.1), in a card on the left: the logo and version, Back to the tab the
      page was opened from (frame.js shows it only then), the five sections and, at its foot,
-     the legal pages. frame.js marks the link of the section shown with aria-current="page". -->
+     the legal pages. frame.js marks the link of the section shown with aria-current="page".
+     Under Settings, while it shows, its six parts (#settingsParts); settings.js marks the
+     part in view (FullPageFrame.markPart). -->
 <nav id="side" class="card" aria-label="Sections">
   <div class="logo"><img src="../icons/icon128.png" alt="" width="44" height="44" fetchpriority="high"><div><div class="logo-t">Cookie Jar</div><div class="logo-v" id="fpVersion"></div></div></div>
   <button type="button" id="btnBack" hidden><img src="../figma/svg/Back.svg" alt="" width="20" height="20"><span class="back-text">Back to your tab</span></button>
@@ -46,7 +49,7 @@
     <li><a id="nav-home" href="#home"><img class="ico" src="../figma/svg/Home.svg" alt="" width="22" height="22">Home</a></li>
     <li><a id="nav-statistics" href="#statistics"><img class="ico" src="../figma/svg/Stats.svg" alt="" width="22" height="22">Statistics</a></li>
     <li><a id="nav-sites" href="#sites"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Sites</a></li>
-    <li><a id="nav-settings" href="#settings"><img class="ico" src="../figma/svg/Settings.svg" alt="" width="22" height="22">Settings</a><ul id="settingsParts" hidden></ul></li>
+    <li><a id="nav-settings" href="#settings"><img class="ico" src="../figma/svg/Settings.svg" alt="" width="22" height="22">Settings</a><ul id="settingsParts" hidden><li><a href="#settings/on-every-site" data-part="on-every-site">On every site</a></li><li><a href="#settings/cookie-kinds" data-part="cookie-kinds">Cookie kinds</a></li><li><a href="#settings/extra-rules" data-part="extra-rules">Extra rules</a></li><li><a href="#settings/automation" data-part="automation">Automation</a></li><li><a href="#settings/backup" data-part="backup">Backup</a></li><li><a href="#settings/history" data-part="history">History</a></li></ul></li>
     <li><a id="nav-help" href="#help"><svg class="ico" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.7"/><circle cx="12" cy="17" r=".8" fill="currentColor"/></svg>Help</a></li>
   </ul>
   <p class="side-foot"><a id="nav-terms" href="#terms">Terms of Use</a> · <a id="nav-privacy" href="#privacy">Privacy Policy</a></p>
@@ -326,32 +329,57 @@
   <section id="section-settings" data-section="settings" hidden>
     <h1 id="heading-settings" tabindex="-1">Settings</h1>
     <div class="card section-card" id="card-settings">
+      <!-- One card that scrolls, in six parts (CookieJarRoute.PARTS.settings), listed under
+           Settings on the left. settings.js builds the rows of On every site (the popup's
+           three switches) and Automation; each change saves at once and says so beside its
+           switch. Nothing comes after History, so Backup and History may stop short of the
+           card's top when chosen. -->
       <div class="card-scroll">
-        <!-- The popup's three rows, which act on all sites (fullpage.js builds them). -->
-        <div class="fp-settings-grid" id="fpRows"></div>
-        <p class="fp-inline-error" id="fpRowsError" role="alert" hidden></p>
-
-        <div class="fp-io-row">
-          <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>
-          <button class="fp-io-btn" id="fpImportSettings">&#8593; Import Settings</button>
-          <input type="file" id="fpImportFile" accept=".json" style="display:none">
-        </div>
-        <p class="fp-inline-error" id="fpImportError" role="alert" hidden></p>
-        <!-- What a chosen file would change; fullpage.js fills it, and nothing is written before Import. -->
-        <div class="fp-preview" id="fpImportPreview" hidden>
-          <p class="cust-section-desc">Importing this file would make these changes. Nothing changes until you choose Import.</p>
-          <div id="fpImportChanges"></div>
-          <div class="fp-preview-row" id="fpImportPauses">
-            <span class="cust-section-desc">The file's paused sites:</span>
-            <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
-            <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
-            <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
+        <section class="part" id="part-on-every-site">
+          <h2 class="ph" tabindex="-1">On every site</h2>
+          <p class="pd">The same three switches as the popup. A change here shows there at once, and the other way round.</p>
+        </section>
+        <section class="part" id="part-cookie-kinds">
+          <h2 class="ph" tabindex="-1">Cookie kinds</h2>
+          <p class="pd">Choose kind by kind, in place of the two simple switches above. Sign-in and session cookies are always kept.</p>
+        </section>
+        <section class="part" id="part-extra-rules">
+          <h2 class="ph" tabindex="-1">Extra rules</h2>
+          <p class="pd">Apply on every site, on top of the kinds above.</p>
+        </section>
+        <section class="part" id="part-automation">
+          <h2 class="ph" tabindex="-1">Automation</h2>
+          <p class="pd">When Cookie Jar acts by itself.</p>
+        </section>
+        <section class="part" id="part-backup">
+          <h2 class="ph" tabindex="-1">Backup</h2>
+          <p class="pd">Your settings, rules and paused sites as one file.</p>
+          <div class="fp-io-row">
+            <button class="fp-io-btn" id="fpExportSettings">&#8595; Export Settings</button>
+            <button class="fp-io-btn" id="fpImportSettings">&#8593; Import Settings</button>
+            <input type="file" id="fpImportFile" accept=".json" style="display:none">
           </div>
-          <div class="fp-preview-row">
-            <button class="cust-add-btn" id="fpImportConfirm">Import</button>
-            <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
+          <p class="fp-inline-error" id="fpImportError" role="alert" hidden></p>
+          <!-- What a chosen file would change; fullpage.js fills it, and nothing is written before Import. -->
+          <div class="fp-preview" id="fpImportPreview" hidden>
+            <p class="cust-section-desc">Importing this file would make these changes. Nothing changes until you choose Import.</p>
+            <div id="fpImportChanges"></div>
+            <div class="fp-preview-row" id="fpImportPauses">
+              <span class="cust-section-desc">The file's paused sites:</span>
+              <button class="fp-io-btn" id="fpImportMerge" aria-pressed="true">Merge</button>
+              <button class="fp-io-btn" id="fpImportReplace" aria-pressed="false">Replace</button>
+              <span class="cust-domain-hint">Merge adds them to yours. Replace keeps only the file's.</span>
+            </div>
+            <div class="fp-preview-row">
+              <button class="cust-add-btn" id="fpImportConfirm">Import</button>
+              <button class="fp-io-btn" id="fpImportCancel">Cancel</button>
+            </div>
           </div>
-        </div>
+        </section>
+        <section class="part" id="part-history">
+          <h2 class="ph" tabindex="-1">History</h2>
+          <p class="pd">What Cookie Jar remembers about what it did.</p>
+        </section>
       </div>
     </div>
   </section>
@@ -517,6 +545,7 @@
 <script src="shared.js"></script>
 <script src="frame.js"></script>
 <script src="statistics.js"></script>
+<script src="settings.js"></script>
 <script src="fullpage.js"></script>
 </body>
 </html>

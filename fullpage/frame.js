@@ -8,7 +8,9 @@
 // section without moving focus, and writes no address: a page opened with none keeps none.
 // A click on the link of the section shown does nothing. The section scripts say what they
 // do when their section shows and hides (on), read the route (route), and keep their own
-// state in the address with replace, which shows nothing.
+// state in the address with replace, which shows nothing. Settings marks the part it shows
+// in the list (markPart); a change of address within the section shown that names a part
+// moves focus to that part's heading instead of the section's.
 //
 // Back returns to the tab the page was opened from (?from=<tabId>), shown only then. It says
 // 'Back to <site>' once This site has read the tab's site (setHere), else 'Back to your tab'
@@ -32,7 +34,9 @@ const FullPageFrame = (() => {
 
   // Shows the route's section, and only it, marks its link, and shows the Settings parts
   // only in Settings; then the handlers of the section left say it hides, and the shown
-  // section's say it shows, each with the route. focus: whether its heading takes focus.
+  // section's say it shows, each with the route. focus: whether its heading takes focus;
+  // 'part': the heading of the route's part, when it has one, without scrolling (the
+  // section has placed it).
   function show(route, { focus }) {
     const left = shownSection;
     current = route;
@@ -49,7 +53,9 @@ const FullPageFrame = (() => {
     if (parts) parts.hidden = route.section !== 'settings';
     if (left !== null && left !== route.section) for (const handler of handlers[left]) handler.hide?.();
     for (const handler of handlers[route.section]) handler.show?.({ ...route });
-    if (focus) document.getElementById(`heading-${route.section}`)?.focus();
+    const partHeading = focus === 'part' && route.part ? document.querySelector(`#part-${route.part} h2`) : null;
+    if (partHeading) partHeading.focus({ preventScroll: true });
+    else if (focus) document.getElementById(`heading-${route.section}`)?.focus();
   }
 
   // A link sets the address (a new history entry, so Back returns to the section left),
@@ -65,11 +71,12 @@ const FullPageFrame = (() => {
       show(CookieJarRoute.parse(location.hash, location.search), { focus: true });
     });
   }
-  // Back, Forward or a typed address: the section it names, unless it is shown already.
+  // Back, Forward, a typed address or a part's link: the route it names, unless it is shown
+  // already. Within the section shown, a route that names a part focuses that part.
   window.addEventListener('hashchange', () => {
     const next = CookieJarRoute.parse(location.hash, location.search);
     if (CookieJarRoute.toHash(next) === CookieJarRoute.toHash(current)) return;
-    show(next, { focus: true });
+    show(next, { focus: next.section === shownSection ? 'part' : true });
   });
   // At load, once every section script has said what it does.
   document.addEventListener('DOMContentLoaded', () => show(current, { focus: false }));
@@ -124,6 +131,16 @@ const FullPageFrame = (() => {
     for (const follower of hereFollowers) follower(next);
   }
 
+  // Marks the Settings part shown in the list (.cur, aria-current="location"); null marks none.
+  function markPart(part) {
+    for (const link of document.querySelectorAll('#settingsParts a[data-part]')) {
+      const here = link.dataset.part === part;
+      link.classList.toggle('cur', here);
+      if (here) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    }
+  }
+
   return {
     on: (section, handler) => { handlers[section].push(handler); },
     route: () => ({ ...current }),
@@ -136,5 +153,6 @@ const FullPageFrame = (() => {
     setHere,
     here: () => hereSite,
     onHere: (follower) => { hereFollowers.push(follower); },
+    markPart,
   };
 })();

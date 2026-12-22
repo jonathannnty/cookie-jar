@@ -24,6 +24,8 @@ html, body {
   gap: 12px;
   padding: 16px 12px;
   z-index: 2;
+  /* A short window: the list scrolls, so its foot stays reachable. */
+  overflow-y: auto;
 }
 .logo { display: flex; align-items: center; gap: 10px; }
 .logo img { width: 44px; height: 44px; }
@@ -66,12 +68,17 @@ html, body {
 #sections > li > a[aria-current="page"] { background: #6B5442; color: #F6E7D6; }
 #sections > li > a[aria-current="page"] img { filter: brightness(0) invert(1); }
 .ico { width: 22px; height: 22px; flex: none; }
+/* Settings' six parts, under its link while it shows; the part in view (.cur) is marked. */
+#settingsParts { list-style: none; margin: 2px 0 4px 48px; padding: 0 0 0 12px; border-left: 2px solid rgba(107,84,66,.3); }
+#settingsParts a { display: block; padding: 3px 8px; border-radius: 8px; font-size: 15px; color: #5b4a38; text-decoration: none; }
+#settingsParts a.cur { background: rgba(107,84,66,.16); font-weight: 600; color: #4A3018; }
 .side-foot { margin-top: auto; font-size: 12px; color: #6b5442; padding-left: 14px; }
 .side-foot a { color: inherit; text-decoration: none; }
 .side-foot a[aria-current="page"] { text-decoration: underline; }
 /* Forced colours drop the fill: the section shown keeps an outline. */
 @media (forced-colors: active) {
   #sections > li > a[aria-current="page"] { outline: 2px solid CanvasText; outline-offset: -2px; }
+  #settingsParts a.cur { outline: 1px solid CanvasText; outline-offset: -1px; }
 }
 
 #main {
@@ -407,139 +414,6 @@ html, body {
   pointer-events: none;
   filter: url('#hd');
   z-index: 10;
-}
-
-.fp-settings-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 17px 24px;
-  margin-bottom: 22px;
-}
-
-.fp-toggle-row {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.fp-toggle-label {
-  font-size: clamp(12px, 1.3vw, 16px);
-  font-weight: 600;
-  color: #8e725a;
-  flex: 1;
-
-}
-
-/* The row's label and, while the row is inactive, why. */
-.fp-toggle-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.fp-toggle-text .fp-toggle-label { flex: none; }
-.fp-toggle-note {
-  font-size: clamp(10px, 1vw, 12px);
-  color: #8e725a;
-}
-/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
-.fp-toggle-row.inactive .fp-toggle,
-.fp-toggle-row.inactive .fp-toggle-label { opacity: 0.55; }
-.fp-toggle-row.inactive .fp-toggle { cursor: not-allowed; }
-
-/* ── Cookie toggle (67×38px) ── */
-.fp-toggle {
-  position: relative;
-  display: inline-block;
-  width: 67px; height: 38px;
-  flex-shrink: 0;
-  cursor: pointer;
-}
-.fp-toggle input { opacity: 0; width: 0; height: 0; position: absolute; }
-
-.fp-track {
-  position: absolute;
-  inset: 0;
-  border-radius: 19px;
-  background: linear-gradient(270deg, #EFE3D8 0%, #E6C8AB 100%);
-  overflow: hidden;
-  box-shadow:
-    inset 0 -0.6px 1.2px rgba(82, 63, 43, 0.3),
-    inset 0 -0.6px 1.2px rgba(255, 255, 255, 0.2),
-    inset 0 3.6px 3.6px rgba(121, 98, 62, 0.18),
-    inset 0 3.6px 3.6px rgba(255, 255, 255, 0.15);
-}
-
-/* Off-state color-burn overlay (Figma: rgba(208,208,208,0.5) color-burn) */
-.fp-track::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: rgba(208, 208, 208, 0.5);
-  mix-blend-mode: color-burn;
-  pointer-events: none;
-  transition: opacity 0.22s ease;
-  z-index: 0;
-}
-.fp-toggle input:checked ~ .fp-track::after { opacity: 0; }
-
-/* On-state tinted gradient */
-.fp-track::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: 19px;
-  opacity: 0;
-  transition: opacity 0.22s ease;
-  pointer-events: none;
-  background: linear-gradient(to right, #A7855F 0%, #7D4D1E 100%);
-}
-.fp-toggle[data-flavor="matcha"]    .fp-track::before { background: linear-gradient(to right, #BEC987 0%, #889643 85%); }
-.fp-toggle[data-flavor="redvelvet"] .fp-track::before { background: linear-gradient(to right, #D98B80 0%, #9E3B34 100%); }
-.fp-toggle input:checked ~ .fp-track::before { opacity: 1; }
-
-.fp-toggle::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border: 1.15px solid #665747;
-  border-radius: 20px;
-  pointer-events: none;
-  filter: url('#hd');
-  z-index: 3;
-}
-.fp-toggle[data-flavor="matcha"]::after    { border-color: #465114; }
-.fp-toggle[data-flavor="redvelvet"]::after { border-color: #6B2D25; }
-
-.fp-thumb {
-  position: absolute;
-  width: 31px; height: 31px;
-  top: 50%;
-  left: 3.5px;
-  transform: translateY(-50%);
-  border-radius: 50%;
-  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.22));
-  will-change: transform;
-  z-index: 2;
-}
-.fp-thumb img {
-  width: 100%; height: 100%;
-  border-radius: 50%;
-  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
-  transform-origin: center;
-  display: block;
-}
-.fp-toggle input:checked ~ .fp-track .fp-thumb {
-  transform: translateX(29px) translateY(-50%);
-}
-.fp-toggle input:checked ~ .fp-track .fp-thumb img { transform: rotate(18deg); }
-
-/* Mixed: the categories behind the row disagree (G2). The thumb stands in the middle. */
-.fp-toggle input:indeterminate ~ .fp-track::before { opacity: 0.5; }
-.fp-toggle input:indeterminate ~ .fp-track .fp-thumb {
-  transform: translateX(14.5px) translateY(-50%);
 }
 
 .fp-io-row {

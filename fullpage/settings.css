@@ -1,0 +1,75 @@
+/* ─── SETTINGS (spec 4.6; settings.js) ───────── */
+/* One card that scrolls, in six parts, each a heading and a line, then its rows. */
+.part { padding: 2px 0 16px; }
+.part + .part { border-top: 1px solid rgba(102,87,71,.22); padding-top: 14px; }
+.ph { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-size: 22px; font-weight: 400; color: #6B4A2E; margin: 0 0 2px; }
+.pd { font-size: 14px; color: #6b5442; margin: 0 0 10px; }
+
+/* A setting: its name and what it does on the left; "Saved", "Mixed" and the switch on the
+   right. Empty cells take no room: "Saved" and "Mixed" are spaced only while they say
+   something. An inner box, a step lighter than the card, with a duller hand-drawn edge. */
+.set {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto auto auto;
+  align-items: center;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: #f8e7d8;
+  margin-bottom: 6px;
+}
+.set::after { content: ''; position: absolute; inset: 0; border: 1.5px solid #c4a185; border-radius: inherit; pointer-events: none; filter: url(#hd); }
+.set .t { grid-column: 1; font-size: 16px; font-weight: 600; color: #4A3018; margin-right: 18px; }
+.set .d { grid-column: 1; font-size: 13.5px; color: #5c4636; line-height: 1.35; margin: 2px 18px 0 0; }
+.set .fp-toggle-note { grid-column: 1; font-size: 13.5px; color: #5c4636; margin: 2px 18px 0 0; }
+.set .fp-toggle-note a { color: #7a5536; }
+.set .saved, .set .state, .set .sw { grid-row: 1 / span 3; }
+.set .saved { grid-column: 2; max-width: 220px; font-size: 13px; font-weight: 600; color: #3e5130; }
+.set .saved.failed { color: #943030; }
+.set .state { grid-column: 3; font-size: 13px; color: #4A3018; }
+.set .saved:not(:empty), .set .state:not(:empty) { margin-right: 10px; }
+/* Apply automatically is off: the row changes nothing, and says why. */
+.set.inactive .t { opacity: .6; }
+
+/* The switch is the checkbox itself: on (:checked) dark brown with its knob to the right;
+   mixed (:indeterminate) with its knob in the middle; inactive (aria-disabled) as the
+   mockups' locked switch. */
+.sw {
+  grid-column: 4;
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 24px;
+  margin: 0;
+  border-radius: 999px;
+  background: #c9b39c;
+  cursor: pointer;
+}
+.sw::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff8ef;
+  box-shadow: 0 1px 2px rgba(0,0,0,.25);
+  transition: left .15s ease;
+}
+.sw:checked { background: #6B5442; }
+.sw:checked::after { left: 23px; }
+.sw:indeterminate { background: #9c8572; }
+.sw:indeterminate::after { left: 13px; }
+.sw[aria-disabled="true"] { background: #a99582; opacity: .7; cursor: not-allowed; }
+.sw:focus-visible { outline: 3px solid #4A3018; outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  .sw::after { transition: none; }
+}
+/* Forced colours drop the fills: the switch keeps its outline and its knob. */
+@media (forced-colors: active) {
+  .sw { border: 1px solid CanvasText; }
+  .sw::after { background: CanvasText; }
+  .sw:checked::after { background: Highlight; }
+}

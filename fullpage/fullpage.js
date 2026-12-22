@@ -3,99 +3,6 @@
 // The page's sections (FullPageFrame, frame.js) show its parts: today's content, which
 // the later sections' scripts take over. The helpers every script uses are in shared.js.
 
-// ── Settings: the popup's three rows ───────────────
-// Settings shows the rows as stored now: the popup or Options may have changed them since
-// the page loaded (and the rows follow what is stored, below).
-FullPageFrame.on('settings', { show: () => renderRows() });
-
-// The rows that change nothing now (CookieJarRows.rowsActive), and what each row's switch
-// shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf), as the popup keeps them.
-const fpInactiveRows = new Set();
-const fpRowStates = {};
-
-// The popup's three rows, which act on all sites (CookieJarRows), each a cookie switch
-// named by its label, with the popup's note while the row is inactive. Per-category
-// switches are in Options' Advanced mode.
-function buildRows() {
-  document.getElementById('fpRows')?.replaceChildren(...CookieJarRows.ROWS.map(({ id, flavour, thumb, label }) => {
-    const input = make('input', { type: 'checkbox', id: `fp-tog-${id}` });
-    input.setAttribute('aria-labelledby', `fp-label-${id}`);
-    // An inactive row changes nothing: its click is undone before the switch changes.
-    input.addEventListener('click', (event) => {
-      if (fpInactiveRows.has(id)) event.preventDefault();
-    });
-    input.addEventListener('change', () => changeRow(id, input.checked));
-    const toggle = make('label', { className: 'fp-toggle' }, input,
-      make('div', { className: 'fp-track' },
-        make('div', { className: 'fp-thumb' }, make('img', { src: `../icons/${thumb}`, alt: '', loading: 'lazy' }))));
-    toggle.dataset.flavor = flavour;
-    return make('div', { className: 'fp-toggle-row', id: `fp-row-${id}` }, toggle,
-      make('span', { className: 'fp-toggle-text' },
-        make('span', { className: 'fp-toggle-label', id: `fp-label-${id}`, textContent: label }),
-        make('span', { className: 'fp-toggle-note', id: `fp-note-${id}`, textContent: 'Apply automatically is off in Options', hidden: true })));
-  }));
-}
-
-// Each row's switch shows the preferences in force (CookieJarSettings.read: sync's, else an
-// older install's local copy; finding F2), or the defaults when they cannot be read: on, off
-// or mixed (CookieJarRows.stateOf), as in the popup (G2, G5). While "Apply automatically" is
-// off, the trackers and site-preference rows are inactive: aria-disabled, dimmed, and they
-// say why (PC21).
-async function renderRows() {
-  let prefs;
-  try {
-    prefs = await CookieJarSettings.read('sync', 'preferences');
-  } catch {
-    prefs = CookiePrefs.mergePrefs(null);
-  }
-  const active = CookieJarRows.rowsActive(prefs);
-  for (const { id } of CookieJarRows.ROWS) {
-    const input = document.getElementById(`fp-tog-${id}`);
-    if (!input) continue;
-    const state = CookieJarRows.stateOf(id, prefs);
-    fpRowStates[id] = state;
-    input.checked = state === 'on';
-    input.indeterminate = state === 'mixed';
-    const inactive = id !== 'banners' && !active[id];
-    if (inactive) {
-      fpInactiveRows.add(id);
-      input.setAttribute('aria-disabled', 'true');
-      input.setAttribute('aria-describedby', `fp-note-${id}`);
-    } else {
-      fpInactiveRows.delete(id);
-      input.removeAttribute('aria-disabled');
-      input.removeAttribute('aria-describedby');
-    }
-    document.getElementById(`fp-row-${id}`)?.classList.toggle('inactive', inactive);
-    const note = document.getElementById(`fp-note-${id}`);
-    if (note) note.hidden = !inactive;
-  }
-}
-
-// A row changed; checked is what its switch shows now. A row that showed mixed first asks
-// to set every category under it, as the popup does (G2); Cancel writes nothing. Then, after
-// the page's earlier writes, the stored preferences are read again and written with this
-// one change (CookieJarSettings.write, which runs the page's writes one after another, so a
-// quick second change reads the first one's result); a failed read or write says so. The
-// switches then show what is stored.
-async function changeRow(id, checked) {
-  const { label } = CookieJarRows.ROWS.find((row) => row.id === id);
-  if (fpRowStates[id] === 'mixed' && !confirm(`Set every category under ${label} to ${checked ? 'on' : 'off'}?`)) {
-    await renderRows();
-    return;
-  }
-  try {
-    await CookieJarSettings.write('sync', 'preferences', (prefs) => CookieJarRows.withChange(id, checked, prefs));
-    showMessage('fpRowsError', '');
-  } catch {
-    showMessage('fpRowsError', NOT_SAVED);
-  }
-  await renderRows();
-}
-
-buildRows();
-renderRows();
-
 // ── Customize panel ────────────────────────────────────
 const customizePanel   = document.getElementById('customizePanel');
 const custRuleCount    = document.getElementById('custRuleCount');
@@ -558,9 +465,9 @@ document.getElementById('custForget')?.addEventListener('click', async () => {
 });
 
 // A change made elsewhere (the popup, Options, another device by sync) shows at once: the
-// rows, and the per-site rules with their count and the paused sites (renderCustomize).
+// per-site rules with their count and the paused sites (renderCustomize). Settings follows
+// the preferences itself (settings.js).
 CookieJarSettings.follow(['preferences', 'customRules', 'pausedSites', 'bannersOffSites'], async () => {
-  renderRows();
   await loadCustomRules();
   if (customizeVisible) renderCustomize();
 });
@@ -830,8 +737,8 @@ document.getElementById('fpExportSettings')?.addEventListener('click', async () 
 // The flow both settings pages share (CookieJarSettingsFileUI.wireImport): what a file would
 // change shows first, each name it would take off the floor with its own question, and
 // nothing is written until Import. The import button says how it went, and what could not be
-// done shows under it. Once the file is stored, the page shows what is stored: the rows, and
-// an open Customize view's rules, so its × and chips act on them.
+// done shows under it. Once the file is stored, the page shows what is stored: Settings'
+// switches, and an open Customize view's rules, so its × and chips act on them.
 const IMPORT_LABEL = '↑ Import Settings';
 
 // The import button says how an import went, for 2 seconds.
@@ -862,7 +769,7 @@ CookieJarSettingsFileUI.wireImport({
     imported: async ({ pauses }) => {
       showMessage('fpImportError', pauses ? '' : CookieJarSettingsFileUI.PAUSES_NOT_IMPORTED);
       if (pauses) flashImport('✓ Imported');
-      await renderRows();
+      await FullPageSettings.render();
       await loadCustomRules();
       if (customizeVisible) renderCustomize();
     },

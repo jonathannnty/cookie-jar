@@ -267,16 +267,16 @@ test('fullpage-settings: the settings show the popup\'s three rows, each named b
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await page.click('#nav-settings');
-  const toggles = page.locator('#section-settings .fp-toggle');
-  assert.equal(await toggles.count(), 3, 'exactly three switches');
-  for (let i = 0; i < 3; i++) assert.equal(await toggles.nth(i).isVisible(), true, `switch ${i} shows`);
-  const inputs = page.locator('#section-settings .fp-toggle input');
+  const rows = page.locator('#part-on-every-site .set');
+  assert.equal(await rows.count(), 3, 'exactly three rows');
+  for (let i = 0; i < 3; i++) assert.equal(await rows.nth(i).isVisible(), true, `row ${i} shows`);
+  const inputs = page.locator('#part-on-every-site .set input');
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.id)), ROW_IDS);
-  assert.deepEqual(await page.locator('#section-settings .fp-toggle-label').allTextContents(), ROW_LABELS);
+  assert.deepEqual(await page.locator('#part-on-every-site .set .t').allTextContents(), ROW_LABELS);
   for (const label of ROW_LABELS) {
     assert.equal(await page.getByRole('checkbox', { name: label, exact: true }).count(), 1, `"${label}" names its switch`);
   }
-  assert.deepEqual(await page.locator('#section-settings .fp-toggle').evaluateAll((els) => els.map((el) => el.dataset.flavor)), ['choc', 'redvelvet', 'matcha']);
+  assert.equal(await page.locator('#part-on-every-site [data-cat]').count(), 0, 'no category switch');
   // The defaults: auto-reject on, trackers deleted, site preferences kept.
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.checked)), [true, true, true]);
@@ -292,7 +292,7 @@ test('fullpage-settings: in Simple mode, turning Keep site preferences off write
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-functional')?.checked === true);
-  await page.locator('#section-settings .fp-toggle:has(#fp-tog-functional)').click();
+  await page.click('#fp-tog-functional');
   await until('simple.functional is false', async () => (await readSync('preferences')).simple.functional === false);
   const stored = await readSync('preferences');
   assert.deepEqual(stored.categories, categories, 'no categories key changed');
@@ -308,8 +308,8 @@ test('fullpage-settings: two quick row changes are both stored', { timeout: 6000
   await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked && document.getElementById('fp-tog-trackers').checked);
   // Each read takes a while, so the second change comes before the first is stored.
   await slowReads(page, 500);
-  await page.locator('#section-settings .fp-toggle:has(#fp-tog-banners)').click();
-  await page.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)').click();
+  await page.click('#fp-tog-banners');
+  await page.click('#fp-tog-trackers');
   await until('both changes are stored', async () => {
     const { autoConsent, simple } = await readSync('preferences');
     return autoConsent.enabled === false && simple.optional === true;
@@ -323,15 +323,15 @@ test('fullpage-settings: a row change that cannot be stored says so, and the swi
   await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   await failWrites(page);
-  await page.locator('#section-settings .fp-toggle:has(#fp-tog-functional)').click();
-  const message = page.locator('#fpRowsError');
-  await message.waitFor();
-  assert.equal(await message.textContent(), 'The change was not saved. Try again.');
+  await page.click('#fp-tog-functional');
+  const message = page.locator('#fp-saved-functional');
+  await page.waitForFunction((text) => document.getElementById('fp-saved-functional').textContent === text, NOT_SAVED);
+  assert.equal(await message.textContent(), NOT_SAVED);
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked === true);
   assert.equal((await readSync('preferences')).simple.functional, true, 'nothing stored');
 });
 
-test('fullpage-settings: a row whose categories disagree shows mixed, and asks before it sets every category under it; nothing is written before OK', { timeout: 60000 }, async (t) => {
+test('fullpage-settings: a row whose categories disagree shows mixed; a click on it asks nothing, writes nothing and opens Cookie kinds', { timeout: 60000 }, async (t) => {
   t.after(resetPrefs);
   const defaults = await defaultPrefs();
   // Advanced: tracking and advertising are deleted, analytics kept.
@@ -346,32 +346,17 @@ test('fullpage-settings: a row whose categories disagree shows mixed, and asks b
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate);
   assert.deepEqual(await shown(), { checked: false, mixed: true });
 
-  // The question, what is stored while it is open, and the answer given.
-  const ask = (accept) => new Promise((resolve) => {
-    page.once('dialog', async (dialog) => {
-      const whileAsked = await readSync('preferences');
-      await (accept ? dialog.accept() : dialog.dismiss());
-      resolve({ message: dialog.message(), whileAsked });
-    });
+  await page.click('#fp-tog-trackers');
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector('#card-settings .card-scroll');
+    const atTop = Math.abs(document.getElementById('part-cookie-kinds').getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 4;
+    const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    return document.querySelector('#settingsParts a[aria-current="location"]')?.dataset.part === 'cookie-kinds' && location.hash === '#settings/cookie-kinds' && (atTop || atEnd);
   });
-  const trackers = page.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)');
-  let asked = ask(false);
-  await trackers.click();
-  const { message, whileAsked } = await asked;
-  assert.equal(message, 'Set every category under Block trackers & ads to on?');
-  assert.deepEqual(whileAsked, mixed, 'nothing written while it asks');
-  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate);
   await sleep(500);
-  assert.deepEqual(await readSync('preferences'), mixed, 'nothing written after Cancel');
-
-  asked = ask(true);
-  await trackers.click();
-  await asked;
-  await until('every tracker category is deleted', async () => {
-    const { categories } = await readSync('preferences');
-    return [categories.tracking, categories.advertising, categories.analytics].every((kept) => kept === false);
-  });
-  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked && !document.getElementById('fp-tog-trackers').indeterminate);
+  assert.equal(await page.locator('#askSheet').evaluate((d) => d.open), false, 'no question');
+  assert.deepEqual(await readSync('preferences'), mixed, 'nothing written');
+  assert.equal(await page.evaluate(() => document.getElementById('fp-tog-trackers').indeterminate), true, 'still mixed');
 });
 
 test('fullpage-settings: with Apply automatically off, the tracker and site-preference rows are inactive, say why, and a click on one changes nothing', { timeout: 60000 }, async (t) => {
@@ -388,14 +373,14 @@ test('fullpage-settings: with Apply automatically off, the tracker and site-pref
     document.getElementById(`fp-tog-${id}`).getAttribute('aria-describedby'),
   ]));
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === 'true');
-  assert.deepEqual(await rowsShown(), [[null, false, null], ['true', true, 'fp-note-trackers'], ['true', true, 'fp-note-functional']]);
-  assert.equal(await page.locator('#fp-note-trackers').textContent(), 'Apply automatically is off in Options', "the popup's note");
+  assert.deepEqual(await rowsShown(), [[null, false, 'fp-desc-banners'], ['true', true, 'fp-desc-trackers fp-note-trackers'], ['true', true, 'fp-desc-functional fp-note-functional']]);
+  assert.equal(await page.locator('#fp-note-trackers').textContent(), 'Apply automatically is off in Settings', "the popup's note");
   assert.equal(await page.locator('#fp-note-trackers').isVisible(), true);
 
   // A click on an inactive row changes nothing. (Playwright clicks a control marked
   // aria-disabled only when forced; a person's click reaches it.)
-  await page.locator('#section-settings .fp-toggle:has(#fp-tog-trackers)').click({ force: true });
-  await page.locator('#section-settings .fp-toggle:has(#fp-tog-functional)').click({ force: true });
+  await page.click('#fp-tog-trackers', { force: true });
+  await page.click('#fp-tog-functional', { force: true });
   await sleep(500);
   assert.deepEqual(await readSync('preferences'), stored, 'nothing written');
   assert.deepEqual(await page.evaluate(() => ['trackers', 'functional'].map((id) => document.getElementById(`fp-tog-${id}`).checked)), [true, true]);
@@ -403,7 +388,7 @@ test('fullpage-settings: with Apply automatically off, the tracker and site-pref
   // Once Apply automatically is on again, the rows act.
   await writeSync({ preferences: { ...stored, autoApply: true } });
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === null);
-  assert.deepEqual(await rowsShown(), [[null, false, null], [null, false, null], [null, false, null]]);
+  assert.deepEqual(await rowsShown(), [[null, false, 'fp-desc-banners'], [null, false, 'fp-desc-trackers'], [null, false, 'fp-desc-functional']]);
 });
 
 test('fullpage-settings: opening the settings shows the rows as stored, changed since the page loaded', { timeout: 60000 }, async (t) => {
