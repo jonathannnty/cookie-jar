@@ -353,6 +353,7 @@ test('fullpage-settings: a row whose categories disagree shows mixed; a click on
     const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
     return document.querySelector('#settingsParts a[aria-current="location"]')?.dataset.part === 'cookie-kinds' && location.hash === '#settings/cookie-kinds' && (atTop || atEnd);
   });
+  await page.waitForFunction(() => document.getElementById('kindsOpen').getAttribute('aria-expanded') === 'true' && !document.getElementById('kindsList').hidden);
   await sleep(500);
   assert.equal(await page.locator('#askSheet').evaluate((d) => d.open), false, 'no question');
   assert.deepEqual(await readSync('preferences'), mixed, 'nothing written');

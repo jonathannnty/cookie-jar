@@ -331,9 +331,9 @@
     <div class="card section-card" id="card-settings">
       <!-- One card that scrolls, in six parts (CookieJarRoute.PARTS.settings), listed under
            Settings on the left. settings.js builds the rows of On every site (the popup's
-           three switches) and Automation; each change saves at once and says so beside its
-           switch. Nothing comes after History, so Backup and History may stop short of the
-           card's top when chosen. -->
+           three switches), Cookie kinds (one switch per kind) and Automation; each change
+           saves at once and says so beside its switch. Nothing comes after History, so Backup
+           and History may stop short of the card's top when chosen. -->
       <div class="card-scroll">
         <section class="part" id="part-on-every-site">
           <h2 class="ph" tabindex="-1">On every site</h2>
@@ -342,6 +342,12 @@
         <section class="part" id="part-cookie-kinds">
           <h2 class="ph" tabindex="-1">Cookie kinds</h2>
           <p class="pd">Choose kind by kind, in place of the two simple switches above. Sign-in and session cookies are always kept.</p>
+          <!-- settings.js fills #kindsList with one switch per kind (CookieJarKinds.KINDS), and
+               shows "Back to the simple switches" while the kinds are mixed. -->
+          <button type="button" class="disc" id="kindsOpen" aria-expanded="false" aria-controls="kindsList">Choose kind by kind</button>
+          <div class="kinds" id="kindsList" hidden></div>
+          <button type="button" class="disc" id="kindsSimple" hidden>Back to the simple switches</button>
+          <span class="saved" id="kindsSimpleSaved" role="status"></span>
         </section>
         <section class="part" id="part-extra-rules">
           <h2 class="ph" tabindex="-1">Extra rules</h2>
@@ -541,6 +547,7 @@
 <script src="../utils/status-actions.js"></script>
 <script src="../utils/route.js"></script>
 <script src="../utils/stats-view.js"></script>
+<script src="../utils/kinds.js"></script>
 <script src="../popup/ask.js"></script>
 <script src="shared.js"></script>
 <script src="frame.js"></script>

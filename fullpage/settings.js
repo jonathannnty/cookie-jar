@@ -3,8 +3,9 @@
 // Global namespace for MV3 compatibility (<script src>)
 // The full page's Settings (spec 4.6): one card that scrolls, in six parts
 // (CookieJarRoute.PARTS.settings), listed under Settings on the left. On every site holds
-// the popup's three switches (CookieJarRows) and Automation its two; each change saves at
-// once and says so beside its switch (showSaved), and the switches follow what is stored.
+// the popup's three switches (CookieJarRows), Cookie kinds one switch per kind
+// (CookieJarKinds) and Automation its two; each change saves at once and says so beside its
+// switch (showSaved), and the switches follow what is stored.
 //
 // The part shown is marked in the list (FullPageFrame.markPart). Opening Settings chooses
 // the address's part, or the first, and writes no address; a part's link chooses its part.
@@ -61,16 +62,81 @@ const FullPageSettings = (() => {
       saved);
   }
 
+  // Cookie kinds: "Choose kind by kind" shows the list of kinds, one switch each, and hides
+  // it again; "Back to the simple switches" shows while the kinds are mixed.
+  const kindsOpen = document.getElementById('kindsOpen');
+  const kindsList = document.getElementById('kindsList');
+  const kindsSimple = document.getElementById('kindsSimple');
+
+  // A kind's row: its label and description, Keep or Delete, its switch (named by the label,
+  // described by the description) and the status of its last change. A locked kind's switch
+  // is disabled and on, and the row says it is always kept.
+  function kindRow({ id, label, description, locked }) {
+    const input = make('input', { type: 'checkbox', className: 'sw', disabled: locked, checked: locked });
+    input.dataset.kind = id;
+    input.setAttribute('aria-labelledby', `fp-kind-label-${id}`);
+    input.setAttribute('aria-describedby', locked ? `fp-kind-desc-${id} fp-kind-tag-${id}` : `fp-kind-desc-${id}`);
+    input.addEventListener('change', () => save(document.getElementById(`fp-kind-saved-${id}`),
+      (prefs) => CookieJarKinds.withKind(prefs, id, input.checked)));
+    const saved = make('span', { className: 'saved', id: `fp-kind-saved-${id}` });
+    saved.setAttribute('role', 'status');
+    const row = make('div', { className: 'set kind-row' },
+      make('span', { className: 't', id: `fp-kind-label-${id}`, textContent: label }),
+      make('span', { className: 'd', id: `fp-kind-desc-${id}`, textContent: description }),
+      make('span', { className: 'keep', id: `fp-kind-keep-${id}`, textContent: locked ? 'Keep' : '' }),
+      input,
+      ...(locked ? [make('span', { className: 'tag', id: `fp-kind-tag-${id}`, textContent: 'Always kept' })] : []),
+      saved);
+    row.dataset.kind = id;
+    return row;
+  }
+  kindsList?.append(...CookieJarKinds.KINDS.map(kindRow));
+
+  // Shows the list of kinds (open) or hides it. It writes nothing.
+  function showKinds(open) {
+    kindsList.hidden = !open;
+    kindsOpen.setAttribute('aria-expanded', String(open));
+    kindsOpen.textContent = open ? 'Hide the kinds' : 'Choose kind by kind';
+  }
+  kindsOpen?.addEventListener('click', () => showKinds(kindsList.hidden));
+
+  // Back to the simple switches: asks first, naming the kinds that change; only a yes writes
+  // mode simple, on the preferences stored when the write runs (the kinds stay stored).
+  kindsSimple?.addEventListener('click', async () => {
+    let prefs;
+    try {
+      prefs = await CookieJarSettings.read('sync', 'preferences');
+    } catch {
+      prefs = CookiePrefs.mergePrefs(null);
+    }
+    if (!CookieJarKinds.isMixed(prefs)) {
+      render();
+      return;
+    }
+    const { changes } = CookieJarKinds.toSimple(prefs);
+    const yes = await CookieJarAsk.ask(CookieJarKinds.askText(changes),
+      [{ label: 'Use the simple switches', value: true, main: true }, { label: 'Cancel', value: false }]);
+    if (yes !== true) return;
+    const focused = document.activeElement === kindsSimple;
+    await save(document.getElementById('kindsSimpleSaved'), (stored) => CookieJarKinds.toSimple(stored).prefs);
+    // The button has gone with the mixed kinds: focus moves to the list's button.
+    if (focused && kindsSimple.hidden) kindsOpen.focus();
+  });
+
+  // The status beside the switch of one of the popup's rows or of Automation's.
+  const savedOf = (id) => document.getElementById(`fp-saved-${id}`);
   document.getElementById('part-on-every-site')?.append(...CookieJarRows.ROWS.map(({ id, label }) =>
     settingRow(id, label, DESCRIPTIONS[id], (checked) => changeRow(id, checked))));
   document.getElementById('part-automation')?.append(...AUTOMATION.map(({ id, label, description }) =>
-    settingRow(id, label, description, (checked) => save(id, (prefs) => ({ ...prefs, [id]: checked })))));
+    settingRow(id, label, description, (checked) => save(savedOf(id), (prefs) => ({ ...prefs, [id]: checked })))));
 
   // Each switch shows the preferences in force (CookieJarSettings.read: sync's, else an
   // older install's local copy; finding F2), or the defaults when they cannot be read. The
   // popup's rows show on, off or mixed (CookieJarRows.stateOf), as in the popup (G2, G5);
   // while "Apply automatically" is off, the trackers and site-preference rows are inactive:
-  // aria-disabled, dimmed, and they say why (PC21).
+  // aria-disabled, dimmed, and they say why (PC21). The kinds show what applies now
+  // (CookieJarKinds.keptNow: in Simple mode, what the simple switches imply), whether their
+  // list is open or not; drawing them writes nothing.
   async function render() {
     let prefs;
     try {
@@ -104,33 +170,43 @@ const FullPageSettings = (() => {
       const input = document.getElementById(`fp-tog-${id}`);
       if (input) input.checked = automation[id];
     }
+    const kept = CookieJarKinds.keptNow(prefs);
+    for (const { id } of CookieJarKinds.KINDS) {
+      const input = kindsList?.querySelector(`input[data-kind="${id}"]`);
+      if (!input) continue;
+      input.checked = kept[id];
+      document.getElementById(`fp-kind-keep-${id}`).textContent = kept[id] ? 'Keep' : 'Delete';
+    }
+    if (kindsSimple) kindsSimple.hidden = !CookieJarKinds.isMixed(prefs);
   }
 
   // After the page's earlier writes, the stored preferences are read again and written with
   // this one change (CookieJarSettings.write, which runs the page's writes one after another,
-  // so a quick second change reads the first one's result). Beside the switch: "Saved", or
-  // that it was not; the switches then show what is stored, so a failed one goes back.
-  async function save(id, update) {
+  // so a quick second change reads the first one's result). Beside the control, in its
+  // status: "Saved", or that it was not; the switches then show what is stored, so a failed
+  // one goes back.
+  async function save(status, update) {
     let ok = true;
     try {
       await CookieJarSettings.write('sync', 'preferences', update);
     } catch {
       ok = false;
     }
-    showSaved(document.getElementById(`fp-saved-${id}`), ok);
+    showSaved(status, ok);
     await render();
   }
 
   // One of the popup's rows changed; checked is what its switch shows now. A row that showed
-  // mixed writes nothing and asks nothing: its kinds disagree, so Cookie kinds opens, where
-  // they are set one by one, and the switch shows mixed again.
+  // mixed writes nothing and asks nothing: its kinds disagree, so Cookie kinds opens with its
+  // list shown, where they are set one by one, and the switch shows mixed again.
   function changeRow(id, checked) {
     if (rowStates[id] === 'mixed') {
+      showKinds(true);
       choose('cookie-kinds', { address: true, focus: true });
       render();
       return;
     }
-    save(id, (prefs) => CookieJarRows.withChange(id, checked, prefs));
+    save(savedOf(id), (prefs) => CookieJarRows.withChange(id, checked, prefs));
   }
 
   // Marks part in the list; the address, when it says, names it in place of the current entry.

@@ -24,12 +24,40 @@
 .set .fp-toggle-note { grid-column: 1; font-size: 13.5px; color: #5c4636; margin: 2px 18px 0 0; }
 .set .fp-toggle-note a { color: #7a5536; }
 .set .saved, .set .state, .set .sw { grid-row: 1 / span 3; }
-.set .saved { grid-column: 2; max-width: 220px; font-size: 13px; font-weight: 600; color: #3e5130; }
-.set .saved.failed { color: #943030; }
+.set .saved { grid-column: 2; max-width: 220px; }
+.saved { font-size: 13px; font-weight: 600; color: #3e5130; }
+.saved.failed { color: #943030; }
 .set .state { grid-column: 3; font-size: 13px; color: #4A3018; }
 .set .saved:not(:empty), .set .state:not(:empty) { margin-right: 10px; }
 /* Apply automatically is off: the row changes nothing, and says why. */
 .set.inactive .t { opacity: .6; }
+
+/* Cookie kinds: "Choose kind by kind" and "Back to the simple switches" are underlined
+   links in look, each on its own line; the kinds are indented under a rule, in boxes a
+   little tighter than the rows above. A kind's row: name and description on the left;
+   "Saved", the switch and Keep or Delete on the right; a locked kind says "Always kept". */
+.disc {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  color: #7a5536;
+  text-decoration: underline;
+  margin: 2px 0 8px 2px;
+  cursor: pointer;
+}
+.disc:not([hidden]) { display: block; width: fit-content; }
+.disc:focus-visible { outline: 3px solid #4A3018; outline-offset: 2px; border-radius: 4px; }
+#kindsSimpleSaved:not(:empty) { display: block; margin: -4px 0 8px 2px; }
+.kinds { margin: 4px 0 6px 14px; padding-left: 12px; border-left: 2px solid rgba(107,84,66,.25); }
+.kinds .set { padding: 6px 12px; }
+.kinds .set .t { font-size: 15px; }
+.kind-row .saved { grid-column: 2; }
+.kind-row .sw { grid-column: 3; grid-row: 1 / span 3; }
+.kind-row .keep { grid-column: 4; grid-row: 1 / span 3; min-width: 3.4em; margin-left: 10px; font-size: 13px; color: #4A3018; }
+.kind-row .tag { grid-column: 1; justify-self: start; margin-top: 4px; padding: 1px 8px; border-radius: 999px; background: rgba(107,84,66,.14); font-size: 12px; font-weight: 600; color: #5c4636; }
 
 /* The switch is the checkbox itself: on (:checked) dark brown with its knob to the right;
    mixed (:indeterminate) with its knob in the middle; inactive (aria-disabled) as the
@@ -62,7 +90,7 @@
 .sw:checked::after { left: 23px; }
 .sw:indeterminate { background: #9c8572; }
 .sw:indeterminate::after { left: 13px; }
-.sw[aria-disabled="true"] { background: #a99582; opacity: .7; cursor: not-allowed; }
+.sw[aria-disabled="true"], .sw:disabled { background: #a99582; opacity: .7; cursor: not-allowed; }
 .sw:focus-visible { outline: 3px solid #4A3018; outline-offset: 3px; }
 @media (prefers-reduced-motion: reduce) {
   .sw::after { transition: none; }

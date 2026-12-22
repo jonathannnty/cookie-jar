@@ -30,6 +30,7 @@ after(async () => {
 
 // chrome.storage.sync, read and written in the worker.
 const readSync = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.sync.get(k))[k], key);
+const readAllSync = () => ctx.sw.evaluate(() => chrome.storage.sync.get(null));
 const writeSync = (items) => ctx.sw.evaluate((i) => chrome.storage.sync.set(i), items);
 const removeSync = (keys) => ctx.sw.evaluate((k) => chrome.storage.sync.remove(k), keys);
 const prefs = () => ctx.sw.evaluate(async () => CookiePrefs.mergePrefs((await chrome.storage.sync.get('preferences')).preferences));
@@ -155,6 +156,62 @@ test('settings-automation: Apply automatically and Run on local development site
   await page.click('#fp-tog-runOnLocalSites');
   await until('runOnLocalSites is on', async () => (await prefs()).runOnLocalSites === true);
   assert.equal(await page.textContent('#fp-saved-runOnLocalSites'), 'Saved');
+});
+
+const kindsShown = (page) => page.locator('#kindsList .kind-row').evaluateAll((rows) => rows.map((r) => {
+  const input = r.querySelector('input');
+  return [r.querySelector('.t').textContent, input.checked, input.disabled, r.querySelector('.tag')?.textContent ?? ''];
+}));
+
+test('settings-kinds: opening the kinds changes nothing and shows what applies now; the first change stores advanced with every kind', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/cookie-kinds');
+  const before = await readAllSync();
+  await page.click('#kindsOpen');
+  assert.equal(await page.textContent('#kindsOpen'), 'Hide the kinds');
+  assert.deepEqual(await kindsShown(page), [['Necessary', true, true, 'Always kept'], ['Session', true, true, 'Always kept'], ['Authentication', true, true, 'Always kept'],
+    ['Functional', true, false, ''], ['Analytics', false, false, ''], ['Tracking', false, false, ''], ['Advertising', false, false, '']]);
+  await sleep(500);
+  assert.deepEqual(await readAllSync(), before, 'opening the list wrote nothing');
+  assert.equal(await page.locator('#kindsSimple').isVisible(), false);
+  await page.click('#kindsList input[data-kind="analytics"]');
+  await until('advanced is stored', async () => (await prefs()).mode === 'advanced');
+  const { categories } = await prefs();
+  assert.deepEqual([categories.necessary, categories.session, categories.authentication, categories.functional, categories.analytics, categories.tracking, categories.advertising],
+    [true, true, true, true, true, false, false]);
+  assert.equal(await page.textContent('#kindsList .kind-row[data-kind="analytics"] .saved'), 'Saved');
+  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate && document.getElementById('fp-state-trackers').textContent === 'Mixed');
+  assert.equal(await page.locator('#kindsSimple').isVisible(), true);
+});
+
+test('settings-kinds-simple: "Back to the simple switches" says which kinds change and stores mode simple only when confirmed', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  const defaults = await ctx.sw.evaluate(() => CookiePrefs.DEFAULT_PREFS);
+  await writeSync({ preferences: { ...defaults, mode: 'advanced', categories: { ...defaults.categories, analytics: true } } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/cookie-kinds');
+  await page.click('#kindsSimple');
+  assert.equal(await page.textContent('#askText'), 'Use the simple switches again? This changes: Analytics will be deleted.');
+  assert.deepEqual(await page.locator('#askButtons button').allTextContents(), ['Use the simple switches', 'Cancel']);
+  await page.click('#askButtons button:has-text("Cancel")');
+  await sleep(300);
+  assert.equal((await prefs()).mode, 'advanced');
+  await page.click('#kindsSimple');
+  await page.click('#askButtons button:has-text("Use the simple switches")');
+  await until('simple is stored', async () => (await prefs()).mode === 'simple');
+  assert.equal((await prefs()).categories.analytics, true, 'the kinds stay stored as they were');
+});
+
+test('settings-kinds-not-saved: a kind that cannot be stored says so and goes back', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/cookie-kinds');
+  await page.click('#kindsOpen');
+  await failWrites(page);
+  await page.click('#kindsList input[data-kind="analytics"]');
+  await page.waitForFunction((text) => document.querySelector('#kindsList .kind-row[data-kind="analytics"] .saved').textContent === text, NOT_SAVED);
+  assert.equal(await page.isChecked('#kindsList input[data-kind="analytics"]'), false);
+  assert.equal((await prefs()).mode, 'simple');
 });
 
 test("settings-parts: the six parts are listed under Settings; opening Settings marks the first and leaves the address alone; a chosen part is marked and scrolled as near the top of the card as it can go; the person's scrolling marks the part in view, and the last one at the card's end; reload and Back keep it", { timeout: 60000 }, async (t) => {
