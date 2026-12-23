@@ -926,7 +926,7 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   assert.deepEqual([await popup.locator('#btnReportPrivate').isVisible(), await popup.locator('#reportPrivateNote').isVisible()],
     [true, false], 'a regular tab is offered Send privately');
   assert.match(report.preview, /^Site: reported\.test\nVersion: \d+\.\d+\.\d+\n\nWhat happened:\n\(not given\)\n\nDiagnostics:\n```text\nEvents \(time since the first\):\n/);
-  assert.match(report.preview, /^Version: 1\.1\.2$/m);
+  assert.ok(report.preview.includes(`\nVersion: ${MANIFEST_VERSION}\n`), report.preview);
   assert.match(report.preview, /^\+0s mode simple, auto-reject on, policy active$/m);
   assert.match(report.preview, /^\+\S+ mode simple, auto-reject on, policy paused-by-you$/m);
   assert.match(report.preview, /^Deleted cookies in the last 10 minutes: 2$/m);
