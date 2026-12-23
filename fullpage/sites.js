@@ -229,7 +229,7 @@ const FullPageSites = (() => {
       rules.domains = rules.domains.filter((d) => d.domain !== site);
     });
     if (!saved) showMessage('sitesError', NOT_SAVED);
-    else if ($('sitesError').textContent === NOT_SAVED) showMessage('sitesError', '');
+    else if ($('sitesError').textContent === NOT_SAVED) showMessage('sitesError', unread ? PAUSED_UNREAD : '');
   }
 
   // Resume or Turn back on, then the list again; a change the worker did not make says so.

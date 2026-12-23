@@ -172,6 +172,7 @@ test('settings-kinds-inactive: with Apply automatically off the kinds that can b
   const analytics = page.locator('#kindsList input[data-kind="analytics"]');
   assert.match(await analytics.getAttribute('aria-describedby'), / fp-note-kinds$/);
   await analytics.click({ force: true });
+  await analytics.press('Space');
   await sleep(500);
   assert.deepEqual([await analytics.isChecked(), await prefs()], [false, stored], 'nothing changed');
   // Once it is on again, they act.

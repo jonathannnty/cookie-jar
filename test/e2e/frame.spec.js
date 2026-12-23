@@ -217,6 +217,13 @@ test('options-one-tab: Extension options shows a full page already open, in Sett
   await other.goto(server.url('other.test', '/plain.html'));
   await ctx.sw.evaluate(() => chrome.runtime.openOptionsPage());
   await settled('it is shown at the part it was at', [{ url: 'fullpage.html?from=999999#settings/backup', active: true }]);
+
+  // From another window, of two full pages the one used last is shown, and only it changes.
+  await openFull(t, '', '#help');
+  const windowId = await ctx.sw.evaluate(async () => (await chrome.windows.create({ url: 'about:blank' })).id);
+  t.after(() => ctx.sw.evaluate((id) => chrome.windows.remove(id).catch(() => {}), windowId));
+  await ctx.sw.evaluate(() => chrome.runtime.openOptionsPage());
+  await settled('the last used one, in the other window', [{ url: 'fullpage.html?from=999999#settings/backup', active: false }, { url: 'fullpage.html#settings', active: true }]);
 });
 
 const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
