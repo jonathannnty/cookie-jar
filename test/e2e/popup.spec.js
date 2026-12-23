@@ -7,7 +7,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startServer } from './server.js';
+import fs from 'node:fs';
 import { prepareExtension, launch, tabIdOf, waitForState, waitForSettled } from './harness.js';
+
+const MANIFEST_VERSION = JSON.parse(fs.readFileSync(new URL('../../manifest.json', import.meta.url), 'utf8')).version;
 
 const WIDTH = 374;
 const HEIGHT = 353;
@@ -1025,7 +1028,7 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   const params = Object.fromEntries(link.searchParams);
   assert.deepEqual(Object.keys(params), ['template', 'title', 'site', 'version', 'what-happened', 'diagnostics']);
   assert.deepEqual([params.template, params.title, params.site, params.version, params['what-happened']],
-    ['broken-site.yml', 'Broken site: reported.test', 'reported.test', '1.1.2', 'The basket stays empty.']);
+    ['broken-site.yml', 'Broken site: reported.test', 'reported.test', MANIFEST_VERSION, 'The basket stays empty.']);
   assert.ok(report.preview.includes(`\`\`\`text\n${params.diagnostics}\n\`\`\``), 'the diagnostics are the ones previewed');
   assert.match(params.diagnostics, /^Cookie names \(2\):\n_fbp\n_gcl_au$/m);
   assert.ok((await tabsNow()).some((tab) => /^https:\/\/github\.com\//.test(tab.url) && tab.active), 'the issue form is in front');
@@ -1448,7 +1451,19 @@ test('popup-no-reply: a pause from the sheet that gets no reply says so, and the
   assert.deepEqual(await pausedSites(), []);
 });
 
-test('popup-no-reply: a resume by the ‖ button that gets no reply shows no toast, and the site stays paused', { timeout: 90000 }, async (t) => {
+test('popup-no-reply: a pause by the ‖ button that gets no reply says so, and nothing is paused', { timeout: 90000 }, async (t) => {
+  t.after(() => Promise.all([failNothing(), resume('noreply3.test')]));
+  const { page } = await openPage(t, 'noreply3.test', '/cwarn.html');
+  const popup = await openPopup(t, page);
+  await waitForStatus(popup, ['Active here']);
+  await failMessages(['PAUSE_SITE']);
+  await popup.click('#btnPause');
+  await waitForToast(popup, 'Cookie Jar did not respond. Try again.');
+  await waitForStatus(popup, ['Active here']);
+  assert.deepEqual(await pausedSites(), []);
+});
+
+test('popup-no-reply: a resume by the ‖ button that gets no reply says so, and the site stays paused', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([failNothing(), resume('noreply2.test')]));
   const { page } = await openPage(t, 'noreply2.test', '/cwarn.html');
   const popup = await openPopup(t, page);
@@ -1458,7 +1473,7 @@ test('popup-no-reply: a resume by the ‖ button that gets no reply shows no toa
   const rendered = await popup.evaluate(() => renders);
   await popup.click('#btnPause');
   await popup.waitForFunction((n) => renders > n, rendered); // the click has had its answer
-  assert.notEqual(await popup.locator('#toast').textContent(), 'Protection resumed on noreply2.test');
+  await waitForToast(popup, 'Cookie Jar did not respond. Try again.');
   await waitForStatus(popup, ['Paused on noreply2.test']);
   assert.deepEqual(await pausedSites(), ['noreply2.test']);
 });

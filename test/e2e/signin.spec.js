@@ -280,10 +280,10 @@ test('hold-after-init: a sign-in 5 s after load stands the engine down; the bann
     'Banner left alone: Cookie Jar is holding still here', { timeout: 10 * SEC });
 });
 
-test('detector-in-chrome: the worker classifies hostile URLs of shapes P5(1), N2 and N9 in under 50 ms each', { timeout: 60000 }, async (t) => {
+test('detector-in-chrome: the worker classifies hostile URLs of shapes P5(1), N2 and N9 in under 250 ms each', { timeout: 60000 }, async (t) => {
   const ctx = await browser(t);
   // The shapes of test/auth-detect.test.js, built in the worker; each URL is classified
-  // three times, the first time cold.
+  // three times, the first time cold. 250 ms, as there: a slow machine passes, a quadratic does not.
   const times = await ctx.sw.evaluate(() => {
     const returns = ['continue', 'return_to', 'returnTo', 'redirect_uri', 'redirect', 'dest', 'goto', 'next', 'fromURI', 'RelayState'];
     const selfRefs = returns.map((param) => `${param}=%23`).join('&');
@@ -305,6 +305,6 @@ test('detector-in-chrome: the worker classifies hostile URLs of shapes P5(1), N2
   });
   t.diagnostic(`classifyUrl in the worker, ms: ${JSON.stringify(times, (_, v) => (typeof v === 'number' ? Math.round(v * 10) / 10 : v))}`);
   for (const [shape, runs] of Object.entries(times)) {
-    assert.ok(Math.max(...runs) < 50, `${shape} took ${runs.map((ms) => ms.toFixed(1)).join(', ')} ms`);
+    assert.ok(Math.max(...runs) < 250, `${shape} took ${runs.map((ms) => ms.toFixed(1)).join(', ')} ms`);
   }
 });

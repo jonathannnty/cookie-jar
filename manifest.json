@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cookie Jar",
-  "version": "1.1.2",
-  "description": "Understand and control the cookies websites place in your browser. Organized by type — necessary, session, tracking, and more.",
+  "version": "1.2.0",
+  "description": "Deletes tracking and advertising cookies and rejects cookie banners where it can, while keeping you signed in. No accounts.",
   "minimum_chrome_version": "120",
   "permissions": [
     "cookies",

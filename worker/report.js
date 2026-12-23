@@ -366,8 +366,8 @@ const CJReport = (() => {
   // BUILD_REPORT: the preview of the tab's report, {text, fields, site, isPublic, incognito}:
   // what was recorded while the tab was on its site (an entry of another site is not its).
   // The site is in the fields only with includeSite, and left out, nothing else names it
-  // either: the engine's rules limited to certain sites (CJEngine.siteRules) are hidden, as
-  // are rules and names with the site in them. The cookie names are in only with
+  // either: only well-known consent platforms are named, and no rule or cookie name with the
+  // site in it (CookieJarReport). The cookie names are in only with
   // includeNames. site and isPublic name the tab's site whichever is ticked, for the popup's
   // box (unticked by default when it is not public, F7); incognito says the private route is
   // not for this tab (open), true too when it cannot be read. The state now ends the events,
@@ -395,7 +395,6 @@ const CJReport = (() => {
     const fields = CookieJarReport.fieldsOf(diagnostics, {
       site,
       includeSite: includeSite === true,
-      ...(includeSite === true ? {} : { siteRules: await CJEngine.siteRules() }),
       version: chrome.runtime.getManifest().version,
       whatHappened,
       includeNames: includeNames === true,

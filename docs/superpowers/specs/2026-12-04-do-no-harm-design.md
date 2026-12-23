@@ -431,6 +431,10 @@ Either check trips R4 (section 5.8).
 - **Baseline.** `content.js` records whether the top document is scrollable at `DOMContentLoaded` (the `overflow-y` of
   `html` and `body`), and reports it when asked. This is read-only.
 - **When it runs.** Only after a cosmetic (hide-only) action, where the engine hid the banner with its own styles.
+- **What counts as hide-only.** A rule marked cosmetic, or any other rule that only hid the banner on this page: some 30
+  rules click "reject" where the banner has the button and hide it elsewhere. `src/autoconsent/acts.js` watches what the
+  engine does, and its reports say `hidOnly` when it hid something, no click that answers reached an element (a click that
+  only opens the banner's settings does not) and no snippet run in the page returned true. A hide-only action never counts as the site's answer.
 - **Locked** means all of these hold:
   - the top document is scroll-locked now;
   - it was scrollable at `DOMContentLoaded`;
@@ -762,7 +766,7 @@ Report lead to a keep rule (section 5.5). Story B13 now guards the other side: a
   because the tracking category is where real collisions lived: Facebook's `c_user` and `xs` were there;
 - `cookie` (site, name, `deleted` or `set`, time), for R2's oscillation test;
 - `engine-done` (site, platform, time), from `autoconsentDone` only when the engine answered the banner
-  (`isCosmetic` false), never after a hide-only action;
+  (`isCosmetic` false and not `hidOnly`), never after a hide-only action;
 - `page-covered` (site, time) and `page-locked` (site, time).
 
 R1 and R2 ignore events that arrive while the site is already stood down (G6). Events from a prerendering page are
@@ -1018,7 +1022,8 @@ The owner chose all three routes (Q2, section 8): Open on GitHub, Send privately
   - **Send privately.** Opens the full page's existing contact form, prefilled with the same text. Nothing is sent until
     the person submits it.
   - **Copy.** Copies the text.
-- **Site checkbox.** The site is included only if its checkbox stays ticked. It is unticked by default for hosts where
+- **Site checkbox.** The site is included only if its checkbox stays ticked. Left out, nothing else names it: an engine
+  rule is named only when it is a well-known consent platform's, else it shows as "unnamed rule". It is unticked by default for hosts where
   `CookieJarSite.isPublic` is false (private or local hosts). Reports from local sites are allowed.
 - **Diagnostics come from a per-tab ring buffer** in session storage (the last 50 events):
   - mode;
@@ -1159,6 +1164,9 @@ separate commit at the end.
 - **`engine-rules-lint` (M4)** runs over the engine's rule sources (`node_modules/@duckduckgo/autoconsent/rules`), which decode to the shipped `compact-rules.json` (a deduplicated rule ships as `<first>_+N`), and fails if:
   - an `all: true` click targets elements outside the rule's container;
   - detection relies on utility classes alone;
+  - a step hides a page's root, or a direct child of it;
+  - the rules, not marked cosmetic, that can hide a banner with a snippet and no click are not exactly the known four,
+    whose snippets answer;
   - a `disabledCmps` entry does not exist.
 
 **Scenarios (`npm run test:e2e`)**

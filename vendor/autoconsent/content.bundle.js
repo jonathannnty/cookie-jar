@@ -4517,10 +4517,63 @@
   };
   _config = /* @__PURE__ */ new WeakMap();
 
+  // src/autoconsent/acts.js
+  var HIDING = /(?:^|[;{\s])(?:display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0(?:\.0*)?)\s*(?:!\s*important\s*)?(?=;|}|$)/i;
+  var REPORTS = /* @__PURE__ */ new Set(["optOutResult", "autoconsentDone"]);
+  var SETTINGS_CLICKS = /* @__PURE__ */ new Set([
+    "#truste-show-consent",
+    // TrustArc-top
+    "#_evidon-option-button",
+    // Evidon
+    ".cmpboxbtncustom",
+    ".cmptdchoice > a[aria-checked=true]",
+    // consentmanager.net
+    ".alert:has(.accept-cookies) a[href='/account/cookies']"
+    // povr
+  ]);
+  var hidingStyle = (doc) => [...doc.querySelectorAll("style#autoconsent-css-rules")].some((style) => HIDING.test(style.textContent));
+  function watchActs(actions, hides) {
+    let styled = false;
+    let answered = false;
+    const settings = (selector) => typeof selector === "string" && SETTINGS_CLICKS.has(selector);
+    for (const name of ["click", "clickElement"]) {
+      const act = actions[name];
+      actions[name] = async function watched(target, ...rest) {
+        if (settings(target)) answered = false;
+        const reached = await act.call(this, target, ...rest);
+        if (reached && !settings(target)) answered = true;
+        return reached;
+      };
+    }
+    for (const name of ["setStyle", "addStyle"]) {
+      const act = actions[name];
+      actions[name] = function watched(selector, css) {
+        const reached = act.call(this, selector, css);
+        if (reached && HIDING.test(css)) styled = true;
+        return reached;
+      };
+    }
+    return {
+      // A message from the worker to the engine: optOut starts a new answer, and evalResp is
+      // a snippet's result.
+      received(message) {
+        if (!message) return;
+        if (message.type === "optOut") {
+          styled = false;
+          answered = false;
+        }
+        if (message.type === "evalResp" && message.result) answered = true;
+      },
+      // A message from the engine to the worker, with hidOnly added to its reports.
+      marked: (message) => REPORTS.has(message.type) && !answered && (styled || hides()) ? { ...message, hidOnly: true } : message
+    };
+  }
+
   // src/autoconsent/content.entry.js
+  var acts = null;
   var consent = new AutoConsent(
     (message) => {
-      chrome.runtime.sendMessage(message).catch(() => {
+      chrome.runtime.sendMessage(acts ? acts.marked(message) : message).catch(() => {
       });
     },
     null,
@@ -4528,8 +4581,10 @@
     null
     // rules come from background initResp
   );
-  chrome.runtime.onMessage.addListener(
-    (message) => Promise.resolve(consent.receiveMessageCallback(message))
-  );
+  acts = watchActs(consent.domActions, () => hidingStyle(document));
+  chrome.runtime.onMessage.addListener((message) => {
+    acts.received(message);
+    return Promise.resolve(consent.receiveMessageCallback(message));
+  });
   chrome.runtime.connect({ name: `instance-${consent.id}` });
 })();

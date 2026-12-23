@@ -73,20 +73,6 @@ const CJEngine = (() => {
     CJReport.record(sender.tab.id, { kind: 'engine', platform, action, ...(why ? { why } : {}) }, pageSiteOf(sender));
   }
 
-  // The names of the engine's rules limited to certain sites, for a report that leaves its
-  // site out (CJReport.build): a compact rule whose run context has a URL pattern (rule[3]),
-  // as the engine itself tells a site-specific rule from a generic one (findCmp). The rules in
-  // its own code have none. null when the rules cannot be read.
-  let siteRuleNames = null;
-  async function siteRules() {
-    try {
-      if (!siteRuleNames) siteRuleNames = new Set((await loadRules()).r.filter((rule) => rule[3]).map((rule) => rule[1]));
-      return siteRuleNames;
-    } catch (_) {
-      return null;
-    }
-  }
-
   // The engine runs in the top frame, and in a sub-frame only where one of its
   // frame rules could match: a compact frame rule's urlPattern, or the URL check
   // of the Sourcepoint frame rule. Nowhere while the policy is not active. A top
@@ -260,13 +246,15 @@ const CJEngine = (() => {
     await CJPauses.removeEngineStyles(sender.tab.id, [sender.documentId]);
   }
 
-  // Whether the engine's optOut for platform cmp only hides its banner: a compact rule
-  // marked cosmetic (rule[2], which the engine decodes as true when it is 1). A rule in the
-  // engine's own code (Onetrust, Cookiebot, ...) is never cosmetic. When the rules cannot be
-  // read, it counts as a hide: no answer is claimed.
-  async function hidesOnly(cmp) {
+  // Whether the engine's optOut only hid its banner: its report says so (hidOnly, as
+  // src/autoconsent/acts.js saw it act: a rule may click "reject" on one site and only hide
+  // on another), or the platform's compact rule is marked cosmetic (rule[2], which the engine
+  // decodes as true when it is 1). When the rules cannot be read, it counts as a hide: no
+  // answer is claimed.
+  async function hidesOnly(msg) {
+    if (msg.hidOnly === true) return true;
     try {
-      return (await loadRules()).r.some((rule) => rule[1] === cmp && rule[2] === 1);
+      return (await loadRules()).r.some((rule) => rule[1] === msg.cmp && rule[2] === 1);
     } catch (_) {
       return true;
     }
@@ -295,22 +283,23 @@ const CJEngine = (() => {
       // banner the engine answered on the tab's site counts toward a banner loop (R3), unless
       // its page is still prerendering. One it only hid does not: a hide stores no answer, so
       // the banner comes back on every page by design (task-14-round-1-findings, finding 4).
-      case 'autoconsentDone':
-        note(sender, msg.cmp, msg.isCosmetic === true ? 'hidden' : 'done');
-        if (sender.documentLifecycle !== 'prerender' && msg.isCosmetic !== true) {
+      case 'autoconsentDone': {
+        const hidden = msg.isCosmetic === true || msg.hidOnly === true;
+        note(sender, msg.cmp, hidden ? 'hidden' : 'done');
+        if (sender.documentLifecycle !== 'prerender' && !hidden) {
           CJBreakage.engineDone(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
         }
-        await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: msg.isCosmetic });
+        await CJTabs.recordEngine(sender, 'done', { cmp: msg.cmp, isCosmetic: hidden });
         CJPageCheck.afterDone(sender.tab.id, sender.documentId);
         await afterReport(sender);
         return;
-      // An optOut that succeeded with a rule that clicks is the site's answer to its banner:
-      // it is recorded for the tab's site (CJBannersOff), unless its page is still
-      // prerendering, and the status says so there. A cosmetic rule's only hides the banner,
-      // and a hide stores no answer.
+      }
+      // An optOut that succeeded by more than a hide is the site's answer to its banner: it
+      // is recorded for the tab's site (CJBannersOff), unless its page is still prerendering,
+      // and the status says so there. A hide stores no answer (hidesOnly).
       case 'optOutResult':
         note(sender, msg.cmp, msg.result === true ? 'opted-out' : 'opt-out-failed');
-        if (msg.result === true && sender.documentLifecycle !== 'prerender' && !await hidesOnly(msg.cmp)) {
+        if (msg.result === true && sender.documentLifecycle !== 'prerender' && !await hidesOnly(msg)) {
           await CJBannersOff.recordAnswered(sender.tab.id, CookieJarSite.siteOf(sender.tab.url), msg.cmp);
         }
         await afterReport(sender);
@@ -330,5 +319,5 @@ const CJEngine = (() => {
     }
   }
 
-  return { TYPES, handle, onPopupFound, decide, beforeAction, onPageEvent, onRestore, siteRules };
+  return { TYPES, handle, onPopupFound, decide, beforeAction, onPageEvent, onRestore };
 })();
