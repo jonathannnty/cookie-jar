@@ -65,6 +65,12 @@
       ]
     },
     {
+      "host": "adminwebservice.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
       "host": "api.id.me",
       "providers": [
         "idme"
@@ -74,6 +80,12 @@
       "host": "api.login.yahoo.com",
       "providers": [
         "yahoo"
+      ]
+    },
+    {
+      "host": "api.passwordreset.microsoftonline.com",
+      "providers": [
+        "microsoft"
       ]
     },
     {
@@ -125,6 +137,12 @@
       ]
     },
     {
+      "host": "companymanager.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
       "host": "console.jumpcloud.com",
       "providers": [
         "jumpcloud"
@@ -132,6 +150,24 @@
     },
     {
       "host": "device.login.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "graph.microsoft.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "graph.microsoft.us",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "graph.windows.net",
       "providers": [
         "microsoft"
       ]
@@ -197,6 +233,18 @@
       ]
     },
     {
+      "host": "mscrl.microsoft.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "nexus.microsoftonline-p.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
       "host": "oauth.id.jumpcloud.com",
       "providers": [
         "jumpcloud"
@@ -212,6 +260,18 @@
       "host": "passport.twitch.tv",
       "providers": [
         "twitch"
+      ]
+    },
+    {
+      "host": "passwordreset.microsoftonline.com",
+      "providers": [
+        "microsoft"
+      ]
+    },
+    {
+      "host": "secure.aadcdn.microsoftonline-p.com",
+      "providers": [
+        "microsoft"
       ]
     },
     {
