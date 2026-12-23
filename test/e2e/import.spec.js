@@ -1,4 +1,4 @@
-// Import preview and pattern preview (stories H11, B11). Options and the full page show
+// Import preview and pattern preview (stories H11, B11). The full page shows
 // what a settings file would change before anything is written: its HTML shows as text,
 // its __proto__ and constructor keys reach no prototype, and its pauses merge or replace
 // the person's. A pattern, typed or in a file, first lists the stored cookies it would
@@ -21,8 +21,8 @@ let ctx;
 
 before(async () => {
   ctx = await launch({ extensionDir: await prepareExtension() });
-  // The popup's first-open view has been answered.
-  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  // The popup's first-open view and the full page's welcome have been answered.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } }));
 });
 
 after(async () => {
@@ -71,13 +71,8 @@ async function openExtensionPage(t, pagePath) {
 // Each page's import: where it opens, its file input, preview and buttons, and where it
 // says the import worked.
 const PAGES = {
-  options: {
-    path: 'options/options.html', open: async () => {},
-    input: '#importFile', preview: '#importPreview', changes: '#importChanges', merge: '#importMerge', replace: '#importReplace',
-    confirm: '#importConfirm', cancel: '#importCancel', status: '#saveStatus', ok: 'Imported ✓',
-  },
   fullpage: {
-    path: 'fullpage/fullpage.html', open: (page) => page.click('#btnSettings'),
+    path: 'fullpage/fullpage.html', open: (page) => page.click('#nav-settings'),
     input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', merge: '#fpImportMerge', replace: '#fpImportReplace',
     confirm: '#fpImportConfirm', cancel: '#fpImportCancel', status: '#fpImportSettings', ok: '✓ Imported',
   },
@@ -89,8 +84,8 @@ async function choose(page, which, fixture) {
   // A preview shown before is not this file's.
   await page.evaluate((list) => document.querySelector(list).replaceChildren(), changes);
   await page.setInputFiles(input, path.join(FIXTURES, fixture));
-  await page.waitForFunction(({ box, list }) => !document.querySelector(box).hidden && document.querySelector(list).childElementCount > 0,
-    { box: preview, list: changes });
+  await page.waitForFunction(({ box, list }) => ((el) => (el.tagName === 'DIALOG' ? el.open : !el.hidden))(document.querySelector(box))
+    && document.querySelector(list).childElementCount > 0, { box: preview, list: changes });
 }
 
 // The preview as the page shows it: [{area, text, matches}], each change under its area's
@@ -110,7 +105,7 @@ const previewOf = (page, which) => page.evaluate((list) => {
 }, PAGES[which].changes);
 const linesOf = async (page, which) => (await previewOf(page, which)).filter((e) => e.area !== 'Not imported').map((e) => [e.area, e.text]);
 
-for (const which of ['options', 'fullpage']) {
+for (const which of ['fullpage']) {
   test(`import-preview (${which}): a hostile file shows what it would change, as text, and nothing is written before Import; then it is stored normalised, reaching no prototype`, { timeout: 90000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['mine.example', 'legacy.example', 'paused.example'])]));
     await resetPrefs();
@@ -208,15 +203,11 @@ for (const which of ['options', 'fullpage']) {
     await until('remember_me is off the floor', async () => (await readSync('customRules')).floorOverrides !== undefined);
     assert.deepEqual(await readSync('customRules'), { ...imported, floorOverrides: ['remember_me'] });
 
-    // The full page's Customize view shows the imported pattern as text.
-    if (which === 'fullpage') {
-      await page.click('#btnSettingsClose');
-      await page.click('#btnCustomize');
-      const chip = page.locator('.cust-pattern-chip', { hasText: 'onerror' });
-      await chip.waitFor();
-      assert.equal(await chip.evaluate((el) => el.firstChild.textContent), `${HTML} `);
-      assert.equal(await page.locator('.cust-pattern-chip img').count(), 0, 'no img element in the pattern');
-    }
+    // The full page's Settings > Extra rules, where the import is, shows the imported pattern as text.
+    const chip = page.locator('.cust-pattern-chip', { hasText: 'onerror' });
+    await chip.waitFor();
+    assert.equal(await chip.evaluate((el) => el.firstChild.textContent), `${HTML} `);
+    assert.equal(await page.locator('.cust-pattern-chip img').count(), 0, 'no img element in the pattern');
     assert.deepEqual(page.dialogs, [], 'no script from the file ran');
   });
 }
@@ -225,20 +216,20 @@ for (const which of ['options', 'fullpage']) {
 // chrome.storage.sync.set (CookieJarSettings.writeKeys), so that a failure stores neither.
 // In Chrome itself, nothing stubbed: a set of two keys, one over QUOTA_BYTES_PER_ITEM, in
 // either order, stores neither key; and so does writeKeys, called as an import calls it.
-for (const which of ['options', 'fullpage']) {
+for (const which of ['fullpage']) {
   test(`import-size (${which}): a file over 256 KB is refused before it is read: the page says so, shows no preview and writes nothing`, { timeout: 60000 }, async (t) => {
     const page = await openExtensionPage(t, PAGES[which].path);
     const { input, preview } = PAGES[which];
     await PAGES[which].open(page);
     const stored = await readAllSync();
     const tooBig = 'Import failed: this file is too big to be a Cookie Jar settings file.';
-    const message = which === 'options' ? '#saveStatus' : '#fpImportError';
+    const message = '#fpImportError';
     // A valid settings file, padded past the limit.
     const big = JSON.stringify({ preferences: { mode: 'simple' }, padding: ' '.repeat(256 * 1024) });
     await page.setInputFiles(input, { name: 'big.json', mimeType: 'application/json', buffer: Buffer.from(big) });
     await page.waitForFunction(({ selector, text }) => document.querySelector(selector).textContent === text, { selector: message, text: tooBig });
     assert.equal(await page.locator(message).isVisible(), true, 'the message shows');
-    assert.equal(await page.evaluate((box) => document.querySelector(box).hidden, preview), true, 'no preview');
+    assert.equal(await page.evaluate((box) => !((el) => (el.tagName === 'DIALOG' ? el.open : !el.hidden))(document.querySelector(box)), preview), true, 'no preview');
     assert.deepEqual(await readAllSync(), stored, 'nothing written');
   });
 }
@@ -247,7 +238,7 @@ test('sync-quota: a two-key set with one key over the item quota stores neither 
   t.after(() => Promise.all([resetPrefs(), removeSync(['customRules', 'quotaSmall', 'quotaBig'])]));
   await resetPrefs();
   await removeSync(['customRules', 'quotaSmall', 'quotaBig']);
-  const page = await openExtensionPage(t, 'options/options.html');
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   const result = await page.evaluate(async () => {
     const quota = chrome.storage.sync.QUOTA_BYTES_PER_ITEM;
     const big = 'x'.repeat(quota);
@@ -301,8 +292,8 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
   await ctx.context.addCookies(COOKIES);
   const stored = await readAllSync();
 
-  // 1. Importing a file with the pattern, on either page, lists them under it, before Import.
-  for (const which of ['options', 'fullpage']) {
+  // 1. Importing a file with the pattern on the full page lists them under it, before Import.
+  for (const which of ['fullpage']) {
     const page = await openExtensionPage(t, PAGES[which].path);
     await PAGES[which].open(page);
     await choose(page, which, 'session-pattern.json');
@@ -317,8 +308,9 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
 
   // 2. Typed on the full page: Add shows the same list, and only Add pattern writes it.
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#btnCustomize');
+  await page.click('#nav-settings');
+  await page.click('#settingsParts a[data-part="extra-rules"]');
+  await page.click('#extraAddName');
   const panel = page.locator('#custPatternPreview');
   const button = (name) => panel.getByRole('button', { name, exact: true });
   const listed = () => panel.locator('li').allTextContents();
@@ -341,6 +333,8 @@ test('custom-pattern-preview: adding *session* lists the cookies it would delete
 
   // 3. An exact name Cookie Jar keeps: the question names it, and only Delete {name} goes on.
   const withPattern = await readAllSync();
+  // Part 2's add closed the form.
+  await page.click('#extraAddName');
   await page.fill('#custPatternInput', 'PHPSESSID');
   await page.click('#custAddPattern');
   await button('Delete PHPSESSID').waitFor();

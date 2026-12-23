@@ -833,6 +833,10 @@ development sites" on, because developers reload constantly (section 5.2, story 
 
 ### 5.9 Popup, Options and the full page (stories E5, F1, F4, G1 to G8, H8, H10, H11)
 
+> **Note, 2026-12-22 (the owner's request):** the popup no longer has Keep paused. An automatic pause's row shows Turn
+> back on alone, and the site stays paused with no click. "Something broken?" is on the popup's last line, beside Snooze.
+> Where 5.8 and this section say otherwise, this note wins (details in the popup-fits spec, section 5).
+
 The visual language stays: palette, hand-drawn borders and the cookie-flavoured toggles. The fonts stay too, now
 bundled (section 5.13). The 374×353 size stays at normal zoom, and the popup reflows within Chrome's 800×600 popup
 limit at 200% zoom (G5). The owner approved the rows in the sketch (Q3, section 8). What changes:

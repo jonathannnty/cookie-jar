@@ -32,8 +32,8 @@ test('removing any one file named in the manifest, an importScripts call or a pa
   const imported = [...readRoot('background.js').matchAll(/importScripts\('\.\/([^']+)'\)/g)].map((m) => m[1]);
   assert.ok(imported.length > 30, 'background.js loads its modules with importScripts');
   const referenced = [
-    'utils/settings-file.js', 'utils/settings-file-ui.js', // Options and the full page load both
-    'popup/ask.js', 'popup/popup.css', 'styles/fonts.css', 'styles/common.css', 'fullpage/fullpage.js',
+    'utils/settings-file.js', 'utils/settings-file-ui.js', // the full page loads both
+    'popup/ask.js', 'popup/popup.css', 'styles/fonts.css', 'fullpage/frame.js',
     'styles/fonts/inter-latin-wght-normal.woff2', 'figma/svg/CookieJar.png', // CSS url(), one @import away
   ];
   for (const file of new Set([...named, ...imported, ...referenced])) {

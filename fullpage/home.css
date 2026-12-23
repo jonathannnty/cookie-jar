@@ -1,0 +1,58 @@
+/* ─── HOME (spec 4.3; home.js) ───────────────── */
+/* As the approved mockup has it (.superpowers/brainstorm/1657-1797762328/content/home-help.html):
+   the welcome bar on the first visit, then This site on the left and, on the right, Today
+   above On every site. The boxes are inner boxes (.box, fullpage.css): This site keeps the
+   dark edge (.here). With no This site (the page opened with no tab), the grid is one column
+   and Today and On every site sit side by side across it. In the frame's narrow layout
+   everything stacks, in that order. */
+.home-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.home-grid:has(> #siteCard:not([hidden])) { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+.home-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.home-grid:has(> #siteCard:not([hidden])) #homeEvery { flex: 1 0 auto; }
+.home-grid:not(:has(> #siteCard:not([hidden]))) .home-side { flex-direction: row; }
+.home-grid:not(:has(> #siteCard:not([hidden]))) .home-side > .box { flex: 1 1 0; min-width: 0; }
+@media (max-width: 960px) {
+  .home-grid:has(> #siteCard:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  .home-grid:not(:has(> #siteCard:not([hidden]))) .home-side { flex-direction: column; }
+}
+
+/* A box's heading, and the line under This site's. */
+#card-home .box > h2 { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-size: 21px; font-weight: 400; color: #6B4A2E; margin: 0 0 6px; }
+#siteCard > small { display: block; font-size: 13px; color: #7a6350; margin: -4px 0 8px; }
+
+/* The welcome: a dark bar, its words, then Got it at its right. */
+#welcome:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; row-gap: 8px; margin-bottom: 12px; padding: 10px 16px; border-radius: 14px; background: #6B5442; color: #F6E7D6; font-size: 15px; }
+#welcome b { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-weight: 400; font-size: 18px; margin-right: 6px; }
+#welcome > span { flex: 1 1 20em; min-width: 0; margin-right: 14px; }
+#welcomeDone { background: rgba(246,231,214,.2); color: #F6E7D6; margin: 0; }
+@media (hover: hover) { #welcomeDone:hover { background: rgba(246,231,214,.32); } }
+
+/* Today: the count blocked, big, then its words; under it the sites today and the last 7
+   days, each number above its words. */
+#homeBlocked { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; font-size: 17px; font-weight: 400; color: #5c4636; }
+#homeBlocked .big {
+  font-family: 'Fredoka One', 'Fredoka', sans-serif;
+  font-size: 44px;
+  color: #6B4A2E;
+  line-height: 1;
+  -webkit-text-stroke: 1.6px #6B4A2E;
+  paint-order: stroke fill;
+}
+.mini3 { display: flex; flex-wrap: wrap; gap: 18px; margin-top: 6px; }
+.mini3 div { font-size: 13px; color: #5c4636; }
+.mini3 b { display: block; font-size: 22px; color: #4A3018; font-weight: 600; }
+
+/* On every site: a row for each switch, its state at its right, and while it changes
+   nothing, the note under it. */
+.sw-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; column-gap: 12px; font-size: 14.5px; color: #4A3018; padding: 6px 0; border-bottom: 1px solid rgba(102,87,71,.15); }
+.sw-row:last-of-type { border-bottom: 0; }
+.sw-row .st { font-size: 13px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #d9e3c9; color: #3e5130; }
+.sw-row .st.off { background: #ecc9bd; color: #6a2f1f; }
+/* Mixed: its kinds disagree, neither on nor off, so neither colour. */
+.sw-row .st.mixed { background: rgba(91,74,56,.14); color: #4A3018; }
+.sw-row .note { flex-basis: 100%; font-size: 13px; color: #6b5442; }
+
+/* The links under a box: See Statistics; Change in Settings · the sites treated differently. */
+.home-links { margin-top: 8px; font-size: 14px; color: #7a5536; }
+#homeEvery .home-links { margin-top: 6px; }
+.lnk { font-size: 14px; color: #7a5536; text-decoration: underline; }

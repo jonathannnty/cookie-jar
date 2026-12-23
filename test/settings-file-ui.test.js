@@ -60,22 +60,44 @@ class Element {
   all() { return this.children.flatMap((c) => [c, ...c.all()]); }
 }
 
+// A <dialog>: closed at first; showModal() opens it as a modal, and close() closes it and
+// fires its close event, as a dialog closed by Escape does.
+class Dialog extends Element {
+  constructor(tag) {
+    super(tag);
+    this.open = false;
+    this.modal = false;
+  }
+
+  showModal() {
+    this.open = true;
+    this.modal = true;
+  }
+
+  close() {
+    this.open = false;
+    this.modal = false;
+    return this.fire('close');
+  }
+}
+
 // A page: the import's elements by id, and the flow wired to them as a page wires it.
-function page({ sync = {}, cookies = [], answer = () => ({ ok: true }) } = {}) {
+// dialog: the preview is a <dialog>, as the full page's is; otherwise a div, hidden at first.
+function page({ sync = {}, cookies = [], answer = () => ({ ok: true }), dialog = false } = {}) {
   const chrome = createChrome();
   Object.assign(chrome._.storage.sync, structuredClone(sync));
   chrome._.setCookies(cookies);
   const messages = [];
   const doc = { activeElement: null };
   const make = (tag, props = {}, ...children) => {
-    const node = Object.assign(new Element(tag), props);
+    const node = Object.assign(tag === 'dialog' ? new Dialog(tag) : new Element(tag), props);
     node.ownerDocument = doc;
     node.append(...children);
     return node;
   };
   const ids = { open: 'open', input: 'file', preview: 'preview', changes: 'changes', pauses: 'pauses', merge: 'merge', replace: 'replace', confirm: 'confirm', cancel: 'cancel' };
-  const byId = Object.fromEntries(Object.values(ids).map((id) => [id, make('div', { id })]));
-  byId.preview.hidden = true;
+  const byId = Object.fromEntries(Object.values(ids).map((id) => [id, make(dialog && id === ids.preview ? 'dialog' : 'div', { id })]));
+  if (!dialog) byId.preview.hidden = true;
   doc.getElementById = (id) => byId[id] ?? null;
   const said = [];
   const runtime = {
@@ -210,4 +232,17 @@ test('only [Delete {name}] takes the name off the floor; a file that cannot be r
   // Cancel closes it.
   await p.byId.cancel.click();
   assert.equal(p.byId.preview.hidden, true);
+});
+
+test('a <dialog> preview opens as a modal; closing it (Escape) drops the file, so Import imports nothing, and the next file shows again', async () => {
+  const p = page({ dialog: true });
+  const file = JSON.stringify({ version: 1, preferences: { mode: 'advanced' } });
+  await p.choose(file);
+  assert.deepEqual([p.byId.preview.open, p.byId.preview.modal], [true, true]);
+  await p.byId.preview.close();
+  assert.equal(p.byId.preview.open, false);
+  await p.byId.confirm.click();
+  assert.deepEqual(p.sets(), [], 'nothing imported');
+  await p.choose(file);
+  assert.equal(p.byId.preview.open, true);
 });

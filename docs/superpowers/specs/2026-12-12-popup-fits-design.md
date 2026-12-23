@@ -102,6 +102,13 @@ Also weighed and dropped:
 
 ## 5. Design
 
+> **Note, 2026-12-22 (the owner's request):** "Something broken?" moved from the right of the status
+> line's first line to the jar's last line, beside Snooze: level with it, at the right, ending at
+> x = 330, after Snooze in focus order. The status text now has the line's whole width (no hidden twin).
+> Keep paused left the popup: an automatic pause's row shows Turn back on alone (with More as before),
+> since doing nothing already keeps the site paused. It is neither a button nor a reason for More. Where
+> 5.1 and 5.2 below say otherwise, this note wins.
+
 ### 5.1 What the popup's status area shows (the budget)
 
 From the worker's status (`GET_SITE_STATUS`, unchanged), the popup shows:

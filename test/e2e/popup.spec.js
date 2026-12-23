@@ -49,8 +49,8 @@ before(async () => {
     // browser.
     hostRules: ['MAP github.com ~NOTFOUND', 'MAP formspree.io ~NOTFOUND'],
   });
-  // The first-open view has been answered (popup-first-open shows it).
-  await setNotices({ firstOpen: 'shown' });
+  // The first-open view (popup-first-open shows it) and the full page's welcome have been answered.
+  await setNotices({ firstOpen: 'shown', welcome: 'shown' });
   await recordOutside();
 });
 
@@ -714,19 +714,21 @@ test('popup-rows: a read of the rows that a row change overtook is dropped: the 
   assert.equal(await popup.evaluate(() => document.getElementById('tog-functional').checked), false, 'the overtaken read is dropped');
 });
 
-test('popup-status: when the status rows change by themselves, "Something broken?" stays in place and keeps focus, and a row\'s button keeps it while its row stays', { timeout: 90000 }, async (t) => {
+test('popup-status: when the status rows change by themselves, "Something broken?" stays in place beside Snooze and keeps focus, and a row\'s button keeps it while its row stays', { timeout: 90000 }, async (t) => {
   const asPopup = { url: 'chrome-extension://' + ctx.extensionId + '/popup/popup.html' };
   const handle = (msg) => ctx.sw.evaluate(({ m, sender }) => CJMessages.handle(m, sender), { m: msg, sender: asPopup });
   const { page, tabId } = await openPage(t, 'keepfocus.test', '/cwarn.html');
   t.after(() => Promise.all([handle({ type: 'UNSNOOZE' }), resume('keepfocus.test')]));
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);
-  // How often "Something broken?" left the status line, and where focus is.
+  // How often "Something broken?" left its place (beside Snooze, on the jar's last line),
+  // and where focus is.
   await popup.evaluate(() => {
     window.__brokenRemoved = 0;
+    window.__brokenParent = document.getElementById('btnBroken').parentElement;
     new MutationObserver((records) => {
-      for (const record of records) for (const node of record.removedNodes) if (node.id === 'btnBroken') window.__brokenRemoved++;
-    }).observe(document.getElementById('statusRows'), { childList: true });
+      for (const record of records) for (const node of record.removedNodes) if (node.id === 'btnBroken' || node.contains?.(document.getElementById('btnBroken'))) window.__brokenRemoved++;
+    }).observe(document.getElementById('widgetBody'), { childList: true, subtree: true });
   });
   const focusIn = () => popup.evaluate(() => {
     const el = document.activeElement;
@@ -759,7 +761,8 @@ test('popup-status: when the status rows change by themselves, "Something broken
   await popup.waitForFunction(() => document.getElementById('btnMore') === null);
   assert.equal(await popup.locator('#btnMore').count(), 0, 'More is gone');
   assert.deepEqual(await focusIn(), ['snoozed', 'Resume now']);
-  assert.equal(await popup.evaluate(() => window.__brokenRemoved), 0, '"Something broken?" never left the status line');
+  assert.equal(await popup.evaluate(() => window.__brokenRemoved), 0, '"Something broken?" never left its place');
+  assert.equal(await popup.evaluate(() => document.getElementById('btnBroken').parentElement === window.__brokenParent), true);
 });
 
 test('popup-rows: a row change that cannot be stored says so, and the switch shows what is stored', { timeout: 90000 }, async (t) => {
@@ -1036,7 +1039,7 @@ test('popup-broken-flow (F3, F7): Report this site shows the exact text and send
   t.after(() => full.close());
   assert.ok(full.url().endsWith(`&from=${tabId}`), full.url());
   await full.waitForFunction(() => document.getElementById('cfMessage').value !== '', null, { polling: 50 });
-  assert.equal(await full.locator('#contactPanel').isVisible(), true);
+  await full.waitForFunction(() => document.getElementById('contactDialog').open && document.getElementById('contactDialog').matches(':modal'));
   assert.equal(await full.inputValue('#cfSubject'), 'Broken site report');
   assert.equal(await full.inputValue('#cfMessage'), report.preview);
   assert.equal(await ctx.sw.evaluate(async () => (await chrome.storage.session.get('reportDraft')).reportDraft), undefined,
@@ -1167,13 +1170,13 @@ test('popup-full-page: in a full-screen window ⤢ opens the full page behind th
 const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
 const FULL_PAGE_SITE = /\/fullpage\/fullpage\.html\?from=(\d+)&panel=site$/;
 
-test('popup-more: an automatic pause for a redirect loop shows [Keep paused] [Turn back on] and More; More opens the full page at This site', { timeout: 90000 }, async (t) => {
+test('popup-more: an automatic pause for a redirect loop shows [Turn back on] and More; More opens the full page at This site', { timeout: 90000 }, async (t) => {
   t.after(() => resume('more.test'));
   const { page, tabId } = await openPage(t, 'more.test', '/plain.html', { settled: false });
   await autoPause('more.test', 'auto-redirect-loop');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Paused here: site kept redirecting']);
-  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  assert.deepEqual(await actionsOf(popup), ['Turn back on']);
   const more = popup.locator('#btnMore');
   assert.equal(await more.isVisible(), true);
   assert.equal(await more.getAttribute('aria-label'), 'More about this site');
@@ -1390,7 +1393,7 @@ test('popup-typing-note: a banner left alone because the person was typing says 
 });
 
 test('popup-first-open: the welcome view stands in for the rows until Got it, then the banners notice until OK', { timeout: 90000 }, async (t) => {
-  t.after(() => setNotices({ firstOpen: 'shown' }));
+  t.after(() => setNotices({ firstOpen: 'shown', welcome: 'shown' }));
   const { page } = await openPage(t, 'welcome.test', '/cwarn.html');
   await setNotices({});
   const first = await openPopup(t, page);
@@ -1482,7 +1485,7 @@ test('popup-fonts: the popup loads nothing from outside the extension, and its f
   await page.goto(new URL('/popup/popup.html', ctx.sw.url()).href);
   await page.waitForSelector('#statusRows .status-row');
   const fonts = await page.evaluate(async () => {
-    // A face loads when text uses it; load() asks for the two the popup and Options use.
+    // A face loads when text uses it; load() asks for the two the popup and the full page use.
     await Promise.all([document.fonts.load('16px "Fredoka One"'), document.fonts.load('16px "Inter"')]);
     await document.fonts.ready;
     return {
@@ -1529,7 +1532,11 @@ test('popup-states: snoozed, [Resume now] ends the snooze in every tab and says 
   assert.equal(await popup.locator('#btnSnooze').textContent(), 'Snooze…');
 });
 
-test('popup-states: an automatic pause for reloads offers [Keep paused] for as long as the popup that first shows it is open, which leaves it as it is and closes the notice, and [Turn back on], which ends it', { timeout: 90000 }, async (t) => {
+// 2026-12-22, the owner's request: an automatic pause shows one button, Turn back on. The
+// worker still offers Keep paused, and still stamps the pause shown, but the popup draws no
+// button for it: the site stays paused with no click. "Something broken?" is on the jar's
+// last line, level with Snooze, at the right (x = 330).
+test('popup-states: an automatic pause for reloads shows [Turn back on] alone, as text, in this popup session and in later ones, with "Something broken?" beside Snooze; Turn back on ends it', { timeout: 90000 }, async (t) => {
   t.after(() => resume('reloads.test'));
   const { page } = await openPage(t, 'reloads.test', '/plain.html', { settled: false });
   await autoPause('reloads.test', 'auto-reloads');
@@ -1539,34 +1546,39 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] for as l
   const popup = await openPopup(t, page);
   await waitForStatus(popup, [text]);
   assert.deepEqual(await dotsOf(popup), ['status-dot--stand-down']);
-  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  assert.deepEqual(await actionsOf(popup), ['Turn back on']);
   assert.equal(await popup.locator('#btnMore').count(), 0, 'nothing is left out, so no More');
-  // Keep paused is the row's main button, and first (spec 5.8; task-16-rulings-1, 1).
-  assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
+  assert.deepEqual(await mainActionsOf(popup), [], 'no button shows as the main button');
   await until('the status that showed it stamped it shown', async () => typeof (await stored())?.shownAt === 'number');
 
+  // "Something broken?" is not on the status line: it is on Snooze's line, their middles
+  // level, after Snooze and ending at x = 330.
+  const at = await popup.evaluate(() => {
+    const box = (id) => document.getElementById(id).getBoundingClientRect();
+    const [broken, snooze] = [box('btnBroken'), box('btnSnooze')];
+    return {
+      inStatus: document.getElementById('statusLine').contains(document.getElementById('btnBroken')),
+      visible: !document.getElementById('btnBroken').classList.contains('hidden'),
+      middles: [(broken.top + broken.bottom) / 2, (snooze.top + snooze.bottom) / 2],
+      right: broken.right,
+      after: broken.left - snooze.right,
+    };
+  });
+  assert.equal(at.inStatus, false, '"Something broken?" left the status line');
+  assert.equal(at.visible, true);
+  assert.ok(Math.abs(at.middles[0] - at.middles[1]) <= 1, `"Something broken?" and Snooze have their middles at ${at.middles}`);
+  assert.ok(Math.abs(at.right - 330) <= 1, `"Something broken?" ends at ${at.right}`);
+  assert.ok(at.after > 0, `"Something broken?" is right of Snooze (${at.after} px between)`);
+
   // The same popup session asks again, with no act of the person's: the tab finishes a load
-  // (tabs.onUpdated complete), and a render runs. Keep paused stays, first and main
-  // (task-16-round-1-findings I1).
+  // (tabs.onUpdated complete), and a render runs. Turn back on is still the one button.
   await page.reload();
   await popup.evaluate(() => render());
-  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on'], 'Keep paused stays in this session');
-  assert.deepEqual(await mainActionsOf(popup), ['Keep paused']);
-
-  // Keep paused closes the notice: nothing is written or said, and focus stays on the row.
-  const before = await stored();
-  await action(popup, 'Keep paused').click();
-  await waitForActions(popup, ['Turn back on']);
   await waitForStatus(popup, [text]);
-  assert.deepEqual(await stored(), before, 'the pause is as it was');
-  assert.equal(await popup.locator('#toast').textContent(), '', 'nothing said');
-  assert.equal(await focusedText(popup), 'Turn back on');
-  assert.deepEqual(await mainActionsOf(popup), [], 'Turn back on is not the main button');
-  // The notice stays closed when this popup renders again.
-  await popup.evaluate(() => render());
-  assert.deepEqual(await actionsOf(popup), ['Turn back on']);
+  assert.deepEqual(await actionsOf(popup), ['Turn back on'], 'one button in this session');
+  assert.equal(typeof (await stored())?.shownAt, 'number', 'the pause stays, with no click');
 
-  // A popup opened later offers no Keep paused. Turn back on ends the pause.
+  // A popup opened later shows the same. Turn back on ends the pause.
   const later = await openPopup(t, page);
   await waitForStatus(later, [text]);
   assert.deepEqual(await actionsOf(later), ['Turn back on']);
@@ -1577,17 +1589,17 @@ test('popup-states: an automatic pause for reloads offers [Keep paused] for as l
   await waitForToast(later, 'Done.');
   assert.equal(await stored(), null, 'the automatic pause is gone');
 
-  // The first popup, still open, sees the pause gone. A new pause for the same reason is a
-  // new notice there: its Keep paused shows, as Keep paused closed only the old one's.
+  // The first popup, still open, sees the pause gone; a new pause for the same reason shows
+  // Turn back on alone again.
   await popup.evaluate(() => render());
   await waitForStatus(popup, ['Active here']);
   await autoPause('reloads.test', 'auto-reloads');
   await popup.evaluate(() => render());
   await waitForStatus(popup, [text]);
-  await waitForActions(popup, ['Keep paused', 'Turn back on']);
+  await waitForActions(popup, ['Turn back on']);
 });
 
-test('popup-states: an automatic pause for a redirect loop shows [Keep paused] [Turn back on] and More, Keep paused alone as the main button; this popup session asks again after a reload, and the pause stays', { timeout: 90000 }, async (t) => {
+test('popup-states: an automatic pause for a redirect loop shows [Turn back on] and More, as text; this popup session asks again after a reload, and the pause stays', { timeout: 90000 }, async (t) => {
   t.after(() => resume('loop.test'));
   const { page, tabId } = await openPage(t, 'loop.test', '/plain.html', { settled: false });
   await page.evaluate(() => { window.__loaded = 'before'; });
@@ -1595,9 +1607,9 @@ test('popup-states: an automatic pause for a redirect loop shows [Keep paused] [
   const text = 'Paused here: site kept redirecting';
   const popup = await openPopup(t, page);
   await waitForStatus(popup, [text]);
-  assert.deepEqual(await actionsOf(popup), ['Keep paused', 'Turn back on']);
+  assert.deepEqual(await actionsOf(popup), ['Turn back on']);
   assert.equal(await popup.locator('#btnMore').isVisible(), true, 'the Clear action is behind More');
-  assert.deepEqual(await mainActionsOf(popup), ['Keep paused'], 'Keep paused alone shows as the main button');
+  assert.deepEqual(await mainActionsOf(popup), [], 'no button shows as the main button');
 
   // The tab reloads, through the worker (the popup's Clear button has moved to the full page).
   const reloaded = page.waitForEvent('load');
@@ -1605,11 +1617,9 @@ test('popup-states: an automatic pause for a redirect loop shows [Keep paused] [
   await reloaded;
   assert.equal(await page.evaluate(() => window.__loaded), undefined, 'the tab reloaded');
   assert.ok((await autoPausesOf())['loop.test']?.standDown, 'the automatic pause stays');
-  // This popup session asks again after the reload: Keep paused stays, first and main
-  // (task-16-round-1-findings I1).
+  // This popup session asks again after the reload: Turn back on is still the one button.
   await popup.evaluate(() => render());
-  await waitForActions(popup, ['Keep paused', 'Turn back on']);
-  assert.deepEqual(await mainActionsOf(popup), ['Keep paused']);
+  await waitForActions(popup, ['Turn back on']);
   await reachReport(popup, 'loop.test', 'auto-redirect-loop');
   await waitForStatus(popup, [text]);
 });
@@ -1687,9 +1697,9 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
     !document.getElementById(`note-${id}`).classList.contains('hidden'),
   ]));
   assert.deepEqual(await rowsShown(), [[null, false], ['true', true], ['true', true]]);
-  assert.equal(await popup.locator('#note-trackers').textContent(), 'Apply automatically is off in Options');
+  assert.equal(await popup.locator('#note-trackers').textContent(), 'Apply automatically is off in Settings');
   // An inactive row's note takes the place of "all sites": each row keeps its two lines (spec 5.2).
-  const OFF = 'Apply automatically is off in Options';
+  const OFF = 'Apply automatically is off in Settings';
   assert.deepEqual(await popup.evaluate(() => [...document.querySelectorAll('#rows .toggle-text')]
     .map((el) => [...el.querySelectorAll('.toggle-scope, .toggle-note')].filter((s) => s.getClientRects().length).map((s) => s.textContent).join('|'))),
   ['all sites', OFF, OFF]);
@@ -1713,11 +1723,19 @@ test('popup-states: with Apply automatically off, the tracker and site-preferenc
     await popup.waitForFunction(() => document.getElementById('infoPopover').classList.contains('visible'));
     texts.push(await popup.locator('#infoBody').textContent());
   }
-  assert.match(texts[2], /^Apply automatically is off in Options/, "the trackers row's ⓘ says why it is inactive");
+  assert.match(texts[2], /^Apply automatically is off in Settings/, "the trackers row's ⓘ says why it is inactive");
   for (const text of texts) assert.doesNotMatch(text, /(?<!not )\bdelet(?:es|ing)\b/i);
   await reachReport(popup, 'applyoff.test', 'cookies-off-by-you');
   await waitForStatus(popup, ['Active here']);
   assert.equal(await popup.locator('#btnMore').count(), 0, 'no More for a setting');
+
+  // The note is a link to Settings > Automation.
+  const opened = nextPage(/\/fullpage\/fullpage\.html\?from=\d+#settings\/automation$/);
+  await popup.click('#note-trackers');
+  const full = await opened;
+  t.after(() => full.close());
+  await full.waitForFunction(() => !document.getElementById('section-settings').hidden);
+  assert.equal(await full.locator('#settingsParts a[aria-current="location"]').getAttribute('data-part'), 'automation');
 });
 
 test('popup-states: a page Cookie Jar has no access to says so, with nothing to pause; its sheet offers only Report this site', { timeout: 90000 }, async (t) => {
@@ -1940,42 +1958,39 @@ async function tabStops(popup) {
   });
 }
 
-test('popup-states (G5): every switch and button has a name, focus follows the order on screen (with "Something broken?" after the row buttons and More, and on the first line of the row at x = 330), each ⓘ opens on focus and on click, at 400×300 nothing scrolls sideways, and the report sheet keeps focus in it', { timeout: 90000 }, async (t) => {
+test('popup-states (G5): every switch and button has a name, focus follows the order on screen (with "Something broken?" after Snooze, on its line at x = 330), each ⓘ opens on focus and on click, at 400×300 nothing scrolls sideways, and the report sheet keeps focus in it', { timeout: 90000 }, async (t) => {
   const site = 'a-rather-long-site-name.test';
   t.after(() => resume(site));
   const { page } = await openPage(t, site, '/plain.html', { settled: false });
-  // Two buttons and More on the first row, with "Something broken?" at its top right.
+  // Turn back on and More on the row; "Something broken?" beside Snooze, on the jar's last line.
   await autoPause(site, 'auto-redirect-loop');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Paused here: site kept redirecting']);
   const names = [
-    'Open full page', `Pause protection on ${site}`, 'Keep paused', 'Turn back on', 'More about this site', 'Something broken?',
+    'Open full page', `Pause protection on ${site}`, 'Turn back on', 'More about this site',
     'Auto-reject banners', 'About Auto-reject banners', 'Block trackers & ads', 'About Block trackers & ads',
-    'Keep site preferences', 'About Keep site preferences', 'Snooze…',
+    'Keep site preferences', 'About Keep site preferences', 'Snooze…', 'Something broken?',
   ];
 
-  // Focus order: Tab reaches each control once, as they show on screen: down the popup, left
-  // to right along a line, and "Something broken?", on the right of the first row, after
-  // that row's own buttons.
+  // Focus order: Tab reaches each control once, as they show on screen: down the popup, and
+  // left to right along a line, "Something broken?" last, right of Snooze on its line.
   const stops = await tabStops(popup);
   assert.deepEqual(stops.map((stop) => stop.name), names);
   for (let i = 1; i < stops.length; i++) {
-    // "Something broken?" is at the line's top right, out of the flow, and follows More in the
-    // order: its place is asserted below, not its position after the previous stop.
-    if (stops[i].name === 'Something broken?') continue;
     const [a, b] = [stops[i - 1].box, stops[i].box];
     const sameLine = b.top < a.bottom && a.top < b.bottom;
     const after = sameLine ? b.left >= a.left : b.top >= a.bottom - 1 || b.left >= a.right;
     assert.ok(after, `${stops[i].name} (${JSON.stringify(b)}) shows after ${stops[i - 1].name} (${JSON.stringify(a)})`);
   }
 
-  // "Something broken?" is last of the row's controls in focus order, and shows on the row's
-  // first line, ending at x = 330.
+  // "Something broken?" follows Snooze in focus order, and shows on its line, their middles
+  // level, ending at x = 330.
   const brokenAt = stops.findIndex((stop) => stop.name === 'Something broken?');
-  assert.equal(stops[brokenAt - 1].name, 'More about this site');
-  const rowTop = await popup.evaluate(() => document.querySelector('#statusRows .status-row').getBoundingClientRect().top);
-  assert.ok(Math.abs(stops[brokenAt].box.top - rowTop) <= 1, `"Something broken?" is at ${stops[brokenAt].box.top}, the row's first line at ${rowTop}`);
-  assert.ok(Math.abs(stops[brokenAt].box.right - 330) <= 1, `"Something broken?" ends at ${stops[brokenAt].box.right}`);
+  assert.equal(stops[brokenAt - 1].name, 'Snooze…');
+  const middle = ({ top, bottom }) => (top + bottom) / 2;
+  const [brokenBox, snoozeBox] = [stops[brokenAt].box, stops[brokenAt - 1].box];
+  assert.ok(Math.abs(middle(brokenBox) - middle(snoozeBox)) <= 1, `"Something broken?" has its middle at ${middle(brokenBox)}, Snooze at ${middle(snoozeBox)}`);
+  assert.ok(Math.abs(brokenBox.right - 330) <= 1, `"Something broken?" ends at ${brokenBox.right}`);
 
   // Names: every control has one, the switches their row's label. (The tree lists its
   // nodes in an order of its own, so the names are compared sorted.)
@@ -2143,7 +2158,7 @@ const styleOf = (popup, selector, pseudo = null) => popup.evaluate(([sel, ps]) =
 }, [selector, pseudo]);
 
 test("popup-look (5.6): the sheets' and questions' buttons are the popup's pills, the main one brown and the others cream, with the hand-drawn outline; the sheets are cards titled in the notices' font", { timeout: 120000 }, async (t) => {
-  t.after(() => Promise.all([resume('look.test'), setNotices({ firstOpen: 'shown' })]));
+  t.after(() => Promise.all([resume('look.test'), setNotices({ firstOpen: 'shown', welcome: 'shown' })]));
   const { page } = await openPage(t, 'look.test', '/cwarn.html');
   const popup = await openPopup(t, page);
   await waitForStatus(popup, ['Active here']);

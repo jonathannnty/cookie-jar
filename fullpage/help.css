@@ -1,0 +1,57 @@
+/* ─── HELP (spec 4.7; help.js) ───────────────── */
+/* Two columns, as the approved mockup has them
+   (.superpowers/brainstorm/1657-1797762328/content/home-help.html): Questions on the left;
+   Kinds of cookie, then Get in touch, on the right. The questions, the kind cards and Get in
+   touch are inner boxes (.box, fullpage.css), a step lighter than the card with a duller
+   hand-drawn edge; the questions' and cards' own padding, radius and margin win here. In the
+   frame's narrow layout the columns stack in that order. */
+.help-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; align-items: start; }
+.help-side { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+#card-help h2 { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-size: 21px; font-weight: 400; color: #6B4A2E; margin: 0 0 6px; }
+
+/* A question: its summary is the row, the question with a + at its right while closed; open,
+   the answer under it. */
+details.q { padding: 9px 12px; border-radius: 12px; margin-bottom: 6px; font-size: 15px; font-weight: 600; color: #4A3018; }
+details.q > summary { display: flex; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
+details.q:not([open]) > summary::after { content: '+'; }
+details.q p { font-weight: 400; font-size: 14px; color: #5c4636; margin: 6px 0 0; line-height: 1.4; }
+
+/* The kinds, two cards a row: the label, then the line and the default as text. Settings' own
+   .kinds (settings.css) indents its list; this one is not. */
+#part-kinds .kinds { margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+.kind-card { font-size: 13.5px; color: #5c4636; padding: 7px 10px; border-radius: 10px; line-height: 1.35; }
+.kind-card h3 { display: block; margin: 0; color: #4A3018; font-size: 14.5px; font-weight: 700; }
+.kind-card p { margin: 0; }
+
+/* Get in touch: its line, Contact us and Open on GitHub, then the legal pages under a rule. */
+#part-contact > p:first-of-type { font-size: 15px; color: #4A3018; margin: 0 0 8px; line-height: 1.4; }
+#part-contact .pill { margin: 0 6px 6px 0; }
+.help-legal { font-size: 13.5px; color: #5c4636; padding-top: 8px; border-top: 1px solid rgba(102,87,71,.2); }
+.help-legal a { font-size: 14px; color: #7a5536; text-decoration: underline; }
+
+@media (max-width: 960px) {
+  .help-grid { grid-template-columns: 1fr; }
+}
+
+/* ─── THE CONTACT FORM'S DIALOG ──────────────── */
+/* In the page's dialogs' look (.fp-ask, .fp-settings-modal): its title, × at the top right,
+   then the form. A form taller than the window scrolls in the dialog, whole, as a question
+   does (.fp-ask-card). */
+#contactDialog .fp-settings-modal { width: 36rem; max-width: 100%; max-height: none; }
+#contactTitle { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-size: 24px; font-weight: 400; color: #8e725a; line-height: 1.1; padding-right: 40px; }
+#contactClose {
+  position: absolute;
+  top: 18px;
+  right: 22px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(91,74,56,.12);
+  font: inherit;
+  font-size: 15px;
+  color: #4A3018;
+  cursor: pointer;
+}

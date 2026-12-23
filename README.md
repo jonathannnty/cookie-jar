@@ -54,8 +54,8 @@ utils/
   cookie-classifier.js     Pattern-based cookie categorizer
   prefs.js                 Default preferences and merge logic
 popup/                     Toolbar popup UI (includes quick auto-consent toggle)
-options/                   Settings page (auto-consent toggle + action choice)
-fullpage/                  Onboarding / full cookie dashboard
+options/                   Redirect: Chrome's "Extension options" opens the full page's Settings
+fullpage/                  The full page: Home, Statistics, Sites, Settings and Help, one script per section
 icons/                     Extension icons + icon generator
 src/autoconsent/
   background-helpers.entry.js  Build entry: autoconsent background helpers

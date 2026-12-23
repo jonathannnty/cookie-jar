@@ -1,13 +1,13 @@
 'use strict';
 
 // Global namespace for MV3 compatibility (<script src>)
-// The settings pages' one reader and one writer (D-26), loaded by the popup, Options and
-// the full page. A page reads the settings in force as the worker does (finding F2). A
-// write reads the stored value again, applies the page's change to it and writes that
-// key alone, so what another page, the popup or sync stored since the page loaded is kept
-// (findings M3, M8). A page's writes run one after another, in call order. Also the diff
-// Options saves (only what the person changed), the follower a page renders again from
-// when a setting changes, and the storage side of a settings file (spec 5.9): what an
+// The settings pages' one reader and one writer (D-26), loaded by the popup and the full
+// page. A page reads the settings in force as the worker does (finding F2). A write reads
+// the stored value again, applies the page's change to it and writes that key alone, so
+// what another page, the popup or sync stored since the page loaded is kept (findings M3,
+// M8). A page's writes run one after another, in call order. Also the diff of two settings
+// (only what changed; the Options page that saved it has gone, and no page calls it now),
+// the follower a page renders again from when a setting changes, and the storage side of a settings file (spec 5.9): what an
 // export carries, an import's writes, and the stored cookies a preview lists, their values
 // dropped. Needs utils/prefs.js (CookiePrefs) loaded first.
 const CookieJarSettings = (() => {

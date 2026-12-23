@@ -1,18 +1,17 @@
-// Options and the full page (stories G8, H8, H11). The full page's Back returns to the
-// tab it was opened from (?from=<tabId>) and never navigates. Its settings are the
-// popup's three rows. Per-site rules are keyed by site, and stored strings show as
-// text. Both pages export the same format, pauses included, from the settings in force,
-// and import through the normalisers typed input goes through, writing nothing before
-// Import (import.spec.js has the preview): a malformed file writes nothing; an import
-// stores its settings in one write, or none (the page says it was not saved), and only
-// then its pauses; and one whose pauses the worker refuses or does not answer never
-// shows success. A typed pattern is written at Add pattern, after its preview. Options shows
-// the categories Cookie Jar always keeps as "Always kept". The full page lists the paused
-// sites with their reason, source and expiry, and Resume ends each (F4); "Forget Cookie
-// Jar's history" asks first and keeps only the person's own choices (H10). Opened from a
-// tab, Home's first card is This site (spec 5.4): every reason there with all its buttons,
-// Your settings and every note, following the tab; of an incognito tab it shows and asks
-// nothing (H3, H8). Pages open as tabs.
+// The full page (stories G8, H8, H11). Its Back returns to the tab it was opened from
+// (?from=<tabId>) and never navigates. Its settings are the popup's three rows. Per-site
+// rules are keyed by site, and stored strings show as text. It exports the settings file,
+// pauses included, from the settings in force, and imports through the normalisers typed
+// input goes through, writing nothing before Import (import.spec.js has the preview): a
+// malformed file writes nothing; an import stores its settings in one write, or none (the
+// page says it was not saved), and only then its pauses; and one whose pauses the worker
+// refuses or does not answer never shows success. A typed pattern is written at Add
+// pattern, after its preview. The full page lists the paused sites with their reason,
+// source and expiry, and Resume ends each (F4); "Forget Cookie Jar's history" asks first
+// and keeps only the person's own choices (H10). Opened from a tab, Home's first card is
+// This site (spec 5.4): every reason there with all its buttons, Your settings and every
+// note, following the tab; of an incognito tab it shows and asks nothing (H3, H8). Pages
+// open as tabs.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -28,8 +27,8 @@ let ctx;
 before(async () => {
   server = await startServer();
   ctx = await launch({ extensionDir: await prepareExtension() });
-  // The popup's first-open view has been answered.
-  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  // The popup's first-open view and the full page's welcome have been answered.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } }));
 });
 
 after(async () => {
@@ -48,12 +47,22 @@ const removeSync = (keys) => ctx.sw.evaluate((k) => chrome.storage.sync.remove(k
 const defaultPrefs = () => ctx.sw.evaluate(() => CookiePrefs.DEFAULT_PREFS);
 const resetPrefs = () => ctx.sw.evaluate(() => chrome.storage.sync.set({ preferences: CookiePrefs.DEFAULT_PREFS }));
 
-// The sites paused outside incognito, as the worker lists them; a resume of each.
+// The sites paused outside incognito, as the worker lists them; a resume of each. The synced
+// list loses them in one write first, so that a resume of many sites (forty, say) stays
+// within sync's writes a minute: each RESUME_SITE then finds its site gone from it and writes
+// it no more, and ends the rest of its pauses.
 const pausedSites = () => ctx.sw.evaluate(async () => (await CJMessages.handle({ type: 'GET_PAUSES', incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') })).sites);
-const resume = (sites) => ctx.sw.evaluate(
-  (list) => Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') }))),
-  sites,
-);
+const resume = (sites) => ctx.sw.evaluate(async (list) => {
+  const { pausedSites: synced } = await chrome.storage.sync.get('pausedSites');
+  if (Array.isArray(synced) && synced.some((site) => list.includes(site))) {
+    await chrome.storage.sync.set({ pausedSites: synced.filter((site) => !list.includes(site)) });
+  }
+  return Promise.all(list.map((site) => CJMessages.handle({ type: 'RESUME_SITE', site, incognito: false }, { url: chrome.runtime.getURL('popup/popup.html') })));
+}, sites);
+// The person pauses the sites, as an import does.
+const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
+// A message from the popup, handled in the worker.
+const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
 
 // From now on the worker answers IMPORT_PAUSES as told: 'refuse' replies {ok: false,
 // error}, as a refused import does; 'fail' rejects, so the page gets undefined, as from
@@ -122,6 +131,16 @@ async function openFullPageFrom(t, fromTabId, query = '') {
   return page;
 }
 
+// path on host in a new tab, once content.js has reported its top document.
+async function openWebPage(t, host, path = '/plain.html') {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url(host, path));
+  const tabId = await tabIdOf(ctx.sw, page);
+  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true);
+  return { page, tabId };
+}
+
 // Clicks Back on the full page; resolves once the full page has closed, with the URLs
 // its main frame navigated to meanwhile.
 async function clickBack(fullPage) {
@@ -135,11 +154,17 @@ async function clickBack(fullPage) {
   return navigations;
 }
 
-// The full page's per-site rules, once the stored ones have loaded.
-async function openRules(t) {
-  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.waitForFunction(() => /^\d+ rules? active$/.test(document.getElementById('custRuleCount').textContent));
-  await page.click('#btnCustomize');
+// The full page's Sites, once it has drawn the stored sites (the All tab's count) with the
+// stored per-site rules: the count can be drawn before those are read, so it waits too until
+// the rules the page holds (FullPageRules) are the ones stored. Each read of them draws the
+// list again while Sites shows, so the list drawn then holds them.
+async function openSites(t) {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  await page.waitForFunction(() => /^\d+$/.test(document.querySelector('#sitesTabs [data-tab="all"] .n')?.textContent ?? ''));
+  await until('the stored per-site rules are read', () => page.evaluate(async () => {
+    const stored = await CookieJarSettings.read('sync', 'customRules');
+    return JSON.stringify(FullPageRules.current().domains) === JSON.stringify(stored?.domains ?? []);
+  }));
   return page;
 }
 
@@ -149,13 +174,9 @@ async function openRules(t) {
 const NOT_SAVED = 'The change was not saved. Try again.';
 const PAUSES_NOT = 'Imported, but not the paused sites. Try again.';
 const IMPORTS = {
-  options: {
-    path: 'options/options.html', input: '#importFile', preview: '#importPreview', changes: '#importChanges', confirm: '#importConfirm',
-    status: ['#saveStatus'], ok: 'Imported ✓', failed: 'Import failed — invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
-  },
   fullpage: {
-    path: 'fullpage/fullpage.html', settings: '#settingsOverlay', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
-    status: ['#fpImportSettings', '#fpImportError'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
+    path: 'fullpage/fullpage.html', settings: '#section-settings', input: '#fpImportFile', preview: '#fpImportPreview', changes: '#fpImportChanges', confirm: '#fpImportConfirm',
+    status: ['#fpImportSettings', '#fpImportError', '#fpImportNotSaved'], ok: '✓ Imported', failed: '✗ Invalid file', notSaved: NOT_SAVED, pausesNot: PAUSES_NOT,
   },
 };
 
@@ -165,7 +186,7 @@ const IMPORTS = {
 // how the import went (or that the file cannot be read).
 async function importOn(page, which, file) {
   const { settings, input, preview, changes, confirm, status, ok, failed, notSaved, pausesNot } = IMPORTS[which];
-  if (settings && !(await page.locator(settings).isVisible())) await page.click('#btnSettings');
+  if (settings && !(await page.locator(settings).isVisible())) await page.click('#nav-settings');
   await page.evaluate(({ selectors, list }) => {
     window.__statusTexts = [];
     for (const observer of window.__statusObservers || []) observer.disconnect();
@@ -181,20 +202,13 @@ async function importOn(page, which, file) {
   const text = typeof file === 'string' ? file : JSON.stringify(file);
   await page.setInputFiles(input, { name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(text) });
   await page.waitForFunction(({ box, list, outcome }) => window.__statusTexts.includes(outcome) ||
-    (!document.querySelector(box).hidden && document.querySelector(list).childElementCount > 0), { box: preview, list: changes, outcome: failed });
+    (((el) => (el.tagName === 'DIALOG' ? el.open : !el.hidden))(document.querySelector(box)) && document.querySelector(list).childElementCount > 0),
+  { box: preview, list: changes, outcome: failed });
   if (await page.locator(preview).isVisible()) {
     await page.click(confirm);
     await page.waitForFunction((outcomes) => outcomes.some((o) => window.__statusTexts.includes(o)), [ok, notSaved, pausesNot]);
   }
   return page.evaluate(() => window.__statusTexts);
-}
-
-// Adds the typed pattern on the full page's Customize view: Add shows what it would
-// delete, and Add pattern writes it.
-async function addPattern(page, pattern) {
-  await page.fill('#custPatternInput', pattern);
-  await page.click('#custAddPattern');
-  await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
 }
 
 async function exported(page, button) {
@@ -227,6 +241,7 @@ test('fullpage-back: Back makes the tab the full page came from active and close
   const fullPage = await openFullPageFrom(t, from);
   const fullPageId = await tabIdOf(ctx.sw, fullPage);
   const tabsBefore = (await allTabs()).filter((tab) => tab.id !== fullPageId);
+  await fullPage.waitForFunction(() => document.querySelector('#btnBack .back-text').textContent === 'Back to cwarn.test');
 
   const navigations = await clickBack(fullPage);
   // A navigation Back had started would show by now.
@@ -252,6 +267,7 @@ test('fullpage-back: with the tab it came from gone, Back only closes the full p
   const fullPageId = await tabIdOf(ctx.sw, fullPage);
   await origin.close();
   await until('the tab it came from is gone', async () => (await tabOf(from)) === null);
+  await fullPage.waitForFunction(() => document.querySelector('#btnBack .back-text').textContent === 'Back to your tab');
   const tabsBefore = (await allTabs()).filter((tab) => tab.id !== fullPageId);
 
   const navigations = await clickBack(fullPage);
@@ -264,21 +280,21 @@ test('fullpage-settings: the settings show the popup\'s three rows, each named b
   t.after(resetPrefs);
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
-  const toggles = page.locator('#settingsOverlay .fp-toggle');
-  assert.equal(await toggles.count(), 3, 'exactly three switches');
-  for (let i = 0; i < 3; i++) assert.equal(await toggles.nth(i).isVisible(), true, `switch ${i} shows`);
-  const inputs = page.locator('#settingsOverlay .fp-toggle input');
+  await page.click('#nav-settings');
+  const rows = page.locator('#part-on-every-site .set');
+  assert.equal(await rows.count(), 3, 'exactly three rows');
+  for (let i = 0; i < 3; i++) assert.equal(await rows.nth(i).isVisible(), true, `row ${i} shows`);
+  const inputs = page.locator('#part-on-every-site .set input');
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.id)), ROW_IDS);
-  assert.deepEqual(await page.locator('#settingsOverlay .fp-toggle-label').allTextContents(), ROW_LABELS);
+  assert.deepEqual(await page.locator('#part-on-every-site .set .t').allTextContents(), ROW_LABELS);
   for (const label of ROW_LABELS) {
     assert.equal(await page.getByRole('checkbox', { name: label, exact: true }).count(), 1, `"${label}" names its switch`);
   }
-  assert.deepEqual(await page.locator('#settingsOverlay .fp-toggle').evaluateAll((els) => els.map((el) => el.dataset.flavor)), ['choc', 'redvelvet', 'matcha']);
+  assert.equal(await page.locator('#part-on-every-site [data-cat]').count(), 0, 'no category switch');
   // The defaults: auto-reject on, trackers deleted, site preferences kept.
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   assert.deepEqual(await inputs.evaluateAll((els) => els.map((el) => el.checked)), [true, true, true]);
-  assert.equal(await page.locator('#fpAdvBtn, #fpAdvSection, #settingsOverlay [data-cat], #fpToast').count(), 0, 'no Advanced section, category switch or toast');
+  assert.equal(await page.locator('#fpAdvBtn, #fpAdvSection, #section-settings [data-cat], #fpToast').count(), 0, 'no Advanced section, category switch or toast');
 });
 
 test('fullpage-settings: in Simple mode, turning Keep site preferences off writes simple.functional false and changes no categories key', { timeout: 60000 }, async (t) => {
@@ -288,9 +304,9 @@ test('fullpage-settings: in Simple mode, turning Keep site preferences off write
   const categories = { ...defaults.categories, tracking: true, functional: false };
   await writeSync({ preferences: { ...defaults, mode: 'simple', categories } });
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-functional')?.checked === true);
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click();
+  await page.click('#fp-tog-functional');
   await until('simple.functional is false', async () => (await readSync('preferences')).simple.functional === false);
   const stored = await readSync('preferences');
   assert.deepEqual(stored.categories, categories, 'no categories key changed');
@@ -302,12 +318,12 @@ test('fullpage-settings: two quick row changes are both stored', { timeout: 6000
   t.after(resetPrefs);
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked && document.getElementById('fp-tog-trackers').checked);
   // Each read takes a while, so the second change comes before the first is stored.
   await slowReads(page, 500);
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-banners)').click();
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click();
+  await page.click('#fp-tog-banners');
+  await page.click('#fp-tog-trackers');
   await until('both changes are stored', async () => {
     const { autoConsent, simple } = await readSync('preferences');
     return autoConsent.enabled === false && simple.optional === true;
@@ -318,25 +334,25 @@ test('fullpage-settings: a row change that cannot be stored says so, and the swi
   t.after(resetPrefs);
   await resetPrefs();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked);
   await failWrites(page);
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click();
-  const message = page.locator('#fpRowsError');
-  await message.waitFor();
-  assert.equal(await message.textContent(), 'The change was not saved. Try again.');
+  await page.click('#fp-tog-functional');
+  const message = page.locator('#fp-saved-functional');
+  await page.waitForFunction((text) => document.getElementById('fp-saved-functional').textContent === text, NOT_SAVED);
+  assert.equal(await message.textContent(), NOT_SAVED);
   await page.waitForFunction(() => document.getElementById('fp-tog-functional').checked === true);
   assert.equal((await readSync('preferences')).simple.functional, true, 'nothing stored');
 });
 
-test('fullpage-settings: a row whose categories disagree shows mixed, and asks before it sets every category under it; nothing is written before OK', { timeout: 60000 }, async (t) => {
+test('fullpage-settings: a row whose categories disagree shows mixed; a click on it asks nothing, writes nothing and opens Cookie kinds', { timeout: 60000 }, async (t) => {
   t.after(resetPrefs);
   const defaults = await defaultPrefs();
   // Advanced: tracking and advertising are deleted, analytics kept.
   await writeSync({ preferences: { ...defaults, mode: 'advanced', categories: { ...defaults.categories, tracking: false, advertising: false, analytics: true } } });
   const mixed = await readSync('preferences');
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   const shown = () => page.evaluate(() => {
     const input = document.getElementById('fp-tog-trackers');
     return { checked: input.checked, mixed: input.indeterminate };
@@ -344,32 +360,18 @@ test('fullpage-settings: a row whose categories disagree shows mixed, and asks b
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate);
   assert.deepEqual(await shown(), { checked: false, mixed: true });
 
-  // The question, what is stored while it is open, and the answer given.
-  const ask = (accept) => new Promise((resolve) => {
-    page.once('dialog', async (dialog) => {
-      const whileAsked = await readSync('preferences');
-      await (accept ? dialog.accept() : dialog.dismiss());
-      resolve({ message: dialog.message(), whileAsked });
-    });
+  await page.click('#fp-tog-trackers');
+  await page.waitForFunction(() => {
+    const scroller = document.querySelector('#card-settings .card-scroll');
+    const atTop = Math.abs(document.getElementById('part-cookie-kinds').getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 4;
+    const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+    return document.querySelector('#settingsParts a[aria-current="location"]')?.dataset.part === 'cookie-kinds' && location.hash === '#settings/cookie-kinds' && (atTop || atEnd);
   });
-  const trackers = page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)');
-  let asked = ask(false);
-  await trackers.click();
-  const { message, whileAsked } = await asked;
-  assert.equal(message, 'Set every category under Block trackers & ads to on?');
-  assert.deepEqual(whileAsked, mixed, 'nothing written while it asks');
-  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').indeterminate);
+  await page.waitForFunction(() => document.getElementById('kindsOpen').getAttribute('aria-expanded') === 'true' && !document.getElementById('kindsList').hidden);
   await sleep(500);
-  assert.deepEqual(await readSync('preferences'), mixed, 'nothing written after Cancel');
-
-  asked = ask(true);
-  await trackers.click();
-  await asked;
-  await until('every tracker category is deleted', async () => {
-    const { categories } = await readSync('preferences');
-    return [categories.tracking, categories.advertising, categories.analytics].every((kept) => kept === false);
-  });
-  await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked && !document.getElementById('fp-tog-trackers').indeterminate);
+  assert.equal(await page.locator('#askSheet').evaluate((d) => d.open), false, 'no question');
+  assert.deepEqual(await readSync('preferences'), mixed, 'nothing written');
+  assert.equal(await page.evaluate(() => document.getElementById('fp-tog-trackers').indeterminate), true, 'still mixed');
 });
 
 test('fullpage-settings: with Apply automatically off, the tracker and site-preference rows are inactive, say why, and a click on one changes nothing', { timeout: 60000 }, async (t) => {
@@ -378,7 +380,7 @@ test('fullpage-settings: with Apply automatically off, the tracker and site-pref
   await writeSync({ preferences: { ...defaults, autoApply: false } });
   const stored = await readSync('preferences');
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   // Each row: [aria-disabled, its note shows, the ids that describe its switch].
   const rowsShown = () => page.evaluate(() => ['banners', 'trackers', 'functional'].map((id) => [
     document.getElementById(`fp-tog-${id}`).getAttribute('aria-disabled'),
@@ -386,24 +388,22 @@ test('fullpage-settings: with Apply automatically off, the tracker and site-pref
     document.getElementById(`fp-tog-${id}`).getAttribute('aria-describedby'),
   ]));
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === 'true');
-  assert.deepEqual(await rowsShown(), [[null, false, null], ['true', true, 'fp-note-trackers'], ['true', true, 'fp-note-functional']]);
-  assert.equal(await page.locator('#fp-note-trackers').textContent(), 'Apply automatically is off in Options', "the popup's note");
+  assert.deepEqual(await rowsShown(), [[null, false, 'fp-desc-banners'], ['true', true, 'fp-desc-trackers fp-note-trackers'], ['true', true, 'fp-desc-functional fp-note-functional']]);
+  assert.equal(await page.locator('#fp-note-trackers').textContent(), 'Apply automatically is off in Settings', "the popup's note");
   assert.equal(await page.locator('#fp-note-trackers').isVisible(), true);
 
   // A click on an inactive row changes nothing. (Playwright clicks a control marked
   // aria-disabled only when forced; a person's click reaches it.)
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-trackers)').click({ force: true });
-  await page.locator('#settingsOverlay .fp-toggle:has(#fp-tog-functional)').click({ force: true });
+  await page.click('#fp-tog-trackers', { force: true });
+  await page.click('#fp-tog-functional', { force: true });
   await sleep(500);
   assert.deepEqual(await readSync('preferences'), stored, 'nothing written');
   assert.deepEqual(await page.evaluate(() => ['trackers', 'functional'].map((id) => document.getElementById(`fp-tog-${id}`).checked)), [true, true]);
 
   // Once Apply automatically is on again, the rows act.
   await writeSync({ preferences: { ...stored, autoApply: true } });
-  await page.click('#btnSettingsClose');
-  await page.click('#btnSettings');
   await page.waitForFunction(() => document.getElementById('fp-tog-trackers').getAttribute('aria-disabled') === null);
-  assert.deepEqual(await rowsShown(), [[null, false, null], [null, false, null], [null, false, null]]);
+  assert.deepEqual(await rowsShown(), [[null, false, 'fp-desc-banners'], [null, false, 'fp-desc-trackers'], [null, false, 'fp-desc-functional']]);
 });
 
 test('fullpage-settings: opening the settings shows the rows as stored, changed since the page loaded', { timeout: 60000 }, async (t) => {
@@ -414,31 +414,33 @@ test('fullpage-settings: opening the settings shows the rows as stored, changed 
   // Auto-reject is turned off elsewhere (the popup) while the page is open.
   const defaults = await defaultPrefs();
   await writeSync({ preferences: { ...defaults, autoConsent: { ...defaults.autoConsent, enabled: false } } });
-  await page.click('#btnSettings');
+  await page.click('#nav-settings');
   await page.waitForFunction(() => document.getElementById('fp-tog-banners').checked === false);
 });
 
 test('fullpage-rules: co.uk shows "Enter a site like example.com" and saves nothing; a typed URL is saved as its site', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
-  const page = await openRules(t);
-  const message = page.locator('#custDomainError');
-  await page.fill('#custDomainInput', 'co.uk');
-  await page.click('#custAddDomain');
+  const page = await openSites(t);
+  const message = page.locator('#sitesAddError');
+  await page.click('#sitesAdd');
+  await page.fill('#sitesAddInput', 'co.uk');
+  await page.click('#sitesAddConfirm');
   await message.waitFor();
   assert.equal(await message.textContent(), 'Enter a site like example.com');
   assert.equal(await readSync('customRules'), undefined, 'nothing saved');
-  assert.equal(await page.locator('.cust-domain-item').count(), 0, 'no rule shows');
+  assert.equal(await page.locator('#sitesList > li').count(), 0, 'no rule shows');
 
-  await page.fill('#custDomainInput', 'https://www.Example.com/path?q=1');
-  await page.press('#custDomainInput', 'Enter');
+  await page.fill('#sitesAddInput', 'https://www.Example.com/path?q=1');
+  await page.press('#sitesAddInput', 'Enter');
   await until('the rule is saved', async () => (await readSync('customRules'))?.domains?.length === 1);
   assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'example.com', overrides: {} }]);
   assert.equal(await message.isVisible(), false, 'the message is gone');
-  assert.equal(await page.locator('.cust-domain-name').textContent(), 'example.com');
+  await page.locator('#sitesList > li[data-site="example.com"]').waitFor();
+  assert.deepEqual(await page.locator('#sitesList > li').evaluateAll((els) => els.map((el) => el.dataset.site)), ['example.com']);
 });
 
-test('fullpage-rules: a stored rule and pattern show as text, with chips for tracking, advertising, analytics and functional only', { timeout: 60000 }, async (t) => {
+test('fullpage-rules: a stored rule and pattern show as text, and Edit rules decides tracking, advertising, analytics and functional only', { timeout: 60000 }, async (t) => {
   t.after(() => removeSync('customRules'));
   // Written as stored data: an import would key the rule by site, which drops it.
   await writeSync({
@@ -448,21 +450,24 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
       blockedPatterns: ['<i>p</i>*'],
     },
   });
-  const page = await openRules(t);
-  assert.equal(await page.locator('.cust-domain-name').textContent(), '<b>x</b>.com');
-  assert.equal(await page.locator('.cust-domain-name b').count(), 0, 'no b element in the rule\'s name');
-  const chips = page.locator('.cust-domain-item .cust-cat-chip');
-  assert.deepEqual(await chips.allTextContents(), ['Tracking', 'Ads', 'Analytics', 'Functional']);
-  assert.deepEqual(await chips.evaluateAll((els) => els.map((el) => el.className)),
-    ['cust-cat-chip block', 'cust-cat-chip', 'cust-cat-chip', 'cust-cat-chip allow']);
-  assert.equal(await page.locator('.cust-pattern-chip i').count(), 0, 'no i element in the pattern');
-  assert.equal(await page.locator('.cust-pattern-chip').evaluate((el) => el.firstChild.textContent), '<i>p</i>* ');
+  const page = await openSites(t);
+  const row = page.locator('#sitesList > li[data-site="<b>x</b>.com"]');
+  assert.equal(await row.locator('.site').textContent(), '<b>x</b>.com');
+  assert.equal(await row.locator('.tag.block').textContent(), 'Tracking deleted');
+  assert.equal(await row.locator('b').count(), 0, 'no b element in the rule\'s row');
+  await row.getByRole('button', { name: 'Edit rules' }).click();
+  assert.deepEqual(await row.locator('.kind-choice').evaluateAll((els) => els.map((el) => [el.dataset.kind, el.querySelector('.kind').textContent])),
+    [['tracking', 'Tracking'], ['advertising', 'Ads'], ['analytics', 'Analytics'], ['functional', 'Functional']]);
 
-  // The chips and the pattern's × still act on the stored rules.
-  await chips.filter({ hasText: 'Ads' }).click();
+  // Edit rules and the pattern's × still act on the stored rules.
+  await row.locator('button[data-action="advertising:allow"]').click();
   await until('advertising is allowed on the rule', async () => (await readSync('customRules')).domains[0].overrides.advertising === true);
   assert.deepEqual((await readSync('customRules')).domains[0].overrides,
     { session: false, 'third-party': false, tracking: false, functional: true, advertising: true });
+  // The pattern's chip is in Settings > Extra rules.
+  await page.click('#nav-settings');
+  assert.equal(await page.locator('.cust-pattern-chip i').count(), 0, 'no i element in the pattern');
+  assert.equal(await page.locator('.cust-pattern-chip').evaluate((el) => el.firstChild.textContent), '<i>p</i>* ');
   await page.locator('.cust-pattern-chip-remove').click();
   await until('the pattern is gone', async () => (await readSync('customRules')).blockedPatterns.length === 0);
   assert.equal(await page.locator('.cust-pattern-chip').count(), 0);
@@ -471,8 +476,11 @@ test('fullpage-rules: a stored rule and pattern show as text, with chips for tra
 test('fullpage-rules: a pattern that would match everything shows "Use a full cookie name, or a pattern with at least 3 letters or digits, like _ga or __utm*" and saves nothing', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
-  const page = await openRules(t);
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
   const message = page.locator('#custPatternError');
+  // The form starts hidden: + Add a name shows it, a refused pattern leaves it open, and the
+  // add at the end closes it.
+  await page.click('#extraAddName');
   for (const typed of ['*', '.*', 'ab*']) {
     await page.fill('#custPatternInput', typed);
     await page.click('#custAddPattern');
@@ -493,92 +501,113 @@ test('fullpage-rules: a pattern that would match everything shows "Use a full co
   assert.equal(await message.isVisible(), false, 'the message is gone');
 });
 
-test('fullpage-rules: the age rule stores at least 1 day, whatever the days field holds when it is turned on', { timeout: 60000 }, async (t) => {
+test('fullpage-rules: the age rule stores at least 1 day, whatever the days field holds when it is turned on; a failed save says so and shows the stored rule', { timeout: 60000 }, async (t) => {
   await removeSync('customRules');
   t.after(() => removeSync('customRules'));
-  const page = await openRules(t);
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
   const maxAgeDays = async () => (await readSync('customRules'))?.maxAgeDays;
   // Turned on: the field's 30 days.
-  await page.click('.cust-persist-toggle');
+  await page.click('#custPersistToggle');
   await until('the age rule is 30 days', async () => await maxAgeDays() === 30);
   // -5 typed, then the field left: 1 day.
   await page.fill('#custMaxDays', '-5');
   await page.locator('#custMaxDays').blur();
   await until('the age rule is 1 day', async () => await maxAgeDays() === 1);
   // Turned off, then on again while the field still says -5: 1 day, never -5.
-  await page.click('.cust-persist-toggle');
+  await page.click('#custPersistToggle');
   await until('the age rule is off', async () => await maxAgeDays() === null);
-  await page.click('.cust-persist-toggle');
+  await page.click('#custPersistToggle');
   await until('the age rule is on again', async () => typeof await maxAgeDays() === 'number');
   assert.equal(await maxAgeDays(), 1);
+  await failWrites(page);
+  await page.click('#custPersistToggle');
+  await page.waitForFunction((text) => document.getElementById('extraAgeStatus').textContent === text, NOT_SAVED);
+  assert.deepEqual([await page.isChecked('#custPersistToggle'), await maxAgeDays()], [true, 1], 'the switch shows the stored rule, which is unchanged');
 });
 
-test('fullpage-stats: the panel reads the counters, websites for today only, and a logged category shows as text in the chart\'s tooltip', { timeout: 60000 }, async (t) => {
-  t.after(() => ctx.sw.evaluate(() => CJState.writer.run(() => chrome.storage.local.remove('stats'))));
-  // Today's three deletions, and one three days ago (a day's counts, with no site). The
-  // markup-like category's slice comes second: the donut's hit test misses a slice that
-  // wraps past 0 rad, as the first one does.
-  await ctx.sw.evaluate(() => {
-    const now = Date.now();
-    const before = new Date(now);
-    before.setDate(before.getDate() - 3);
-    const earlier = CookieJarStats.add(CookieJarStats.empty(before.getTime()), { category: 'advertising' }, before.getTime());
-    const today = CookieJarStats.addAll(CookieJarStats.empty(now), [
-      { category: 'tracking', site: 'a.example' },
-      { category: 'tracking', site: 'a.example' },
-      { category: '<img src=x>', site: 'c.example' },
-    ], now);
-    return CJState.writer.run(() => chrome.storage.local.set({ stats: CookieJarStats.merge(earlier, today, now) }));
+test('extra-age-once: a held ArrowUp in the days field stores the rules once it stops, with the last number, and says Saved', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [], maxAgeDays: 30, blockedPatterns: [] } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  await page.waitForFunction(() => document.getElementById('custPersistToggle').checked && document.getElementById('custMaxDays').value === '30');
+  // The page's writes of the rules, counted.
+  await page.evaluate(() => {
+    window.rulesWrites = 0;
+    const set = chrome.storage.sync.set.bind(chrome.storage.sync);
+    chrome.storage.sync.set = (items) => {
+      if (items && Object.hasOwn(items, 'customRules')) window.rulesWrites += 1;
+      return set(items);
+    };
   });
-  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
-  const headline = () => page.locator('#statsCount').textContent();
-  assert.deepEqual(await page.locator('.stats-period-btns .stats-btn').allTextContents(), ['Today', 'Week', 'Month', 'Last 90 days']);
-  await page.click('#btnStats');
-  // By Website (the default), today: today's sites, largest first.
-  await page.waitForFunction(() => chartHitData?.type === 'bar' && chartHitData.regions.length === 2);
-  assert.deepEqual(await page.evaluate(() => chartHitData.regions.map((r) => [r.label, r.count])), [['a.example', 2], ['c.example', 1]]);
-  assert.equal(await headline(), '3 cookies blocked');
-  // The week counts the earlier day too; no website is kept for it.
-  await page.click('.stats-period-btns .stats-btn[data-period="week"]');
-  await until('the week is counted', async () => await headline() === '4 cookies blocked');
-  await page.waitForFunction(() => chartHitData?.type === 'bar' && chartHitData.regions.length === 0);
-  assert.equal(await page.locator('#statsEmpty').textContent(), 'Websites are kept for today only. Choose Today to see them.');
-  assert.ok(await page.locator('#statsEmpty').isVisible());
-  await page.click('.stats-period-btns .stats-btn[data-period="today"]');
-  await until('today is counted', async () => await headline() === '3 cookies blocked');
-  await page.click('.stats-type-btns .stats-btn[data-type="donut"]');
-  await page.waitForFunction(() => chartHitData?.type === 'donut' && chartHitData.slices.length === 2);
-  const point = await page.evaluate(() => {
-    const box = document.getElementById('statsCanvas').getBoundingClientRect();
-    const slice = chartHitData.slices.find((s) => s.label === '<img src=x>');
-    const angle = (slice.startAngle + slice.endAngle) / 2;
-    const radius = (slice.innerR + slice.outerR) / 2;
-    return { x: box.left + slice.cx + Math.cos(angle) * radius, y: box.top + slice.cy + Math.sin(angle) * radius };
-  });
-  await page.mouse.move(point.x, point.y);
-  await page.waitForFunction(() => document.getElementById('chartTooltip').classList.contains('visible'));
-  assert.equal(await page.locator('#chartTooltip .tt-label').textContent(), '<img src=x>');
-  assert.equal(await page.locator('#chartTooltip img').count(), 0, 'no img element in the tooltip');
+  await page.focus('#custMaxDays');
+  for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowUp');
+  await until('50 days are stored', async () => (await readSync('customRules'))?.maxAgeDays === 50);
+  await sleep(1000);
+  // One write after the last press (two at most, should a press come after a pause).
+  assert.ok(await page.evaluate(() => window.rulesWrites) <= 2, `${await page.evaluate(() => window.rulesWrites)} writes for 20 presses`);
+  assert.equal(await page.textContent('#extraAgeStatus'), 'Saved');
 });
 
-test('fullpage-export: the full page exports Options\' format, the user\'s pauses included', { timeout: 60000 }, async (t) => {
+test('extra-age-not-saved: a days number that cannot be stored goes back to the stored one, though the field has focus', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [], maxAgeDays: 30, blockedPatterns: [] } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  await page.waitForFunction(() => document.getElementById('custPersistToggle').checked && document.getElementById('custMaxDays').value === '30');
+  await failWrites(page);
+  await page.fill('#custMaxDays', '45');
+  await page.press('#custMaxDays', 'Enter');
+  await page.waitForFunction((text) => document.getElementById('extraAgeStatus').textContent === text, NOT_SAVED);
+  assert.deepEqual(await page.evaluate(() => [document.activeElement.id, document.getElementById('custMaxDays').value]), ['custMaxDays', '30']);
+  assert.equal((await readSync('customRules')).maxAgeDays, 30);
+});
+
+test('fullpage-rules-at-address: opened at #settings/extra-rules, the stored age rule and name pattern show', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [], maxAgeDays: 45, blockedPatterns: ['my_cookie*'] } });
+  // Extra rules shows at load, before the stored rules are read: once the switch and a chip
+  // show they are read, the days show them too. Opened, then reloaded twice.
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  for (let load = 1; load <= 3; load += 1) {
+    if (load > 1) await page.reload();
+    await page.waitForFunction(() => document.getElementById('custPersistToggle').checked
+      && document.querySelectorAll('#custCustomPatterns .cust-pattern-chip').length > 0);
+    assert.deepEqual(await page.evaluate(() => ({
+      settings: !document.getElementById('section-settings').hidden,
+      ageRule: document.getElementById('custPersistToggle').checked,
+      days: document.getElementById('custMaxDays').value,
+      daysOff: document.getElementById('custMaxDays').disabled,
+      patterns: [...document.querySelectorAll('#custCustomPatterns .cust-pattern-chip')].map((el) => el.firstChild.textContent),
+    })), { settings: true, ageRule: true, days: '45', daysOff: false, patterns: ['my_cookie* '] }, `load ${load}`);
+  }
+});
+
+test('extra-rules-presets: a named preset shows its reason, previews before it is added, and a second click removes it', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await removeSync('customRules');
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/extra-rules');
+  const ga = page.locator('#custPresets .preset[data-pattern="_ga*"]');
+  assert.deepEqual([await ga.locator('.preset-label').textContent(), await ga.locator('code').textContent(), await ga.locator('.preset-why').textContent(), await ga.getAttribute('aria-pressed')],
+    ['Google Analytics', '_ga*', 'Tracks sessions, page views, and events on sites using GA4', 'false']);
+  await ga.click();
+  await page.locator('#custPatternPreview').getByRole('button', { name: 'Add pattern' }).click();
+  await until('_ga* is stored', async () => (await readSync('customRules'))?.blockedPatterns?.includes('_ga*'));
+  await page.waitForFunction(() => document.querySelector('#custPresets .preset[data-pattern="_ga*"]').getAttribute('aria-pressed') === 'true');
+  assert.equal(await page.textContent('#extraNamesStatus'), 'Saved');
+  await ga.click();
+  await until('_ga* is removed', async () => !(await readSync('customRules')).blockedPatterns.includes('_ga*'));
+});
+
+test('fullpage-export: the full page exports the settings file, the user\'s pauses included', { timeout: 60000 }, async (t) => {
   await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['exported.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
   t.after(() => resume(['exported.example']));
-  const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html');
-  await fullPage.click('#btnSettings');
+  const fullPage = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
   const fromFullPage = await exported(fullPage, '#fpExportSettings');
-  const options = await openExtensionPage(t, 'options/options.html');
-  const fromOptions = await exported(options, '#btnExport');
   assert.deepEqual(Object.keys(fromFullPage), ['version', 'exportedAt', 'preferences', 'customRules', 'pausedSites', 'pausedDomains']);
-  assert.deepEqual(Object.keys(fromFullPage), Object.keys(fromOptions), 'the same fields as Options');
   assert.ok(fromFullPage.pausedSites.includes('exported.example'), JSON.stringify(fromFullPage.pausedSites));
-  const { exportedAt: _a, ...fullPageRest } = fromFullPage;
-  const { exportedAt: _b, ...optionsRest } = fromOptions;
-  assert.deepEqual(fullPageRest, optionsRest, 'the same contents as Options');
 });
 
 // Addition 2: with nothing in sync, an older install's local copy is in force, and is exported.
-test('fullpage-export: with sync empty and an older install\'s settings in local storage, both pages export the local ones', { timeout: 60000 }, async (t) => {
+test('fullpage-export: with sync empty and an older install\'s settings in local storage, the full page exports the local ones', { timeout: 60000 }, async (t) => {
   const local = {
     preferences: { mode: 'advanced', categories: { analytics: true } },
     customRules: { domains: [{ domain: 'local.example', overrides: { tracking: false } }], maxAgeDays: 7, blockedPatterns: ['_ga*'] },
@@ -587,16 +616,13 @@ test('fullpage-export: with sync empty and an older install\'s settings in local
   await removeSync(['preferences', 'customRules']);
   await ctx.sw.evaluate((items) => chrome.storage.local.set(items), local);
   const expected = await ctx.sw.evaluate((saved) => CookiePrefs.mergePrefs(saved), local.preferences);
-  for (const [path, button] of [['fullpage/fullpage.html', '#fpExportSettings'], ['options/options.html', '#btnExport']]) {
-    const page = await openExtensionPage(t, path);
-    if (path.startsWith('fullpage')) await page.click('#btnSettings');
-    const file = await exported(page, button);
-    assert.deepEqual(file.preferences, expected, `${path}: the local preferences`);
-    assert.deepEqual(file.customRules, local.customRules, `${path}: the local per-site rules`);
-  }
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
+  const file = await exported(page, '#fpExportSettings');
+  assert.deepEqual(file.preferences, expected, 'the local preferences');
+  assert.deepEqual(file.customRules, local.customRules, 'the local per-site rules');
 });
 
-for (const which of ['options', 'fullpage']) {
+for (const which of ['fullpage']) {
   test(`${which}-import: rules are keyed by site, and pauses of either format go through the worker`, { timeout: 60000 }, async (t) => {
     t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['imp.example', 'old.example'])]));
     await resetPrefs();
@@ -628,11 +654,7 @@ for (const which of ['options', 'fullpage']) {
     const paused = await pausedSites();
     assert.ok(paused.includes('imp.example') && paused.includes('old.example'), JSON.stringify(paused));
     // The page shows what it imported.
-    if (which === 'options') {
-      assert.equal(await page.locator('#modeAdvancedCard').evaluate((el) => el.classList.contains('selected')), true);
-    } else {
-      await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked === false);
-    }
+    await page.waitForFunction(() => document.getElementById('fp-tog-trackers').checked === false);
   });
 
   test(`${which}-import: patterns that would match everything or are not text are dropped, exact names are kept, and the age rule is kept only as a whole number of days`, { timeout: 60000 }, async (t) => {
@@ -684,6 +706,60 @@ for (const which of ['options', 'fullpage']) {
     assert.deepEqual(await readAllSync(), before, 'nothing written');
     assert.ok(!(await pausedSites()).includes('unsaved.example'), 'no pause');
     assert.equal(await page.locator(IMPORTS[which].preview).isVisible(), true, 'the preview stays, to try again');
+    // The preview is a modal: the page behind it is inert, so the preview itself says so.
+    assert.equal(await page.evaluate(() => document.querySelector('#fpImportPreview [role="alert"]:not([hidden])')?.textContent ?? null), NOT_SAVED,
+      'the preview says the import was not saved');
+    assert.equal(await page.locator('#fpImportError').isVisible(), false, 'not the page behind it');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.getElementById('fpImportPreview').open);
+    // The dialog's close event comes a moment after it closes.
+    await page.waitForFunction(() => [...document.querySelectorAll('#fpImportPreview [role="alert"]')].every((el) => el.hidden && el.textContent === ''),
+      null, { timeout: 5000 });
+  });
+
+  test('fullpage-import-back: going Back with the import preview open closes it and the page still responds', { timeout: 60000 }, async (t) => {
+    const page = await openExtensionPage(t, 'fullpage/fullpage.html#home');
+    await page.evaluate(() => { location.hash = '#settings/backup'; });
+    await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+    await page.setInputFiles('#fpImportFile', {
+      name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ version: 1, preferences: { mode: 'advanced' } })),
+    });
+    await page.waitForFunction(() => document.getElementById('fpImportPreview').open && document.getElementById('fpImportChanges').childElementCount > 0);
+    await page.goBack();
+    await page.waitForFunction(() => !document.getElementById('section-home').hidden);
+    assert.equal(await page.evaluate(() => document.getElementById('fpImportPreview').open), false, 'the preview is closed');
+    await page.click('#nav-statistics');
+    await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+  });
+
+  test('ask-closes-on-section-change: a question left open when Back changes section closes, as Escape does, and changes nothing', { timeout: 60000 }, async (t) => {
+    t.after(resetPrefs);
+    await setPrefs({ autoApply: false });
+    const page = await openExtensionPage(t, 'fullpage/fullpage.html#home');
+    await page.evaluate(() => { location.hash = '#settings/backup'; });
+    await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+    await page.click('#fpReset');
+    await page.waitForFunction(() => document.getElementById('askSheet').open);
+    await page.goBack();
+    await page.waitForFunction(() => !document.getElementById('section-home').hidden);
+    await page.waitForFunction(() => !document.getElementById('askSheet').open, null, { timeout: 5000 });
+    await sleep(300);
+    assert.equal((await readSync('preferences')).autoApply, false, 'nothing was reset');
+    assert.equal(await page.textContent('#fpResetSaved'), '');
+    await page.click('#nav-statistics');
+    await page.waitForFunction(() => !document.getElementById('section-statistics').hidden, null, { timeout: 5000 });
+  });
+
+  test('fullpage-import-invalid: a file that is no settings file says so in the Import row\'s alert, until the next file is chosen', { timeout: 60000 }, async (t) => {
+    const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
+    const file = (text) => page.setInputFiles('#fpImportFile', { name: 'cookie-jar-settings.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+    await file('{not json');
+    await page.waitForFunction(() => document.getElementById('fpImportError').textContent === 'Import failed: this is not a Cookie Jar settings file.' && !document.getElementById('fpImportError').hidden);
+    assert.equal(await page.getAttribute('#fpImportError', 'role'), 'alert');
+    await file(JSON.stringify({ version: 1, preferences: { mode: 'advanced' } }));
+    await page.waitForFunction(() => document.getElementById('fpImportPreview').open);
+    assert.equal(await page.locator('#fpImportError').isHidden(), true);
+    await page.click('#fpImportCancel');
   });
 
   test(`${which}-import: a malformed file shows the import failed and writes nothing`, { timeout: 60000 }, async (t) => {
@@ -711,118 +787,64 @@ for (const which of ['options', 'fullpage']) {
   });
 }
 
-test('fullpage-import: an open Customize view shows the imported rules, and × removes the rule it is on', { timeout: 60000 }, async (t) => {
+test('fullpage-import: an open Sites list shows the imported rules, and Remove takes away the rule it is on', { timeout: 60000 }, async (t) => {
   t.after(() => removeSync('customRules'));
   await writeSync({ customRules: { domains: [{ domain: 'old.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
-  assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['old.example']);
-  // The settings open over Customize, and the import replaces the rules under it.
-  await page.click('#btnSettings');
+  const page = await openSites(t);
+  const sitesShown = () => page.locator('#sitesList > li').evaluateAll((els) => els.map((el) => el.dataset.site));
+  await page.locator('#sitesList > li[data-site="old.example"]').waitFor();
+  assert.deepEqual(await sitesShown(), ['old.example']);
+  // The import, in Settings, replaces the rules Sites shows.
+  await page.click('#nav-settings');
   const texts = await importOn(page, 'fullpage', {
     version: 1,
     customRules: { domains: [{ domain: 'a.example', overrides: {} }, { domain: 'b.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] },
   });
   assert.ok(texts.includes(IMPORTS.fullpage.ok), `success shows: ${JSON.stringify(texts)}`);
-  assert.deepEqual(await page.locator('.cust-domain-name').allTextContents(), ['a.example', 'b.example']);
-  await page.click('#btnSettingsClose');
-  await page.locator('.cust-domain-item', { hasText: 'b.example' }).locator('.cust-remove-btn').click();
+  await page.click('#nav-sites');
+  await page.locator('#sitesList > li[data-site="b.example"]').waitFor();
+  assert.deepEqual(await sitesShown(), ['a.example', 'b.example']);
+  await page.locator('#sitesList > li[data-site="b.example"]').getByRole('button', { name: 'Remove' }).click();
   await until('a rule is removed', async () => (await readSync('customRules')).domains.length === 1);
   assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'a.example', overrides: {} }]);
 });
 
-test('options-advanced: Necessary, Session and Authentication show "Always kept"; Third-party and Unknown are gone', { timeout: 60000 }, async (t) => {
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.locator('#advancedRows .pref-row').first().waitFor({ state: 'attached' });
-  await page.click('#modeAdvancedCard');
-  const rows = page.locator('#advancedRows .pref-row');
-  assert.deepEqual(await rows.locator('.pref-name').allTextContents(),
-    ['Necessary', 'Session', 'Authentication', 'Functional', 'Analytics', 'Tracking', 'Advertising']);
-  assert.deepEqual(await rows.locator('.tag').allTextContents(),
-    ['Always kept', 'Always kept', 'Always kept', 'Optional', 'Optional', 'Optional', 'Optional']);
-  assert.deepEqual(await rows.locator('input').evaluateAll((els) => els.map((el) => [el.dataset.cat, el.disabled])), [
-    ['necessary', true], ['session', true], ['authentication', true],
-    ['functional', false], ['analytics', false], ['tracking', false], ['advertising', false],
-  ]);
-  assert.deepEqual(await rows.locator('input:disabled').evaluateAll((els) => els.map((el) => el.checked)), [true, true, true]);
-});
-
-test('options-simple: Site preferences shows and saves simple.functional', { timeout: 60000 }, async (t) => {
-  t.after(resetPrefs);
-  const defaults = await defaultPrefs();
-  await writeSync({ preferences: { ...defaults, simple: { ...defaults.simple, functional: false } } });
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.locator('#advancedRows .pref-row').first().waitFor({ state: 'attached' });
-  const row = page.locator('#sectionSimple .pref-row:has(#simpleFunctional)');
-  assert.equal(await row.locator('.pref-name').textContent(), 'Site preferences');
-  assert.equal(await row.locator('.pref-desc').textContent(), 'Remember settings like language and layout (functional cookies).');
-  assert.equal(await page.locator('#simpleFunctional').isChecked(), false, 'shows the stored setting');
-  await row.locator('.toggle').click();
-  await page.click('#btnSave');
-  await until('simple.functional is saved', async () => (await readSync('preferences')).simple.functional === true);
-  assert.deepEqual((await readSync('preferences')).categories, defaults.categories, 'no category written');
-});
-
-test('options-simple: the Simple card and rows say what they do', { timeout: 60000 }, async (t) => {
-  const page = await openExtensionPage(t, 'options/options.html');
-  const necessary = page.locator('#sectionSimple .pref-row', { has: page.locator('.pref-name', { hasText: /^Necessary Cookies$/ }) });
-  assert.deepEqual({
-    card: await page.locator('#modeSimpleCard .mode-card-desc').textContent(),
-    necessaryTags: await necessary.locator('.tag').allTextContents(),
-    optionalDesc: await page.locator('#sectionSimple .pref-row:has(#simpleOptional) .pref-desc').textContent(),
-  }, {
-    card: 'Necessary cookies are always kept. One toggle for Optional cookies and one for Site preferences. Great for most users.',
-    necessaryTags: ['Always kept'],
-    optionalDesc: 'Analytics, tracking and advertising.',
-  });
-});
-
-test('options-simple: the Site preferences switch is named by its row', { timeout: 60000 }, async (t) => {
-  const page = await openExtensionPage(t, 'options/options.html');
-  const named = page.getByRole('checkbox', { name: 'Site preferences', exact: true });
-  assert.equal(await named.count(), 1, 'one switch named "Site preferences"');
-  assert.equal(await named.getAttribute('id'), 'simpleFunctional');
-});
-
-test('options-reset: Reset says what it keeps, and keeps it', { timeout: 60000 }, async (t) => {
+test('settings-reset: Reset asks in a dialog what it keeps, and keeps it', { timeout: 60000 }, async (t) => {
   t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['kept.example'])]));
   const defaults = await defaultPrefs();
   const customRules = { domains: [{ domain: 'kept.example', overrides: { tracking: true } }], maxAgeDays: 30, blockedPatterns: ['_ga*'] };
   await writeSync({ preferences: { ...defaults, mode: 'advanced', simple: { ...defaults.simple, functional: false } }, customRules });
-  await ctx.sw.evaluate(() => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: ['kept.example'], mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }));
-  const page = await openExtensionPage(t, 'options/options.html');
-  await page.locator('#modeAdvancedCard.selected').waitFor();
-  const asked = new Promise((resolve) => {
-    page.once('dialog', async (dialog) => {
-      resolve(dialog.message());
-      await dialog.accept();
-    });
-  });
-  await page.click('#btnReset');
-  assert.equal(await asked, 'Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.');
+  await pause(['kept.example']);
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/backup');
+  await page.click('#fpReset');
+  assert.equal(await page.textContent('#askText'), 'Reset preferences to their defaults? Paused sites, per-site rules, blocked patterns and the age rule are kept.');
+  assert.deepEqual(await page.locator('#askButtons button').allTextContents(), ['Reset', 'Cancel']);
+  await page.keyboard.press('Escape');
+  await sleep(300);
+  assert.equal((await readSync('preferences')).mode, 'advanced', 'Escape resets nothing');
+  await page.click('#fpReset');
+  await page.click('#askButtons button:has-text("Reset")');
   await until('the preferences are reset', async () => (await readSync('preferences')).mode === 'simple');
   assert.deepEqual(await readSync('preferences'), await ctx.sw.evaluate(() => CookiePrefs.mergePrefs(CookiePrefs.DEFAULT_PREFS)));
-  assert.deepEqual(await readSync('customRules'), customRules, 'the rules, patterns and age rule are kept');
-  assert.ok((await pausedSites()).includes('kept.example'), 'the pause is kept');
+  assert.deepEqual(await readSync('customRules'), customRules);
+  assert.ok((await pausedSites()).includes('kept.example'));
+  assert.equal(await page.textContent('#fpResetSaved'), 'Saved');
 });
 
-// ── Paused sites (story F4) and "Forget Cookie Jar's history" (story H10) ──
+// ── Sites: paused sites and per-site rules (story F4), and "Forget Cookie Jar's history" (story H10) ──
 
 const WEEK = 7 * 24 * 60 * 60 * 1000;
 // chrome.storage.local and session, read and written in the worker.
 const readLocal = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.local.get(k))[k], key);
 const writeLocal = (items) => ctx.sw.evaluate((i) => chrome.storage.local.set(i), items);
 const readSession = (key) => ctx.sw.evaluate(async (k) => (await chrome.storage.session.get(k))[k], key);
-// The person pauses the sites, as an import does.
-const pause = (sites) => ctx.sw.evaluate((list) => CJMessages.handle({ type: 'IMPORT_PAUSES', sites: list, mode: 'merge' }, { url: chrome.runtime.getURL('popup/popup.html') }), sites);
 // A site's record as the breakage rules keep it, with the cookie names kept for a report.
 const recordWith = (at, names) => ({
   at, standDown: { lastEnd: null, cool: { R1: null, R2: null } }, banners: { lastEnd: at - WEEK, cool: { R3: null, R4: null } }, names,
 });
 
-// The site's row in the Customize view's Paused sites.
-const pausedRow = (page, site) => page.locator('.cust-paused-item', {
-  has: page.locator('.cust-domain-name', { hasText: new RegExp(`^${site.replace(/\./g, '\\.')}$`) }),
-});
+// The site's row in Sites.
+const pausedRow = (page, site) => page.locator(`#sitesList > li[data-site="${site}"]`);
 
 // A page of the site sets the tracker _fbp, as its own scripts would; resolves once Cookie
 // Jar has deleted it, failing after 10 s.
@@ -834,7 +856,7 @@ async function trackerGoes(t, site) {
   await page.waitForFunction(() => !document.cookie.split('; ').some((c) => c.startsWith('_fbp=')), null, { polling: 100, timeout: 10000 });
 }
 
-test('paused-list: a site paused by the person and one paused automatically show their reason, source and expiry; Resume on each removes it, and a tracker set there afterwards goes within 10 s', { timeout: 90000 }, async (t) => {
+test('sites-list: a site paused by the person and one paused automatically show why, with their end and buttons, in one row each with their rules; Resume on each ends its pause, and a tracker set there afterwards goes within 10 s', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([resume(['mine.test', 'auto.test', 'again.test']), removeSync('customRules')]));
   const now = Date.now();
   const until = now + WEEK;
@@ -847,62 +869,58 @@ test('paused-list: a site paused by the person and one paused automatically show
     breakage: { 'again.test': recordWith(now, ['<b>x</b>', '_fbp']) },
   });
   await writeSync({ customRules: { domains: [{ domain: 'mine.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
+  const page = await openSites(t);
   const mine = pausedRow(page, 'mine.test');
   const auto = pausedRow(page, 'auto.test');
   const again = pausedRow(page, 'again.test');
   await Promise.all([mine.waitFor(), auto.waitFor(), again.waitFor()]);
 
-  // The reason, who paused it, and its end: none for the person's own, the day and time for
-  // the automatic one, and "breaks repeatedly" for a repeat, with the names kept for a report.
-  const end = await page.evaluate((u) => CookieJarStatus.clock(u, Date.now()), until);
-  assert.deepEqual(await mine.locator('.cust-paused-reason').allTextContents(), ['You Paused on mine.test']);
-  assert.deepEqual(await auto.locator('.cust-paused-reason').allTextContents(),
-    [`Automatic This site broke while Cookie Jar was on: page reloaded repeatedly · until ${end}`]);
-  assert.deepEqual(await again.locator('.cust-paused-reason').allTextContents(),
-    ['Automatic Banner handling off here: banner kept returning · breaks repeatedly']);
-  assert.equal(await again.locator('.cust-domain-hint').textContent(), 'Cookie names kept for a report: <b>x</b>, _fbp');
-  assert.equal(await again.locator('b').count(), 0, 'a stored name shows as text');
-  assert.deepEqual(await mine.locator('button').allTextContents(), ['Resume']);
-  assert.deepEqual(await again.locator('button').allTextContents(), ['Resume', 'Copy report']);
-  // The per-site rule of the paused site is not applied while it is paused (G8).
-  const rule = page.locator('.cust-domain-item', { hasText: 'mine.test' });
-  assert.equal(await rule.locator('.cust-domain-paused').textContent(), 'not applied while paused');
-
+  // Why, with the end of the automatic pause and "breaks repeatedly" for a repeat, the names
+  // kept for a report, and the per-site rule of the paused site waiting while it is paused (G8).
+  const why = (row) => row.locator('.why .text').allTextContents();
+  const end = await page.evaluate((u) => CookieJarSitesModel.until(u, Date.now()), until);
+  assert.deepEqual(await why(mine), ['Paused by you. Cookie Jar does nothing here until you resume.', 'Every kind: as on every site.', 'The rules wait while the site is paused.']);
+  assert.deepEqual(await why(auto), [`Paused automatically until ${end}: it kept reloading right after Cookie Jar acted.`]);
+  assert.deepEqual(await why(again), ['Banner handling off automatically: its banner kept coming back.', 'Cookie names kept for a report: <b>x</b>, _fbp']);
+  assert.equal(await again.locator('.mark').textContent(), 'breaks repeatedly');
+  assert.equal(await again.locator('.why[data-key="names"] .text').evaluate((el) => el.childElementCount), 0, 'a stored name shows as text');
+  assert.equal(await mine.locator('.why[data-key="you"] .lead').textContent(), 'Paused by you');
+  assert.deepEqual(await mine.locator('.site-buttons button').allTextContents(), ['Resume', 'Edit rules', 'Remove']);
+  assert.deepEqual(await again.locator('.site-buttons button').allTextContents(), ['Resume', 'Copy report']);
+  assert.deepEqual(await page.locator('#sitesTabs button').allTextContents(), ['All 3', 'Paused 3', 'With rules 1', 'Banners left to you 0']);
   await mine.getByRole('button', { name: 'Resume' }).click();
-  await mine.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li[data-site="mine.test"] .why').length === 1, 'the rules stay; the pause and the wait go');
   await auto.getByRole('button', { name: 'Resume' }).click();
   await auto.waitFor({ state: 'detached' });
   assert.equal((await pausedSites()).includes('mine.test'), false, 'the person\'s pause is gone');
   assert.equal((await readLocal('autoPauses'))['auto.test'], undefined, 'the automatic pause is gone');
-  await rule.locator('.cust-domain-paused').waitFor({ state: 'detached' });
   await trackerGoes(t, 'mine.test');
   await trackerGoes(t, 'auto.test');
 });
 
-test('paused-list: a read that changes nothing redraws nothing; a redraw keeps keyboard focus on the same site\'s same button, or puts it on the list\'s heading', { timeout: 90000 }, async (t) => {
+test('sites-focus: a read that changes nothing redraws nothing; a redraw keeps keyboard focus on the same site\'s same button, or puts it on the list\'s heading', { timeout: 90000 }, async (t) => {
   t.after(() => Promise.all([resume(['focus-a.test', 'focus-b.test', 'focus-c.test']), removeSync('customRules')]));
   await pause(['focus-b.test']);
   await writeSync({ customRules: { domains: [{ domain: 'focus-c.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
-  const page = await openRules(t);
+  const page = await openSites(t);
   const b = pausedRow(page, 'focus-b.test');
   await b.waitFor();
-  const rule = page.locator('.cust-domain-item', { hasText: 'focus-c.test' });
+  const rule = pausedRow(page, 'focus-c.test');
   await rule.waitFor();
   // Where focus is: a button's site and label, or an element's id.
   const focused = () => page.evaluate(() => {
     const el = document.activeElement;
     if (el?.tagName !== 'BUTTON') return el?.id || el?.tagName;
-    return [el.closest('.cust-paused-item, .cust-domain-item')?.querySelector('.cust-domain-name')?.textContent, el.textContent];
+    return [el.closest('.site-row')?.querySelector('.site')?.textContent, el.textContent];
   });
 
   // Reads that change nothing, as a call's writes to session storage bring every 20 s
-  // (renderPaused is what the page runs for each): the button keeps focus, and stays the
-  // same element.
+  // (FullPageSites.render is what the page runs for each): the button keeps focus, and stays
+  // the same element.
   const resumeB = b.getByRole('button', { name: 'Resume' });
   await resumeB.focus();
   const element = await resumeB.elementHandle();
-  for (let i = 0; i < 3; i++) await page.evaluate(() => renderPaused());
+  for (let i = 0; i < 3; i++) await page.evaluate(() => FullPageSites.render());
   assert.equal(await page.evaluate((el) => el.isConnected && document.activeElement === el, element), true, 'nothing redrawn, focus kept');
 
   // The list changes (a site paused elsewhere): focus is on the same site's same button.
@@ -911,18 +929,214 @@ test('paused-list: a read that changes nothing redraws nothing; a redraw keeps k
   await page.waitForFunction((el) => !el.isConnected, element);
   assert.deepEqual(await focused(), ['focus-b.test', 'Resume']);
 
-  // A per-site rule's ×, while its site is paused and the rule redrawn.
-  await rule.getByRole('button', { name: '×' }).focus();
+  // A per-site rule's Remove, while its site is paused and the row redrawn.
+  await rule.getByRole('button', { name: 'Remove' }).focus();
   await pause(['focus-c.test']);
-  await rule.locator('.cust-domain-paused').waitFor();
-  await pausedRow(page, 'focus-c.test').waitFor();
-  assert.deepEqual(await focused(), ['focus-c.test', '×']);
+  await rule.locator('.why[data-key="waits"]').waitFor();
+  assert.deepEqual(await focused(), ['focus-c.test', 'Remove']);
 
   // The button's site leaves the list: focus goes to the list's heading.
   await resumeB.focus();
   await page.keyboard.press('Enter');
   await b.waitFor({ state: 'detached' });
-  await page.waitForFunction(() => document.activeElement?.id === 'custPausedHeading');
+  await page.waitForFunction(() => document.activeElement?.id === 'heading-sites');
+});
+
+test('sites-add-and-edit: + Add a site stores it and opens its rules; each choice saves at once; Done closes; Remove takes the rule away', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await removeSync('customRules');
+  const page = await openSites(t);
+  await page.click('#sitesAdd');
+  await page.fill('#sitesAddInput', 'https://www.Example.com/path');
+  await page.click('#sitesAddConfirm');
+  await until('the site is stored', async () => (await readSync('customRules'))?.domains?.length === 1);
+  assert.deepEqual((await readSync('customRules')).domains, [{ domain: 'example.com', overrides: {} }]);
+  const row = page.locator('#sitesList > li[data-site="example.com"]');
+  const choice = (kind, c) => row.locator(`.kind-choice[data-kind="${kind}"] button[data-action="${kind}:${c}"]`);
+  assert.equal(await choice('analytics', 'inherit').getAttribute('aria-pressed'), 'true');
+  await choice('analytics', 'allow').click();
+  await until('analytics is allowed', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);
+  assert.equal(await row.locator('.kind-choice[data-kind="analytics"] .saved').textContent(), 'Saved');
+  await choice('functional', 'delete').click();
+  await choice('analytics', 'inherit').click();
+  await until('only functional is set', async () => JSON.stringify((await readSync('customRules')).domains[0].overrides) === '{"functional":false}');
+  assert.deepEqual(await row.locator('.tag.block').allTextContents(), ['Functional deleted']);
+  await row.getByRole('button', { name: 'Done' }).click();
+  assert.equal(await row.locator('.site-edit').count(), 0);
+  await row.getByRole('button', { name: 'Remove' }).click();
+  await until('the rule is gone', async () => (await readSync('customRules')).domains.length === 0);
+});
+
+test('sites-edit-not-saved: a choice that cannot be stored says so beside it and goes back', { timeout: 60000 }, async (t) => {
+  t.after(() => removeSync('customRules'));
+  await writeSync({ customRules: { domains: [{ domain: 'nosave.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openSites(t);
+  const row = page.locator('#sitesList > li[data-site="nosave.example"]');
+  await row.getByRole('button', { name: 'Edit rules' }).click();
+  await failWrites(page);
+  await row.locator('button[data-action="analytics:allow"]').click();
+  await page.waitForFunction((text) => document.querySelector('#sitesList > li[data-site="nosave.example"] .kind-choice[data-kind="analytics"] .saved').textContent === text, NOT_SAVED);
+  assert.deepEqual(await row.locator('.kind-choice[data-kind="analytics"] button[aria-pressed="true"]').allTextContents(), ['As everywhere']);
+});
+
+test('sites-find-and-tabs: with 40 paused sites and one with rules, the list scrolls inside the card while Find and the tabs stay put, a tab narrows the list, Find filters, and the tab counts narrow', { timeout: 90000 }, async (t) => {
+  const sites = Array.from({ length: 40 }, (_, i) => `site-${i}.test`);
+  t.after(() => Promise.all([resume(sites), removeSync('customRules')]));
+  await pause(sites);
+  await writeSync({ customRules: { domains: [{ domain: 'rules-only.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openSites(t);
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 41);
+  const tops = () => page.evaluate(() => ['sitesFind', 'sitesTabs'].map((id) => document.getElementById(id).getBoundingClientRect().top));
+  const before = await tops();
+  assert.equal(await page.locator('#card-sites .card-scroll').evaluate((el) => el.scrollHeight > el.clientHeight), true);
+  await page.locator('#card-sites .card-scroll').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  assert.deepEqual(await tops(), before, 'Find and the tabs stay put');
+  await page.click('#sitesTabs [data-tab="rules"]');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 1);
+  assert.deepEqual([await page.getAttribute('#sitesList > li', 'data-site'), await page.getAttribute('#sitesTabs [data-tab="rules"]', 'aria-pressed')], ['rules-only.test', 'true']);
+  await page.click('#sitesTabs [data-tab="paused"]');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 40);
+  assert.equal(await page.locator('#sitesList > li[data-site="rules-only.test"]').count(), 0);
+  await page.click('#sitesTabs [data-tab="all"]');
+  await page.fill('#sitesFind', 'site-1');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 11);
+  assert.deepEqual(await page.locator('#sitesTabs button').allTextContents(), ['All 11', 'Paused 11', 'With rules 0', 'Banners left to you 0']);
+  await page.fill('#sitesFind', 'nothing-here');
+  assert.equal(await page.textContent('#sitesNoMatch'), 'No sites match.');
+  assert.equal(await page.locator('#sitesEmpty').isVisible(), false);
+});
+
+test('sites-here: opened from a tab whose site is in the list, its row comes first, outlined, with "the tab you came from"', { timeout: 90000 }, async (t) => {
+  t.after(() => resume(['zz-here.test', 'aa-other.test']));
+  await pause(['aa-other.test']);
+  const { tabId } = await openWebPage(t, 'zz-here.test');
+  await asPopup({ type: 'PAUSE_SITE', tabId });
+  const page = await openFullPageFrom(t, tabId, '');
+  await page.click('#nav-sites');
+  await page.waitForFunction(() => document.querySelector('#sitesList > li')?.dataset.site === 'zz-here.test');
+  const first = page.locator('#sitesList > li').first();
+  assert.deepEqual([await first.evaluate((li) => li.classList.contains('here')), await first.locator('small').textContent()], [true, 'the tab you came from']);
+});
+
+test('sites-empty: with no site, "No sites yet" and what shows here', { timeout: 60000 }, async (t) => {
+  const page = await openSites(t);
+  await page.waitForFunction(() => !document.getElementById('sitesEmpty').hidden);
+  assert.match((await page.textContent('#sitesEmpty')).trim(), /^No sites yet/);
+});
+
+test('sites-unread: with no answer to the paused sites, Sites says so and still shows the per-site rules, which can be edited, and Add opens the new row', { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([handleAsUsual(), removeSync('customRules')]));
+  await writeSync({ customRules: { domains: [{ domain: 'unread.example', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  await ctx.sw.evaluate(() => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    CJMessages.handle = (msg, sender) => (msg?.type === 'GET_PAUSES' ? Promise.resolve(undefined) : real(msg, sender));
+  });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#sites');
+  const row = page.locator('#sitesList > li[data-site="unread.example"]');
+  await row.waitFor();
+  assert.equal(await page.textContent('#sitesError'), 'The paused sites could not be read. Try again.');
+  await row.getByRole('button', { name: 'Edit rules' }).click();
+  await row.locator('button[data-action="analytics:allow"]').click();
+  await until('analytics is allowed', async () => (await readSync('customRules')).domains[0].overrides.analytics === true);
+  await page.click('#sitesAdd');
+  await page.fill('#sitesAddInput', 'added.example');
+  await page.click('#sitesAddConfirm');
+  await page.locator('#sitesList > li[data-site="added.example"] .site-edit').waitFor();
+});
+
+test('help: in two columns, the questions open one at a time and say what leaves the browser; one card per kind says what it is and whether it is kept; Contact us opens the form in a dialog; GitHub and the legal pages are linked', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  // The mockup's two columns: Questions on the left; Kinds of cookie, then Get in touch, on the right.
+  assert.equal(await page.evaluate(() => {
+    const [q, k, c] = ['part-questions', 'part-kinds', 'part-contact'].map((id) => document.getElementById(id).getBoundingClientRect());
+    return k.left >= q.right && Math.abs(c.left - k.left) < 1 && c.top >= k.bottom;
+  }), true, 'two columns');
+  assert.deepEqual(await page.locator('#part-questions summary').allTextContents(), ['A site looks broken. What do I do?', 'Why are some cookies kept?',
+    'Why did Cookie Jar pause a site by itself?', 'Does anything leave my browser?', 'What happens during a call or full screen?']);
+  const open = () => page.locator('#part-questions details').evaluateAll((els) => els.map((el) => el.open));
+  await page.click('#part-questions details:nth-of-type(1) summary');
+  await page.click('#part-questions details:nth-of-type(2) summary');
+  assert.deepEqual(await open(), [false, true, false, false, false]);
+  await page.click('#part-questions details:nth-of-type(4) summary');
+  assert.equal(await page.textContent('#part-questions details:nth-of-type(4) p'),
+    "Cookie Jar sends nothing on its own. Your settings, rules and paused sites, and the sites where you answer banners yourself, are kept in Chrome's sync storage: with Chrome sync on, Chrome copies them to your Google account and your other devices. Everything else, statistics and history included, stays in this browser. Beyond that, only a message you send with Contact us, or a report you open on GitHub, leaves it.");
+  assert.deepEqual(await page.locator('#part-kinds .kind-card').evaluateAll((els) => els.map((el) => [el.querySelector('h3').textContent, el.querySelector('p').textContent, el.querySelector('.kind-default').textContent])),
+    [['Necessary', 'Sign-in and security.', 'Always kept'], ['Session', 'Gone when you close the browser.', 'Always kept'], ['Authentication', 'Keeps you signed in.', 'Always kept'],
+      ['Tracking', 'Follows you across sites.', 'Deleted by default'], ['Advertising', 'Picks and measures ads.', 'Deleted by default'], ['Analytics', 'How people use a site.', 'Deleted by default'],
+      ['Functional', 'Your choices on a site.', 'Kept by default'], ['Third-party', 'Set by a site other than the one you are on.', 'Kept by default'], ['Unknown', 'Purpose not recognised.', 'Kept by default']]);
+  await page.click('#helpContact');
+  await page.waitForFunction(() => document.getElementById('contactDialog').matches(':modal'));
+  assert.equal(await page.locator('#contactDialog #recaptchaCheck').count(), 1);
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('contactDialog').open && document.activeElement?.id === 'helpContact');
+  assert.match(await page.getAttribute('#helpGitHub', 'href'), /^https:\/\/github\.com\/[^/]+\/cookie-jar$/);
+  // Help's own links to the legal pages (the list's foot is hidden in a narrow window).
+  await page.click('#part-contact a[href="#terms"]');
+  await page.waitForFunction(() => !document.getElementById('section-terms').hidden);
+  await page.click('#nav-help');
+  await page.click('#part-contact a[href="#privacy"]');
+  await page.waitForFunction(() => !document.getElementById('section-privacy').hidden);
+  await page.click('#card-privacy a.legal-link');
+  await page.waitForFunction(() => document.getElementById('contactDialog').open);
+  // #help/kinds scrolls Kinds as near the top of the card as it can go: to the top, or to the
+  // card's end when the card cannot scroll that far (in two columns Kinds starts at the grid's
+  // top, beside Questions).
+  const kinds = await openExtensionPage(t, 'fullpage/fullpage.html#help/kinds');
+  await kinds.waitForFunction(() => {
+    const scroller = document.querySelector('#card-help .card-scroll');
+    return Math.abs(document.getElementById('part-kinds').getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 4
+      || scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+  });
+});
+
+test('help-report-no-draft: "Send privately" with no draft kept opens the contact form empty on Help, but not once Help has been left', { timeout: 60000 }, async (t) => {
+  t.after(handleAsUsual);
+  // No draft: the worker has none (none was kept, or it was taken before a reload).
+  await ctx.sw.evaluate(() => CJReport.takeDraft());
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html?panel=contact&report=1');
+  await page.waitForFunction(() => document.getElementById('contactDialog').open);
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('cfSubject').value, document.getElementById('cfMessage').value]), ['', '']);
+  assert.equal(await page.evaluate(() => !document.getElementById('section-help').hidden), true);
+  // The worker answers late; the person has gone to Home by then.
+  await ctx.sw.evaluate(() => {
+    self.__realHandle = self.__realHandle || CJMessages.handle;
+    const real = self.__realHandle;
+    CJMessages.handle = (msg, sender) => (msg?.type === 'TAKE_REPORT_DRAFT' ? new Promise((resolve) => setTimeout(() => resolve(real(msg, sender)), 1500)) : real(msg, sender));
+  });
+  const late = await openExtensionPage(t, 'fullpage/fullpage.html?panel=contact&report=1');
+  await late.click('#nav-home');
+  await sleep(2500);
+  assert.equal(await late.evaluate(() => document.getElementById('contactDialog').open), false, 'not opened over Home');
+});
+
+test('help-contact-missing: Send with a field empty or the robot box unticked says what is missing beside Send and focuses the first of it; the next Send clears it', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  // Nothing goes out in this test: the form's send is answered in the page.
+  await page.route('https://formspree.io/**', (route) => route.fulfill({ status: 200, body: '{}', contentType: 'application/json' }));
+  await page.evaluate(() => { window.fetch = async () => new Response('{}', { status: 200 }); });
+  await page.click('#helpContact');
+  await page.waitForFunction(() => document.getElementById('contactDialog').open);
+  const MISSING = 'Fill in every field and tick "I\'m not a robot" first.';
+  await page.click('#contactSubmit');
+  assert.deepEqual(await page.evaluate(() => [document.getElementById('contactMissing').textContent, document.getElementById('contactMissing').hidden,
+    document.getElementById('contactMissing').getAttribute('role'), document.activeElement.id]), [MISSING, false, 'alert', 'cfName']);
+  await page.fill('#cfName', 'A');
+  await page.fill('#cfEmail', 'a@example.com');
+  await page.fill('#cfSubject', 'Hello');
+  await page.fill('#cfMessage', 'Hi');
+  await page.click('#contactSubmit');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'recaptchaCheck', 'the robot box, the first missing');
+  await page.click('#recaptchaCheck');
+  await page.click('#contactSubmit');
+  assert.equal(await page.locator('#contactMissing').isHidden(), true);
+});
+
+test('help-kept-answer: "Why are some cookies kept?" names the kinds Settings lets you choose, and the ones kept unless an extra rule deletes them', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  assert.equal(await page.textContent('#part-questions details:nth-of-type(2) p'),
+    'Cookies that keep you signed in, keep a site secure or remember your choices are kept, so sites keep working. Necessary, session and sign-in cookies are always kept. Settings > Cookie kinds lets you choose tracking, advertising, analytics and functional cookies; third-party and unknown cookies are kept unless an extra rule deletes them.');
 });
 
 test('forget-history: Forget asks first and says what it cleared and kept; all stats, diagnostics and automatic pauses are gone, and the person\'s own pause remains', { timeout: 90000 }, async (t) => {
@@ -942,26 +1156,33 @@ test('forget-history: Forget asks first and says what it cleared and kept; all s
   const now = Date.now();
   await writeLocal({ autoPauses: { 'forgot.test': { standDown: { reason: 'auto-reloads', since: now, until: now + WEEK } } } });
   await pause(['kept.test']);
-  const page = await openRules(t);
+  const page = await openSites(t);
   await Promise.all([pausedRow(page, 'forgot.test').waitFor(), pausedRow(page, 'kept.test').waitFor()]);
+  await page.click('#nav-settings');
   // The result's live region is rendered while empty, so that what it then says is announced.
   assert.deepEqual(await page.evaluate(() => {
-    const el = document.getElementById('custForgetStatus');
+    const el = document.getElementById('fpForgetStatus');
     return [el.textContent, el.getAttribute('role'), getComputedStyle(el).display];
   }), ['', 'status', 'block'], 'the empty status is rendered');
 
-  const asked = new Promise((resolve) => {
-    page.once('dialog', async (dialog) => {
-      resolve(dialog.message());
-      await dialog.accept();
-    });
-  });
-  await page.click('#custForget');
-  assert.equal(await asked, "Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.");
-  const status = page.locator('#custForgetStatus');
-  await page.waitForFunction(() => document.getElementById('custForgetStatus').textContent !== '');
+  await page.click('#fpForget');
+  assert.equal(await page.textContent('#askText'), "Forget Cookie Jar's history? Its statistics, diagnostics, automatic pauses and answered-banner records are cleared. Your paused sites, your rules and the sites where you answer banners yourself are kept.");
+  assert.deepEqual(await page.locator('#askButtons button').allTextContents(), ['Forget', 'Cancel']);
+  // Escape first: it forgets nothing.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !document.getElementById('askSheet').open);
+  await sleep(300);
+  assert.ok((await readLocal('stats')).today.bySite['forgot.test'], 'Escape forgets nothing: the stats stay');
+  assert.ok((await readLocal('autoPauses'))['forgot.test'], 'Escape forgets nothing: the automatic pause stays');
+  assert.equal(await page.textContent('#fpForgetStatus'), '', 'Escape forgets nothing');
+
+  await page.click('#fpForget');
+  await page.click('#askButtons button:has-text("Forget")');
+  const status = page.locator('#fpForgetStatus');
+  await page.waitForFunction(() => document.getElementById('fpForgetStatus').textContent !== '');
   assert.equal(await status.textContent(),
     'Cleared statistics, diagnostics, automatic pauses and answered-banner records. Kept your paused sites, your rules and the sites where you answer banners yourself.');
+  await page.click('#nav-sites');
   await pausedRow(page, 'forgot.test').waitFor({ state: 'detached' });
   assert.equal(await pausedRow(page, 'kept.test').count(), 1, 'the person\'s pause still shows');
 
@@ -992,24 +1213,12 @@ const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
 
 // The full page as More opens it: from the tab, at This site.
 const openSiteView = (t, fromTabId) => openFullPageFrom(t, fromTabId, '&panel=site');
-// A message from the popup, handled in the worker.
-const asPopup = (msg) => ctx.sw.evaluate((m) => CJMessages.handle(m, { url: chrome.runtime.getURL('popup/popup.html') }), msg);
 // The preferences in force, with over in place of their own fields.
 const setPrefs = (over) => ctx.sw.evaluate(async (o) => {
   const { preferences } = await chrome.storage.sync.get('preferences');
   await chrome.storage.sync.set({ preferences: { ...CookiePrefs.mergePrefs(preferences), ...o } });
 }, over);
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-
-// path on host in a new tab, once content.js has reported its top document.
-async function openWebPage(t, host, path = '/plain.html') {
-  const page = await ctx.context.newPage();
-  t.after(() => page.close());
-  await page.goto(server.url(host, path));
-  const tabId = await tabIdOf(ctx.sw, page);
-  await waitForState(ctx.sw, tabId, (tab) => tab.docs[tab.topDocumentId]?.contentReady === true);
-  return { page, tabId };
-}
 
 // The regular store's automatic pauses, by site and kind, as the worker reads them.
 const autoPausesOf = () => ctx.sw.evaluate(() => CJBreakage.autoPauses(false));
@@ -1125,8 +1334,8 @@ test('fullpage-site-shows: opened from a tab, This site is Home\'s first card, w
   });
   // Home's first card, shown, with focus on its heading.
   assert.deepEqual(await page.evaluate(() => ({
-    first: document.querySelector('.info-column').firstElementChild.id,
-    home: !document.querySelector('.main-wrapper').classList.contains('fp-hidden'),
+    first: document.querySelector('#card-home .home-grid').firstElementChild.id,
+    home: !document.getElementById('section-home').hidden,
     shown: document.getElementById('siteCard').getClientRects().length > 0,
     focused: document.activeElement.id,
   })), { first: 'siteCard', home: true, shown: true, focused: 'siteHeading' });
@@ -1349,18 +1558,100 @@ test('fullpage-site-states: a closed tab, an incognito tab and a page off the we
     'of the tab, only incognito is read');
 });
 
-test('fullpage-site-none: the full page opened with no from shows no This site card', { timeout: 60000 }, async (t) => {
+test('home-no-tab: opened with no tab, Home has no This site box and no Back; Today and On every site take its space; the old cookie lessons are gone', { timeout: 60000 }, async (t) => {
   t.after(handleAsUsual);
   await watchSiteStatus();
   const page = await openExtensionPage(t, 'fullpage/fullpage.html');
   await sleep(500);
-  assert.equal(await page.locator('#siteCard').isVisible(), false);
+  assert.deepEqual([await page.locator('#siteCard').isVisible(), await page.locator('#btnBack').isVisible()], [false, false]);
   assert.deepEqual(await statusAsks(), [], 'it asks about no tab');
-  // Home is as it was: its first card shown is the intro, 24 px from the top.
-  assert.deepEqual(await page.evaluate(() => {
-    const first = [...document.querySelectorAll('.info-column > .info-card')].find((el) => el.getClientRects().length);
-    return [first.querySelector('.card-title').textContent, getComputedStyle(first).marginTop];
-  }), ['Tailor your cookies!', '24px']);
+  assert.deepEqual([await page.locator('#homeToday').isVisible(), await page.locator('#homeEvery').isVisible()], [true, true]);
+  const text = await page.textContent('#card-home');
+  assert.ok(!text.includes('Tailor your cookies!') && !text.includes('Safe vs. Unsafe Cookies'));
+});
+
+test('home-welcome: the welcome shows on the first visit only: it is stored as shown when it appears and stays until Got it, which hides it; a reload without Got it does not show it again', { timeout: 60000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } })));
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.locator('#welcome').waitFor();
+  assert.equal(await page.textContent('#welcome b'), 'Welcome to Cookie Jar.');
+  await until('the welcome is stored as shown', async () => (await readLocal('notices'))?.welcome === 'shown');
+  assert.equal((await readLocal('notices')).firstOpen, 'shown', "the popup's notice is kept");
+  assert.equal(await page.locator('#welcome').isVisible(), true, 'it stays on this page until Got it');
+  await page.reload();
+  await sleep(500);
+  assert.equal(await page.locator('#welcome').isVisible(), false, 'a later visit does not show it, though Got it was not pressed');
+  // A first visit again: Got it hides it and puts focus on the heading.
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  await page.reload();
+  await page.locator('#welcome').waitFor();
+  await page.click('#welcomeDone');
+  await page.locator('#welcome').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'heading-home');
+});
+
+test('home-welcome-elsewhere: a first visit that starts in Settings stores no welcome; the welcome shows once Home does, and only then is stored as shown', { timeout: 60000 }, async (t) => {
+  t.after(() => ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown', welcome: 'shown' } })));
+  await ctx.sw.evaluate(() => chrome.storage.local.set({ notices: { firstOpen: 'shown' } }));
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings');
+  await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+  await sleep(800);
+  assert.equal((await readLocal('notices')).welcome, undefined, 'not seen in Settings');
+  await page.click('#nav-home');
+  await page.locator('#welcome').waitFor();
+  await until('the welcome is stored as shown', async () => (await readLocal('notices'))?.welcome === 'shown');
+  assert.equal((await readLocal('notices')).firstOpen, 'shown');
+});
+
+test("home-boxes: Today's counts, read again when the page is shown again; the three switches' states; how many sites are treated differently; the links to Sites and Statistics", { timeout: 60000 }, async (t) => {
+  t.after(() => Promise.all([resetPrefs(), removeSync('customRules'), resume(['treated.test'])]));
+  await resetPrefs();
+  await ctx.sw.evaluate(() => {
+    const now = Date.now();
+    const d = new Date(now);
+    let s = CookieJarStats.addAll(CookieJarStats.empty(new Date(d.getFullYear(), d.getMonth(), d.getDate() - 3, 12).getTime()),
+      Array.from({ length: 347 }, () => ({ category: 'tracking' })), new Date(d.getFullYear(), d.getMonth(), d.getDate() - 3, 12).getTime());
+    for (const [site, n] of [['a.example', 40], ['b.example', 20], ['c.example', 5]]) s = CookieJarStats.addAll(s, Array.from({ length: n }, () => ({ category: 'tracking', site })), now);
+    return chrome.storage.local.set({ stats: s });
+  });
+  await pause(['treated.test']);
+  await writeSync({ customRules: { domains: [{ domain: 'rules.test', overrides: {} }], maxAgeDays: null, blockedPatterns: [] } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  await page.waitForFunction(() => document.getElementById('homeTreated').textContent === '2 sites treated differently');
+  assert.deepEqual([await page.textContent('#homeBlocked'), await page.textContent('#homeSitesToday'), await page.textContent('#homeWeek')],
+    ['65 cookies blocked', '3 sites today', '412 in the last 7 days']);
+  // Review Focus 1: coming back to the page shows what is stored now.
+  await ctx.sw.evaluate(async () => {
+    const { stats } = await chrome.storage.local.get('stats');
+    await chrome.storage.local.set({ stats: CookieJarStats.addAll(stats, Array.from({ length: 5 }, () => ({ category: 'tracking', site: 'd.example' })), Date.now()) });
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => ['homeBlocked', 'homeSitesToday', 'homeWeek'].map((id) => document.getElementById(id).textContent).join('|') === '70 cookies blocked|4 sites today|417 in the last 7 days');
+  assert.deepEqual(await page.locator('#homeEvery .sw-row .st').allTextContents(), ['On', 'On', 'On']);
+  await setPrefs({ autoApply: false });
+  await page.waitForFunction(() => document.querySelectorAll('#homeEvery .sw-row .note:not([hidden])').length === 2);
+  await page.click('#homeTreated');
+  assert.equal(new URL(page.url()).hash, '#sites');
+  await page.click('#nav-home');
+  await page.getByRole('link', { name: 'See Statistics' }).click();
+  await page.waitForFunction(() => !document.getElementById('section-statistics').hidden);
+  assert.match(new URL(page.url()).hash, /^#statistics/);
+});
+
+test("home-mixed: a switch whose kinds disagree says Mixed in a neutral chip, neither On's green nor Off's", { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  const defaults = await defaultPrefs();
+  await writeSync({ preferences: { ...defaults, mode: 'advanced', categories: { ...defaults.categories, analytics: true } } });
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html');
+  const chip = page.locator('#homeEvery .sw-row[data-row="trackers"] .st');
+  await page.waitForFunction(() => document.querySelector('#homeEvery .sw-row[data-row="trackers"] .st').textContent === 'Mixed');
+  const look = (el) => { const s = getComputedStyle(el); return [s.backgroundColor, s.color]; };
+  const on = await page.locator('#homeEvery .sw-row[data-row="banners"] .st').evaluate(look);
+  const [mixed, classes] = await Promise.all([chip.evaluate(look), chip.evaluate((el) => [...el.classList])]);
+  assert.deepEqual(classes, ['st', 'mixed']);
+  assert.notDeepEqual(mixed, on, 'not the On green');
+  assert.notEqual(mixed[0], 'rgb(236, 201, 189)', "not Off's red");
 });
 
 // The tab's top frame reports a call, as content.js's LIVE_STATE does; it lasts 30 s with no

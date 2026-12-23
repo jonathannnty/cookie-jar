@@ -6,7 +6,7 @@
 // has (send, tabId, status, save, ask).
 const CookieJarActions = (() => {
   // What an action resolves to when it did its work and says nothing more: the caller shows
-  // no toast (Choose again asks its own question; Keep paused, the popup's, writes nothing).
+  // no toast (Choose again asks its own question).
   const QUIET = 'quiet';
 
   // send(msg): resolves with the worker's reply, or undefined when the worker does not

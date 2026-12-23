@@ -37,8 +37,8 @@ const CookieJarSettingsFile = (() => {
     return `“${text.length > 60 ? `${text.slice(0, 59)}…` : text}”`;
   }
 
-  // The preferences a person sets in Options, the value each may take, and how a preview
-  // names it. Only these are read from a file; every other preference keeps its default.
+  // The preferences a person sets in the full page's Settings (and the popup's switches),
+  // the value each may take, and how a preview names it. Only these are read from a file; every other preference keeps its default.
   const isBoolean = (value) => typeof value === 'boolean';
   const PREFERENCES = [
     { group: null, key: 'mode', label: 'Mode', valid: (v) => v === 'simple' || v === 'advanced', show: (v) => (v === 'advanced' ? 'Advanced' : 'Simple') },
@@ -54,7 +54,7 @@ const CookieJarSettingsFile = (() => {
   ];
   const valueOf = (prefs, { group, key }) => (group ? own(own(prefs, group), key) : own(prefs, key));
 
-  // The defaults, with each preference the file sets as Options would store it.
+  // The defaults, with each preference the file sets as Settings would store it.
   function readPreferences(raw) {
     const prefs = CookiePrefs.mergePrefs(null);
     for (const field of PREFERENCES) {

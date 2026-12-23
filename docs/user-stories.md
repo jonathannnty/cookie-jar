@@ -764,7 +764,7 @@ the recommended option.
 - **Who:** Priya, after refreshing a live score page quickly three times.
 - **Wants:** Cookie Jar back on, with one click.
 - **Must:** the popup on that site says "This site broke while Cookie Jar was on: page reloaded repeatedly", with
-  "Keep paused" and "Turn back on" (F6). Turning it back on stops only the rule that fired from pausing that site again
+  "Turn back on" (F6). Turning it back on stops only the rule that fired from pausing that site again
   for 7 days. The other rules still work: a redirect loop (B10) can still pause the site, and on a covered page (E6)
   the engine's styles are still removed.
 - **Check:** unit `breakage`: after a manual resume from a reload pause, three more reloads give no pause, a redirect
@@ -778,13 +778,13 @@ the recommended option.
   - An automatic pause ends only at the site's next top-level navigation after it expires, never inside a tab that is
     already open.
   - After a reload or redirect-loop pause (F2, B10), the popup says "This site broke while Cookie Jar was on", with
-    "Keep paused" as the main button and "Turn back on" second.
+    "Turn back on" as its one button. The site stays paused with no click.
   - Strikes count per kind: the stand-down rules (reloads F2, redirect loops B10) together, and the banner rules
     (banner loop E4, covered or locked page E6 and D2) together. Only one silent automatic pause per site and kind per
     30 days.
   - When the same kind trips again within 30 days of an automatic pause expiring, the new pause has no expiry. The
     site stays paused, or banner handling stays off, until the person turns it back on. A second stand-down pause
-    shows "This site broke while Cookie Jar was on", with "Keep paused" as the main button.
+    shows "This site broke while Cookie Jar was on", with "Turn back on" as its one button.
   - The full page marks the site "breaks repeatedly", with the cookie names ready for a report (F3).
 - **Check:** unit `breakage` with an injected clock: when a pause expires while a tab is open on the site, nothing is
   deleted there until a new top-level commit; a second trip of the same kind within 30 days gives a pause with no

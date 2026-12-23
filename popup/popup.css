@@ -178,26 +178,14 @@ body {
   overflow-y: auto;
 }
 
-/* ── Status line: the top reason's row. "Something broken?" sits at its top right,
-      out of the flow; a hidden twin of it floats right at the start of the row's text,
-      so the first line keeps clear of it and the lines under it take the whole width. ── */
+/* ── Status line: the top reason's row, across the whole width ("Something broken?"
+      is on the jar's last line, beside Snooze: .popup-foot). ── */
 .status-line {
   position: relative;
-  /* Room for "Something broken?" while no row shows. */
+  /* One line's room while no row shows yet, so nothing moves when it does. */
   min-height: 16px;
-  /* The rows' own inset (.toggle-row): the dot lines up with the switches, and
-     "Something broken?" ends where the ⓘ buttons do. */
+  /* The rows' own inset (.toggle-row): the dot lines up with the switches. */
   padding: 0 16px;
-}
-.status-line #btnBroken { position: absolute; top: 0; right: 16px; }
-.status-broken-space {
-  float: right;
-  margin-left: 8px;
-  visibility: hidden;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 16px;
-  white-space: nowrap;
 }
 .status-row {
   display: flex;
@@ -249,9 +237,27 @@ body {
   filter: url('#hd');
 }
 .status-action:hover { background: #E4D3B4; }
-/* A row's main action (Keep paused): the main button's colours, as .btn-save has them. */
-.status-action--main { background: var(--c-primary); color: #fff; }
-.status-action--main:hover { background: #7B4B1F; }
+/* On the status line and its notes (Resume, Choose again on this site, Resume now, Turn
+   back on) a button reads as a clickable word, bold and underlined, with no fill or
+   outline; it stays a <button>, with the focus ring below. The sheets' buttons keep the
+   pill. */
+.status-line .status-action,
+.status-notes .status-action {
+  margin: 2px 8px 0 0;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-weight: 700;
+  color: var(--c-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.status-line .status-action::after,
+.status-notes .status-action::after { content: none; }
+.status-line .status-action:hover,
+.status-notes .status-action:hover { background: none; color: var(--c-fg); }
+/* A little room between a note's last word and its button. */
+.status-note .status-action { margin-left: 4px; }
 /* Focus shows on every control a keyboard reaches (G5). */
 .status-action:focus-visible,
 .status-link:focus-visible,
@@ -382,7 +388,23 @@ body {
   line-height: 13px;
   color: var(--c-muted);
 }
-/* "Apply automatically" is off in Options: the row changes nothing (PC21). */
+/* The note is a button that opens Settings > Automation: the note's own look, underlined as
+   a link. A button inherits no font family, and sits stretched in the flex column. */
+button.toggle-note {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-family: inherit;
+  text-align: start;
+  text-decoration: underline;
+  align-self: flex-start;
+  cursor: pointer;
+}
+button.toggle-note:focus-visible {
+  outline: 2px solid var(--c-primary);
+  outline-offset: 2px;
+}
+/* "Apply automatically" is off in Settings: the row changes nothing (PC21). */
 .toggle-row.inactive .cookie-toggle,
 .toggle-row.inactive .toggle-label { opacity: 0.55; }
 .toggle-row.inactive .cookie-toggle { cursor: not-allowed; }
@@ -510,15 +532,28 @@ body {
   z-index: 1;
 }
 
+/* ── The jar's last line: Snooze on the left, "Something broken?" on the right, their
+      middles level. ── */
+.popup-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* 2 px less than Snooze had alone: the status's two lines can each hold a button now
+     (its text has the whole width), and the rows keep 8 px between them (popup-fit). */
+  margin-top: 4px;
+  /* The rows' own inset: Snooze lines up with the switches above it, and "Something
+     broken?" ends where the ⓘ buttons do. */
+  padding: 0 16px;
+}
+/* On the right while Snooze shows, and while a notice hides it. */
+.popup-foot #btnBroken { margin-left: auto; }
+
 /* ── Snooze: the fourth row, for every tab of this Chrome profile ── */
 .snooze-row {
   position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 6px;
-  /* The rows' own inset: the button lines up with the switches above it. */
-  padding: 0 16px;
 }
 .snooze-btn {
   position: relative;
