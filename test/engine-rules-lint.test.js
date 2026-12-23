@@ -10,9 +10,10 @@
 //      declaration (display: none, visibility: hidden, opacity: 0); and the selectors of a
 //      stylesheet rule with one, except a ::before or ::after (it hides no element).
 // A rule listed in DISABLED_CMPS never runs, so it is not flagged.
-// It also pins the enabled rules whose optOut hides but never clicks and that are not
-// marked cosmetic: Cookie Jar counts their optOut as the site's answer, so an engine update
-// that adds one must be looked at (it may hide a "consent or pay" wall and call it answered).
+// It also pins the enabled rules, not marked cosmetic, that can hide the banner with no click
+// but with an eval on the same path: Cookie Jar counts that as the site's answer (a hide with
+// neither is hidOnly, src/autoconsent/acts.js), so an engine update that adds one must be
+// looked at: its eval must answer, not only read the page.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -292,20 +293,26 @@ function flaggedRules(disabled, rules = readRules()) {
   return [...flagged].sort();
 }
 
-// Names of the enabled rules, not marked cosmetic, whose optOut hides something but never
-// clicks, wherever its steps sit (then, else, any).
-function hideOnlyRules(disabled) {
-  return readRules().filter((rule) => {
-    if (disabled.includes(rule.name) || rule.cosmetic === true) return false;
-    let hides = false;
-    let clicked = false;
-    walk(rule.optOut, (step) => {
-      if (hidesSomething(step)) hides = true;
-      if (clicks(step)) clicked = true;
-    });
-    return hides && !clicked;
-  }).map((rule) => rule.name).sort();
+// The ways steps can run, each as {hides, clicked, evals}: one for each branch of an if, each
+// alternative of an any, and an optional step that did nothing.
+function waysOf(steps = []) {
+  let ways = [{ hides: false, clicked: false, evals: false }];
+  for (const step of steps) {
+    let next;
+    if (step.if) next = [...waysOf(step.then), ...waysOf(step.else)];
+    else if (step.any) next = step.any.flatMap((one) => waysOf([one]));
+    else next = [{ hides: hidesSomething(step), clicked: clicks(step), evals: step.eval !== undefined }];
+    if (step.optional) next.push({ hides: false, clicked: false, evals: false });
+    const joined = ways.flatMap((a) => next.map((b) => ({ hides: a.hides || b.hides, clicked: a.clicked || b.clicked, evals: a.evals || b.evals })));
+    ways = [...new Map(joined.map((way) => [JSON.stringify(way), way])).values()];
+  }
+  return ways;
 }
+
+// Names of the enabled rules, not marked cosmetic, whose optOut can run a way that test accepts.
+const rulesWithAWay = (disabled, test) => readRules()
+  .filter((rule) => !disabled.includes(rule.name) && rule.cosmetic !== true && waysOf(rule.optOut).some(test))
+  .map((rule) => rule.name).sort();
 
 test('selector helpers split and strip as the lint relies on', () => {
   assert.deepEqual(splitAtDepthZero('a, b:not(c, d), e[x="1,2"]', ','), ['a', 'b:not(c, d)', 'e[x="1,2"]']);
@@ -434,14 +441,18 @@ test('a hiding declaration is display: none, visibility: hidden or opacity: 0', 
   }
 });
 
-// Cookie Jar counts an optOut as the site's answer unless the rule is marked cosmetic
-// (CJEngine's hidesOnly), so a rule that only hides must be one whose evals answer. Both
-// here do: cookie-law-info calls CLI.disableAllCookies and CLI.reject_close, Cookie
-// Information Banner calls CookieInformation.declineAllCategories. sourcepoint-top only
-// hides and unlocks scrolling, so it is disabled.
-test('the enabled rules that hide but never click, and are not marked cosmetic, are exactly the known two on 18.14.0', () => {
-  assert.deepEqual(hideOnlyRules(C.DISABLED_CMPS), ['Cookie Information Banner', 'cookie-law-info']);
-  assert.ok(hideOnlyRules([]).includes('sourcepoint-top'), 'the check sees a stylesheet hide');
+// A hide with no click counts as the site's answer only when an eval answered. All four here
+// do: cookie-law-info and islamqa.org call CLI.disableAllCookies and CLI.reject_close, Cookie
+// Information Banner calls CookieInformation.declineAllCategories, and Tealium calls
+// utag.gdpr.setConsentValue(false).
+test('the enabled rules that can hide with an eval and no click are exactly the known four on 18.14.0', () => {
+  assert.deepEqual(rulesWithAWay(C.DISABLED_CMPS, (way) => way.hides && way.evals && !way.clicked),
+    ['Cookie Information Banner', 'Tealium', 'cookie-law-info', 'islamqa.org']);
+});
+
+test('the lint sees a hide on a branch, and a stylesheet hide', () => {
+  const hideOnly = rulesWithAWay([], (way) => way.hides && !way.clicked && !way.evals);
+  for (const name of ['osano', 'cookieyes', 'webflow', 'paypal-us', 'sourcepoint-top']) assert.ok(hideOnly.includes(name), name);
 });
 
 test('with nothing disabled the lint flags exactly the known four on 18.14.0', () => {

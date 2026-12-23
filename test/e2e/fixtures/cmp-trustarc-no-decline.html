@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tool shop</title>
+<!-- A TrustArc banner with no "reject" button and a settings link that opens nothing. The
+     engine's own TrustArc code hides the banner, clicks the settings, finds nothing to
+     decline, and still reports success. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; }
+  #truste-consent-track { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tool shop</h1>
+  <p>Hammers, saws and nails.</p>
+</main>
+<div id="truste-consent-track">
+  <p>This site uses cookies.</p>
+  <button type="button" id="truste-consent-button">Accept</button>
+  <button type="button" id="truste-show-consent">Settings</button>
+</div>
+<script>
+  document.getElementById('truste-show-consent').addEventListener('click', () => { window.settingsClicked = true; });
+</script>
+</body>
+</html>

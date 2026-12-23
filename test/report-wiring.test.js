@@ -564,11 +564,10 @@ test('a report carries only what was recorded while the tab was on its site: a c
 });
 
 // F3's Must, "The site appears only while its box stays ticked": left out, nothing names it,
-// the engine's rule for the site included. A rule the engine's data limits to certain sites (a
-// URL pattern) shows as "site-specific rule", as does one with the site in its name; so does a
-// cookie name with the site in it, as "site-specific name". onetrust, a rule for every site,
-// shows as it is.
-test('with the site left out, rules limited to certain sites, and rules and cookie names with the site in them, show as site-specific', async () => {
+// the engine's rule for the site included. A rule that is no well-known consent platform's shows
+// as "unnamed rule", as does one with the site in its name; a cookie name with the site in it
+// shows as "site-specific name". onetrust shows as it is.
+test('with the site left out, rules named after a site, and cookie names with the site in them, are not named', async () => {
   const h = setup();
   const R = h.CJReport;
   // A rule the engine's data limits to certain sites, named after none of this one.
@@ -585,11 +584,11 @@ test('with the site left out, rules limited to certain sites, and rules and cook
   for (const [label, output] of [['text', left.text], ['link', link]]) {
     assert.equal(/amazon/i.test(output), false, `${label}: ${output}`);
     assert.equal(output.includes(limited), false, `${label}: ${limited}`);
-    for (const shown of ['engine site-specific rule popup-found', 'engine site-specific rule opt-out', 'engine onetrust detected', '\n_fbp\nsite-specific name']) {
+    for (const shown of ['engine unnamed rule popup-found', 'engine unnamed rule opt-out', 'engine onetrust detected', '\n_fbp\nsite-specific name']) {
       assert.ok(output.includes(shown), `${label}: ${shown} in ${output}`);
     }
   }
-  assert.equal((left.text.match(/engine site-specific rule detected/g) || []).length, 2, left.text);
+  assert.equal((left.text.match(/engine unnamed rule detected/g) || []).length, 2, left.text);
 
   // Ticked: the site is in the report, and the rules and names show as they are.
   const ticked = await h.build(1, { includeSite: true, includeNames: true });

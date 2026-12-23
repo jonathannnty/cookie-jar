@@ -535,10 +535,12 @@ siteSheet.addEventListener('close', () => {
   (more || byId('btnBroken')).focus();
 });
 
-// PAUSE_SITE for the site of tab target; the toast names the site paused.
+// PAUSE_SITE for the site of tab target; the toast names the site paused, or says that
+// Cookie Jar did not answer.
 async function pauseSite(target) {
   const reply = await bg({ type: 'PAUSE_SITE', tabId: target });
   if (reply?.site) toast(`Protection paused on ${reply.site}`);
+  else if (!reply) toast(NO_REPLY);
 }
 
 // In split view with two sites, a pause first asks which pane's site (spec 5.8).
@@ -549,6 +551,7 @@ byId('btnPause').addEventListener('click', async () => {
     if (paused) {
       const reply = await bg({ type: 'RESUME_SITE', tabId, site, incognito });
       if (reply?.ok) toast(`Protection resumed on ${site}`);
+      else toast(reply ? NOT_SAVED : NO_REPLY);
       return;
     }
     const panes = splitPanes();

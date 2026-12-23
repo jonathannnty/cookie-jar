@@ -1,0 +1,35 @@
+# Cookie Jar's "Open on GitHub" opens this form with the fields filled in: their ids are the
+# link's parameters (utils/report.js, buildUrl), and test/report-url.test.js holds them to it.
+name: Broken site
+description: A website that doesn't work properly while Cookie Jar is on.
+title: "Broken site"
+labels: ["broken-site"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This becomes a **public** issue under your GitHub account. Please check that nothing below is private.
+        The quickest way to fill this in is from Cookie Jar: open it on the site, then choose "Something broken?" and "Report this site".
+  - type: input
+    id: site
+    attributes:
+      label: Site
+      description: The website's name only, such as example.com. Leave it out if you'd rather not say.
+  - type: input
+    id: version
+    attributes:
+      label: Cookie Jar version
+      description: It's under the Cookie Jar name, at the top of its full page.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you see instead?
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Filled in by Cookie Jar. It holds no page addresses and no cookie values.
+      render: text

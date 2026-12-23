@@ -114,11 +114,11 @@ function setup({ sync = {}, local = {}, session = {}, cookies = [] } = {}) {
     // The engine finds the banner of platform cmp in the tab's document (its top one by
     // default), Cookie Jar sends optOut, and the engine reports its result: answered, it
     // then reports done (hidden only for a cosmetic rule's platform).
-    async answer(tabId, cmp, { result = true, documentId, isCosmetic = false } = {}) {
+    async answer(tabId, cmp, { result = true, documentId, isCosmetic = false, hidOnly } = {}) {
       const url = h.sender(tabId, documentId).url;
       await h.engine(tabId, { type: 'popupFound', cmp, url }, documentId);
-      await h.engine(tabId, { type: 'optOutResult', cmp, result, scheduleSelfTest: false, url }, documentId);
-      if (result) await h.engine(tabId, { type: 'autoconsentDone', cmp, isCosmetic, url }, documentId);
+      await h.engine(tabId, { type: 'optOutResult', cmp, result, scheduleSelfTest: false, url, ...(hidOnly ? { hidOnly } : {}) }, documentId);
+      if (result) await h.engine(tabId, { type: 'autoconsentDone', cmp, isCosmetic, url, ...(hidOnly ? { hidOnly } : {}) }, documentId);
     },
     status: (tabId) => h.message({ type: 'GET_SITE_STATUS', tabId }),
     // The policy's reasons for the tab's page, and for a frame at url in it.
@@ -180,6 +180,12 @@ test('an optOut that succeeded records the site as answered, with platform and d
   assert.equal(answered['hidden.test'], undefined);
   assert.deepEqual((await h.status(4)).notes, []);
   assert.deepEqual((await h.status(5)).notes, []);
+  // Nor for a rule that can click but only hid the banner here (webflow with no deny button).
+  await h.open(16, 'https://branch.test/');
+  await h.answer(16, 'webflow', { hidOnly: true });
+  assert.equal(h.local().answered['branch.test'], undefined);
+  assert.deepEqual((await h.status(16)).notes, []);
+  assert.equal((await h.bg.get('CJTabs').getTab(16)).docs[h.sender(16).documentId].engine.isCosmetic, true, 'the page checks see a hide');
   // Nor for a page still prerendering, which the person has not seen.
   await h.open(9, 'https://prerendered.test/');
   await h.message({ type: 'optOutResult', cmp: 'truyo', result: true, scheduleSelfTest: false, url: 'https://prerendered.test/' },

@@ -5,7 +5,9 @@
 // issue form's fields, 6,000 characters at most as the browser opens it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadScripts } from './helpers/load.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { loadScripts, ROOT } from './helpers/load.js';
 
 const { CookieJarReport: R, CookieJarSite: S } = loadScripts(
   ['vendor/tldts/tldts.bundle.js', 'utils/site.js', 'utils/report.js'], {}, ['CookieJarReport', 'CookieJarSite'],
@@ -225,12 +227,12 @@ test('F7: intranet, wiki.acme.internal, 10.20.30.40, [fd00::1] and nas.local nev
 });
 
 // F3's Must, "The site appears only while its box stays ticked": with the site left out,
-// nothing in the report names it. An engine rule the engine's own data limits to certain sites
-// (its run context has a URL pattern) shows as "site-specific rule", and so does one whose name
+// nothing in the report names it. An engine rule shows by name only when it is a well-known
+// consent platform's, else as "unnamed rule" (amex, burpee.com), and so does one whose name
 // has the site in it: its registrable domain or that domain's first label, whatever the case
-// and separators. A cookie name with the site in it shows as "site-specific name". A rule for
-// every site, such as onetrust, shows as it is.
-test('F1: with the site left out, amazon.com, Amazon and amazon-de never appear for amazon.com, nor a rule limited to certain sites; onetrust does', () => {
+// and separators. A cookie name with the site in it shows as "site-specific name". onetrust
+// shows as it is.
+test('F1: with the site left out, amazon.com, Amazon and amazon-de never appear for amazon.com, nor a rule named after a site; onetrust does', () => {
   const diagnostics = {
     events: [
       { kind: 'engine', platform: 'amazon.com', action: 'popup-found', at: T0 },
@@ -238,21 +240,23 @@ test('F1: with the site left out, amazon.com, Amazon and amazon-de never appear 
       { kind: 'engine', platform: 'amazon-de', action: 'opt-out', at: T0 + 2 * SEC },
       { kind: 'engine', platform: 'tumblr-com', action: 'detected', at: T0 + 3 * SEC },
       { kind: 'engine', platform: 'onetrust', action: 'popup-found', at: T0 + 4 * SEC },
+      { kind: 'engine', platform: 'amex', action: 'detected', at: T0 + 5 * SEC },
     ],
     counts: [{ at: T0, byCategory: { tracking: 3 }, byRule: { mode: 3 } }],
     names: [{ name: 'session-id-AMAZON', at: T0 }, { name: 'ad_amazon_de', at: T0 }, { name: '_fbp', at: T0 }],
   };
-  // tumblr-com stands for a rule the engine's data limits to certain sites.
-  const left = { site: 'amazon.com', includeSite: false, siteRules: ['tumblr-com'], version: '1.1.2', whatHappened: '', includeNames: true };
+  // tumblr-com and amex are named after a site other than this one's domain.
+  const left = { site: 'amazon.com', includeSite: false, version: '1.1.2', whatHappened: '', includeNames: true };
   const fields = plain(R.fieldsOf(diagnostics, left));
   assert.deepEqual([fields.title, fields.site], ['Broken site', '(not included)']);
   assert.equal(fields.diagnostics, [
     'Events (time since the first):',
-    '+0s engine site-specific rule popup-found',
-    '+1s engine site-specific rule detected',
-    '+2s engine site-specific rule opt-out',
-    '+3s engine site-specific rule detected',
+    '+0s engine unnamed rule popup-found',
+    '+1s engine unnamed rule detected',
+    '+2s engine unnamed rule opt-out',
+    '+3s engine unnamed rule detected',
     '+4s engine onetrust popup-found',
+    '+5s engine unnamed rule detected',
     'Deleted cookies in the last 10 minutes: 3',
     'by category: tracking 3',
     'by rule: mode 3',
@@ -261,7 +265,7 @@ test('F1: with the site left out, amazon.com, Amazon and amazon-de never appear 
     'site-specific name',
   ].join('\n'));
   for (const [label, output] of [['text', R.textOf(fields)], ['link', decodeURIComponent(R.buildUrl(fields))]]) {
-    assert.equal(/amazon|tumblr/i.test(output), false, `${label}: ${output}`);
+    assert.equal(/amazon|tumblr|amex/i.test(output), false, `${label}: ${output}`);
     assert.ok(output.includes('engine onetrust popup-found'), `${label}: onetrust stays`);
   }
 
@@ -280,14 +284,32 @@ test('F1: with the site left out, amazon.com, Amazon and amazon-de never appear 
     counts: [],
     names: [],
   };
-  const shopText = R.fieldsOf(shop, { ...left, site: 'my-shop.de', siteRules: [] }).diagnostics;
-  assert.equal((shopText.match(/engine site-specific rule detected/g) || []).length, 3, shopText);
+  const shopText = R.fieldsOf(shop, { ...left, site: 'my-shop.de' }).diagnostics;
+  assert.equal((shopText.match(/engine unnamed rule detected/g) || []).length, 3, shopText);
   assert.ok(shopText.includes('engine onetrust detected'), shopText);
 
-  // When the engine's rules cannot be read, no rule can be told apart: none is named.
-  const unknown = R.fieldsOf(diagnostics, { ...left, siteRules: null }).diagnostics;
-  assert.equal(/amazon|tumblr|onetrust/i.test(unknown), false, unknown);
-  assert.equal((unknown.match(/engine site-specific rule/g) || []).length, 5, unknown);
+  // A consent platform's own site: its name is left out too.
+  const own = R.fieldsOf(diagnostics, { ...left, site: 'onetrust.com' }).diagnostics;
+  assert.equal(/onetrust/i.test(own), false, own);
+});
+
+// PLATFORMS names rules the engine has, none of them limited to certain sites.
+test('every platform a report may name is a rule of the engine for any site', () => {
+  const dir = path.join(ROOT, 'node_modules/@duckduckgo/autoconsent');
+  const compact = JSON.parse(fs.readFileSync(path.join(ROOT, 'vendor/autoconsent/rules/compact-rules.json'), 'utf8')).r;
+  const inCode = fs.readdirSync(path.join(dir, 'lib/cmps')).flatMap((file) => [...fs.readFileSync(path.join(dir, 'lib/cmps', file), 'utf8').matchAll(/^    name = '([^']+)';/gm)].map((m) => m[1]));
+  const anySite = new Set([...compact.filter((rule) => !rule[3]).map((rule) => rule[1]), ...inCode].map((name) => name.toLowerCase()));
+  assert.deepEqual([...R.PLATFORMS].filter((name) => !anySite.has(name)), []);
+});
+
+// M7: the form the link opens. GitHub fills a field in only when its id is the parameter's name.
+test('the GitHub form exists, with a field for each of the link\'s parameters, and the diagnostics as a code block', () => {
+  const link = new URL(R.buildUrl(R.fieldsOf(DIAGNOSTICS, OPTIONS)));
+  const form = fs.readFileSync(path.join(ROOT, '.github/ISSUE_TEMPLATE', link.searchParams.get('template')), 'utf8');
+  const ids = [...form.matchAll(/^    id: (.+)$/gm)].map((m) => m[1].trim());
+  assert.deepEqual(ids, [...link.searchParams.keys()].filter((key) => key !== 'template' && key !== 'title'));
+  assert.match(form, /id: diagnostics\r?\n(?:      .*\r?\n|    attributes:\r?\n)*      render: text/);
+  assert.match(form, /^labels: \["broken-site"\]/m);
 });
 
 // The cap is for the URL as the browser opens it. Chrome writes ' in a query as %27 (the

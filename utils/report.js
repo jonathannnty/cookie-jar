@@ -8,8 +8,10 @@
 // - The site is a registrable domain or an IP address, as CookieJarSite.siteOf gives it, and
 //   only when the person leaves it ticked; anything else in its place (a URL, a path) is left
 //   out. No path, query or cookie value is ever read. Left out, nothing else names it either
-//   (F3): an engine rule limited to certain sites shows as "site-specific rule", and so does
-//   one, or a cookie name ("site-specific name"), with the site in its name (namesSite).
+//   (F3): an engine rule shows by name only when it is a well-known consent platform's
+//   (PLATFORMS), else as "unnamed rule", for hundreds of rules are named after the one site
+//   they are for (amex, burpee.com). A rule or a cookie name ("site-specific name") with the
+//   site in it is left out too (namesSite).
 // - The diagnostics are plain text: the events, each with its time since the first; then the
 //   deletions of the last 10 minutes, by category and by rule; then, only when the person
 //   ticks the box, at most 40 cookie names, last. Each name is reduced to [A-Za-z0-9_.-] and
@@ -31,8 +33,21 @@ const CookieJarReport = (() => {
   const NOT_INCLUDED = '(not included)';
   const NOT_GIVEN = '(not given)';
   // What a rule or a cookie name that would name a site left out shows as.
-  const SITE_RULE = 'site-specific rule';
+  const UNNAMED_RULE = 'unnamed rule';
   const SITE_NAME = 'site-specific name';
+  // The engine's rules for consent platforms many sites use, in lower case: their names say
+  // nothing about the site. A new rule of the engine's is unnamed until it is added here.
+  const PLATFORMS = new Set([
+    'admiral', 'appconsent', 'appconsent legacy', 'axeptio', 'axeptio-tcf', 'bigid', 'borlabs', 'cc_banner', 'civic-cookie-control',
+    'complianz banner', 'complianz categories', 'complianz notice', 'complianz opt-out', 'complianz optin', 'consentmanager.net',
+    'consentmo', 'cookie information banner', 'cookie-law-info', 'cookie-script', 'cookieconsent-io', 'cookieconsent2',
+    'cookieconsent2-legacy', 'cookieconsent3', 'cookiecuttr', 'cookiefirst.com', 'cookiehub', 'cookieyes', 'cookieyes-legacy', 'cwarn',
+    'cybotcookiebot', 'datagrail', 'dfactory-cookie-notice', 'didomi', 'drupal', 'ensighten', 'eu cookie law', 'evidon', 'finsweet',
+    'funding-choices', 'inmobi', 'iubenda', 'ketch', 'klaro', 'moove', 'onetrust', 'orejime', 'osano', 'pandectes', 'quantcast',
+    'react-cookie-consent', 'react-cookie-consent-cosmetic', 'real-cookie-banner', 'shopify', 'sirdata', 'sourcepoint-frame',
+    'tarteaucitron deny', 'tarteaucitron.js', 'tealium', 'termly', 'transcend', 'truendo', 'trustarc-newcm', 'trustarc-top', 'truyo',
+    'uk cookie consent', 'uniconsent', 'usercentrics-api', 'vue-cookie-accept-decline', 'vue-cookie-law', 'webflow', 'wpcc',
+  ]);
   // A site as CookieJarSite.siteOf gives one: a host name, or an IPv4 or IPv6 address.
   const SITE_SHAPE = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*|[0-9a-f:.]+)$/i;
   const MAX_SITE = 253;
@@ -94,11 +109,11 @@ const CookieJarReport = (() => {
     return n !== '' && parts.some((part) => n.includes(part));
   }
 
-  // hide: what a report that leaves its site out must not name ({site, rules}, see fieldsOf),
-  // or null. Whether an engine rule names the site: a rule limited to certain sites (all of
-  // them when the engine's rules are not known), or one with the site in its name.
+  // hide: what a report that leaves its site out must not name ({site}, see fieldsOf), or
+  // null. Whether an engine rule could name the site: any but a well-known platform's, or one
+  // with the site in its name (a consent platform's own site).
   const hidesRule = (platform, hide) => Boolean(hide)
-    && (hide.rules === null || hide.rules.has(platform) || (hide.site !== null && namesSite(platform, hide.site)));
+    && (!PLATFORMS.has(String(platform).toLowerCase()) || (hide.site !== null && namesSite(platform, hide.site)));
 
   // An event's line, without its time; null for an event of a kind the report does not know.
   function eventText(event, hide) {
@@ -108,7 +123,7 @@ const CookieJarReport = (() => {
         return `mode ${word(event.mode)}, auto-reject ${event.autoReject ? 'on' : 'off'}, policy ${reasons.length ? reasons.join(' ') : 'active'}`;
       }
       case 'engine': {
-        const platform = hidesRule(event.platform, hide) ? SITE_RULE : word(event.platform);
+        const platform = hidesRule(event.platform, hide) ? UNNAMED_RULE : word(event.platform);
         return `engine ${platform} ${word(event.action)}${event.why ? ` (${word(event.why)})` : ''}`;
       }
       case 'auto-pause':
@@ -188,16 +203,12 @@ const CookieJarReport = (() => {
   }
 
   // The report's fields. options: {site (the tab's registrable domain, or null for none),
-  // includeSite (false leaves the site out; it is in unless said), siteRules (the names of the
-  // engine's rules limited to certain sites; null when they are not known), version,
-  // whatHappened, includeNames}. With the site left out, nothing names it (hidesRule, namesOf).
+  // includeSite (false leaves the site out; it is in unless said), version, whatHappened,
+  // includeNames}. With the site left out, nothing names it (hidesRule, namesOf).
   function fieldsOf(diagnostics, options = {}) {
     const whatHappened = whatOf(options.whatHappened);
     const leftOut = options.includeSite === false;
-    const hide = leftOut ? {
-      site: typeof options.site === 'string' ? options.site : null,
-      rules: options.siteRules == null ? null : new Set(options.siteRules),
-    } : null;
+    const hide = leftOut ? { site: typeof options.site === 'string' ? options.site : null } : null;
     return {
       ...headOf(leftOut ? { ...options, site: null } : options),
       whatHappened: whatHappened || NOT_GIVEN,
@@ -278,5 +289,5 @@ const CookieJarReport = (() => {
     return linkOf(f, whatHappened === null ? TRUNCATED : whatHappened, TRUNCATED);
   }
 
-  return { ISSUE_URL, MAX_URL, MAX_NAMES, fieldsOf, textOf, buildText, buildUrl, sanitiseName };
+  return { ISSUE_URL, MAX_URL, MAX_NAMES, PLATFORMS, fieldsOf, textOf, buildText, buildUrl, sanitiseName };
 })();

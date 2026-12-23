@@ -1,6 +1,6 @@
 ﻿# Cookie Jar — Chrome Web Store Listing
 
-*This text describes the version after 1.1.2. Paste it into the Developer Dashboard when that version is submitted, not before: 1.1.2 behaves differently.*
+*This text describes version 1.2.0. Paste it into the Developer Dashboard when that version is submitted, not before: 1.1.2 behaves differently.*
 
 ## Short Description
 *(132-character limit — appears in search results)*

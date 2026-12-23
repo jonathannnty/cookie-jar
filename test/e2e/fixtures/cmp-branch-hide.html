@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Garden shop</title>
+<!-- A Webflow (Finsweet) cookie banner, which the engine's "webflow" rule recognises. With
+     ?deny it has a Deny button, which the rule clicks. Without one the rule only hides the
+     banner: a hide on a branch of a rule that is not marked cosmetic. With ?lock the page
+     locks scrolling while the banner is unanswered, as consent platforms do. -->
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 24px; min-height: 200vh; }
+  [fs-cc=banner] { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1000; background: #fff; border-top: 1px solid #999; padding: 16px 24px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Garden shop</h1>
+  <p>Seeds, pots and soil.</p>
+</main>
+<div fs-cc="banner" id="banner">
+  <p>This site uses cookies.</p>
+  <button type="button" fs-cc="allow">Allow</button>
+</div>
+<script>
+  const params = new URLSearchParams(location.search);
+  const banner = document.getElementById('banner');
+  if (params.has('deny')) {
+    const deny = document.createElement('button');
+    deny.type = 'button';
+    deny.setAttribute('fs-cc', 'deny');
+    deny.textContent = 'Deny';
+    deny.addEventListener('click', () => { document.cookie = 'fs-cc=denied; path=/'; banner.remove(); });
+    banner.append(deny);
+  }
+  if (params.has('lock')) document.addEventListener('DOMContentLoaded', () => { document.body.style.overflow = 'hidden'; });
+</script>
+</body>
+</html>

@@ -87,11 +87,11 @@ async function openDone(t, host, path, cmp) {
 
 // The page stepped back from: the banner shows again, the engine's style is gone, the
 // site's banners are off for 7 days with reason, and the tab shows '!'.
-async function assertSteppedBack(page, tabId, site, reason) {
+async function assertSteppedBack(page, tabId, site, reason, banner = '#cwarn-box') {
   const pauses = await waitForAutoPause(site);
   assert.deepEqual([Object.keys(pauses), pauses.banners.reason, pauses.banners.until - pauses.banners.since], [['banners'], reason, WEEK]);
   assert.equal(await hasEngineStyle(page), false, "the engine's style is gone");
-  assert.equal(await page.locator('#cwarn-box').isVisible(), true, 'the banner is back');
+  assert.equal(await page.locator(banner).isVisible(), true, 'the banner is back');
   assert.equal((await readTab(ctx.sw, tabId)).mark, '!');
   const policy = await policyOf(tabId);
   assert.deepEqual([policy.mode, policy.reasons.map((r) => r.reason)], ['banners-off', [reason]]);
@@ -119,6 +119,47 @@ test('cmp-cosmetic-lock: a lock the hide left brings the banner back, and banner
   const { page, tabId } = await openDone(t, 'lock.test', '/cmp-cosmetic-lock.html', 'cwarn');
   await assertSteppedBack(page, tabId, 'lock.test', 'auto-page-locked');
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).overflowY), 'hidden', 'Cookie Jar never unlocks a page');
+});
+
+// A rule that clicks "reject" where the banner has the button, and only hides it elsewhere
+// (webflow; osano, cookieyes and some 28 others). Only the click is an answer.
+const answeredOn = (site) => ctx.sw.evaluate(async (s) => ((await chrome.storage.local.get('answered')).answered || {})[s] || null, site);
+
+test('cmp-branch-hide: a banner with no reject button is hidden, and never counts as answered', { timeout: 90000 }, async (t) => {
+  await watchSamples();
+  const { page, tabId } = await openDone(t, 'branch.test', '/cmp-branch-hide.html', 'webflow');
+  assert.equal(await page.locator('#banner').isVisible(), false, 'the banner is hidden');
+  assert.equal(await hasEngineStyle(page), true);
+  await waitForSamples(tabId, 2); // the page check has run
+  assert.equal(await answeredOn('branch.test'), null, 'a hide is no answer');
+  assert.equal(await autoPauseOf('branch.test'), null, 'the page is fine: the banner stays hidden');
+});
+
+test('cmp-branch-hide, with a reject button: the same rule clicks it, and the site counts as answered', { timeout: 90000 }, async (t) => {
+  const { page } = await openDone(t, 'denied.test', '/cmp-branch-hide.html?deny', 'webflow');
+  assert.match(await page.evaluate(() => document.cookie), /fs-cc=denied/, 'the banner was rejected');
+  assert.equal((await answeredOn('denied.test'))?.platform, 'webflow');
+});
+
+test('cmp-branch-hide, locked: a lock the hide left brings the banner back, and banners go off for the site', { timeout: 90000 }, async (t) => {
+  const { page, tabId } = await openDone(t, 'branchlock.test', '/cmp-branch-hide.html?lock', 'webflow');
+  await assertSteppedBack(page, tabId, 'branchlock.test', 'auto-page-locked', '#banner');
+  assert.equal(await answeredOn('branchlock.test'), null);
+});
+
+// The engine's own TrustArc code hides through its style element, not domActions, and its
+// only click opens the settings. With nothing to decline it never says it is done, but its
+// optOut succeeds: that is no answer either.
+test('cmp-trustarc-no-decline: a banner hidden with only its settings clicked never counts as answered', { timeout: 90000 }, async (t) => {
+  const page = await ctx.context.newPage();
+  t.after(() => page.close());
+  await page.goto(server.url('trustarc.test', '/cmp-trustarc-no-decline.html'));
+  const tabId = await tabIdOf(ctx.sw, page);
+  const tab = await waitForState(ctx.sw, tabId, (r) => r.docs[r.topDocumentId]?.engine?.state === 'opted-out-intermediate');
+  assert.equal(tab.docs[tab.topDocumentId].engine.cmp, 'TrustArc-top');
+  assert.equal(await page.evaluate(() => window.settingsClicked), true, 'the settings were clicked');
+  await sleep(1000); // an answer is recorded right after the report
+  assert.equal(await answeredOn('trustarc.test'), null);
 });
 
 test("scroll-lock-after-mount: an app's own lock is left as it is", { timeout: 90000 }, async (t) => {
