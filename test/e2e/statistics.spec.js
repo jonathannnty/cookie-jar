@@ -451,7 +451,7 @@ test('stats-breakdown: one 24 px bar per kind counted, Third-party included, lar
   const page = await openFull(t, '', '#statistics/breakdown/7-days');
   await page.waitForFunction(() => document.querySelectorAll('#statsKinds > li').length === 5);
   assert.deepEqual(await page.locator('#statsKinds > li').evaluateAll((els) => els.map((li) => [li.querySelector('.nm').textContent, li.querySelector('.val').textContent])),
-    [['Tracking', '48%'], ['Analytics', '28%'], ['Unknown', '16%'], ['Advertising', '8%'], ['Third-party', '0%']]);
+    [['Tracking', '48%'], ['Analytics', '28%'], ['Unknown', '16%'], ['Advertising', '8%'], ['Third-party', '<1%']]);
   assert.ok((await page.locator('#statsKinds .bar').evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height))).every((h) => Math.abs(h - 24) <= 0.5));
   await page.hover('#statsKinds > li[data-kind="tracking"] .bar');
   await page.waitForFunction(() => !document.getElementById('readout').hidden);
@@ -461,7 +461,7 @@ test('stats-breakdown: one 24 px bar per kind counted, Third-party included, lar
   await page.click('#statsTableToggle');
   assert.deepEqual(await page.locator('#statsTable thead th').allTextContents(), ['Kind', 'Cookies blocked', 'Share']);
   assert.deepEqual(await page.locator('#statsTable tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.cells].map((c) => c.textContent))),
-    [['Tracking', '1493', '48%'], ['Analytics', '871', '28%'], ['Unknown', '496', '16%'], ['Advertising', '250', '8%'], ['Third-party', '1', '0%']]);
+    [['Tracking', '1493', '48%'], ['Analytics', '871', '28%'], ['Unknown', '496', '16%'], ['Advertising', '250', '8%'], ['Third-party', '1', '<1%']]);
   await page.click('#statsTableToggle');
   assert.equal(await page.locator('#statsKinds').isVisible(), true);
   await seedStats({ days: { 1: { '<img src=x>': 2 } } });

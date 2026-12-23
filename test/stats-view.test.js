@@ -95,6 +95,8 @@ test('breakdown: one bar per kind counted in the period, largest first, with its
   const m = plain(V.breakdown(statsOf({ days: { 1: { tracking: 1493, analytics: 871, unknown: 496, advertising: 250, 'third-party': 1 } } }), '7-days', NOW));
   assert.deepEqual(m.rows.map((r) => [r.label, r.count, r.share]),
     [['Tracking', 1493, 48], ['Analytics', 871, 28], ['Unknown', 496, 16], ['Advertising', 250, 8], ['Third-party', 1, 0]]);
+  assert.deepEqual(m.rows.map((r) => r.shareText), ['48%', '28%', '16%', '8%', '<1%'], 'a kind that was counted never reads 0%');
+  assert.equal(m.rows[4].readout.value, '1 cookie (<1%)');
   assert.deepEqual(m.rows[0].readout, { value: '1493 cookies (48%)', label: 'Tracking: monitor your behavior to build advertising profiles.' });
   assert.equal(m.rows[4].readout.label, "Third-party: set by a domain different from the site you're on.");
   assert.equal(m.total, 3111);

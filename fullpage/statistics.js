@@ -354,13 +354,13 @@ const FullPageStatistics = (() => {
   line.addEventListener('pointerleave', hideReadout);
 
   // ── Breakdown ──
-  function kindRow({ kind, label, count, share, f, readout: said }) {
+  function kindRow({ kind, label, count, shareText, f, readout: said }) {
     const bar = pointable(barOf('span', 'bar', f), said.value, said.label);
     const row = make('li', { className: 'rank-row' },
       make('span', { className: 'nm', textContent: label, title: label }),
-      make('div', { className: 'track' }, bar, make('span', { className: 'val', textContent: `${share}%` })));
+      make('div', { className: 'track' }, bar, make('span', { className: 'val', textContent: shareText })));
     row.dataset.kind = kind;
-    row.setAttribute('aria-label', `${label}, ${View.cookies(count)}, ${share}%`);
+    row.setAttribute('aria-label', `${label}, ${View.cookies(count)}, ${shareText}`);
     return row;
   }
   const drawKinds = (model) => kinds.replaceChildren(...model.rows.map(kindRow));
@@ -371,7 +371,7 @@ const FullPageStatistics = (() => {
     const overTime = view === 'over-time';
     const heads = overTime ? [period === 'today' ? 'Hour' : 'Day', 'Cookies blocked'] : ['Kind', 'Cookies blocked', 'Share'];
     const rows = overTime ? model.points.map((p) => [p.readout, String(p.count)])
-      : model.rows.map((r) => [r.label, String(r.count), `${r.share}%`]);
+      : model.rows.map((r) => [r.label, String(r.count), r.shareText]);
     table.replaceChildren(
       make('thead', {}, make('tr', {}, ...heads.map((text) => make('th', { scope: 'col', textContent: text })))),
       make('tbody', {}, ...rows.map(([name, ...cells]) => make('tr', {},

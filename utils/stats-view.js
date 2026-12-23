@@ -111,7 +111,8 @@ const CookieJarStatsView = (() => {
   }
 
   // Breakdown: a bar for each kind counted in the period, largest first (then by name), with its
-  // share of the total in whole percent, and what a reader says for it.
+  // share of the total in whole percent (shareText: as it is written, "<1%" for one that
+  // rounds to 0, since every kind here was counted), and what a reader says for it.
   function breakdown(stats, route, now) {
     const period = periodOf(route);
     const { total, byCategory } = S.totals(readStats(stats, now), PERIODS[period], now);
@@ -122,15 +123,17 @@ const CookieJarStatsView = (() => {
       const known = Object.hasOwn(kinds, kind) ? kinds[kind] : null;
       const label = known ? known.label : kind;
       const share = Math.round((count / total) * 100);
+      const shareText = share === 0 ? '<1%' : `${share}%`;
       const description = known ? known.description : '';
       return {
         kind,
         label,
         count,
         share,
+        shareText,
         f: count / largest,
         readout: {
-          value: `${cookies(count)} (${share}%)`,
+          value: `${cookies(count)} (${shareText})`,
           label: known ? `${label}: ${description.charAt(0).toLowerCase()}${description.slice(1)}` : label,
         },
       };

@@ -49,6 +49,9 @@ const FullPageSites = (() => {
   // What the list shows: [day, rows, query, tab, open] as last drawn. The same draws nothing:
   // during a call, the worker's writes to session storage bring a read about every 20 s.
   let drawn = null;
+  // Whether the last read of the paused sites failed: with no rows, "No sites yet" would
+  // then claim what is not known, beside a message that says so.
+  let unread = false;
   // The open site's "Saved" beside each kind, kept through redraws, so that what it says
   // (and its timer) outlasts the redraw its own change brings.
   const statuses = new Map();
@@ -64,14 +67,14 @@ const FullPageSites = (() => {
     if (read !== reads) return;
     if (!Array.isArray(reply?.sites)) {
       showMessage('sitesError', PAUSED_UNREAD);
-      if (pauses === null) {
-        pauses = [];
-        draw();
-      }
+      unread = true;
+      pauses ??= [];
+      draw();
       return;
     }
     if ($('sitesError').textContent === PAUSED_UNREAD) showMessage('sitesError', '');
     pauses = reply.sites;
+    unread = false;
     draw();
     clearTimeout(timer);
     const now = Date.now();
@@ -87,7 +90,7 @@ const FullPageSites = (() => {
     const now = Date.now();
     const rows = Model.rows(pauses, FullPageRules.current().domains, { here: FullPageFrame.here(), now });
     if (open !== null && !rows.some((r) => r.site === open && r.rules)) open = null;
-    const key = JSON.stringify([new Date(now).toDateString(), rows, query, tab, open]);
+    const key = JSON.stringify([new Date(now).toDateString(), rows, query, tab, open, unread]);
     if (key === drawn) return;
     drawn = key;
     const found = Model.filter(rows, { tab: 'all', query });
@@ -98,7 +101,7 @@ const FullPageSites = (() => {
     }
     const inTab = Model.filter(found, { tab });
     tabs.hidden = rows.length === 0;
-    empty.hidden = rows.length > 0;
+    empty.hidden = rows.length > 0 || unread;
     noMatch.hidden = rows.length === 0 || inTab.length > 0;
     redrawKeepingFocus(list, heading, () => list.replaceChildren(...inTab.map(rowOf)));
   }

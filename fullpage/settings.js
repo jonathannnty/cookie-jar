@@ -34,6 +34,8 @@ const FullPageSettings = (() => {
   // popup's rows shows: 'on', 'off' or 'mixed' (CookieJarRows.stateOf), as the popup keeps them.
   const inactiveRows = new Set();
   const rowStates = {};
+  // Whether "Apply automatically" is off: no kind is deleted then, whatever its switch shows.
+  let kindsInactive = false;
   // The part marked in the list, and the hold of the part last chosen (placePart).
   let marked = null;
   let hold = { held: () => false };
@@ -77,6 +79,10 @@ const FullPageSettings = (() => {
     input.dataset.kind = id;
     input.setAttribute('aria-labelledby', `fp-kind-label-${id}`);
     input.setAttribute('aria-describedby', `fp-kind-desc-${id} fp-kind-keep-${id}${locked ? ` fp-kind-tag-${id}` : ''}`);
+    // While the kinds are inactive a click is undone before the switch changes, as in settingRow.
+    input.addEventListener('click', (event) => {
+      if (kindsInactive) event.preventDefault();
+    });
     // The value is taken at the click: a drawing before the write runs (the previous save's,
     // or a change followed from elsewhere) may set the switch back to what is stored.
     input.addEventListener('change', () => {
@@ -95,7 +101,10 @@ const FullPageSettings = (() => {
     row.dataset.kind = id;
     return row;
   }
-  kindsList?.append(...CookieJarKinds.KINDS.map(kindRow));
+  // One note for the whole list, over it, says why its switches are inactive.
+  const kindsNote = make('p', { className: 'fp-toggle-note', id: 'fp-note-kinds', hidden: true },
+    make('a', { href: '#settings/automation', textContent: INACTIVE_NOTE }));
+  kindsList?.append(kindsNote, ...CookieJarKinds.KINDS.map(kindRow));
 
   // Shows the list of kinds (open) or hides it. It writes nothing.
   function showKinds(open) {
@@ -139,7 +148,8 @@ const FullPageSettings = (() => {
   // older install's local copy; finding F2), or the defaults when they cannot be read. The
   // popup's rows show on, off or mixed (CookieJarRows.stateOf), as in the popup (G2, G5);
   // while "Apply automatically" is off, the trackers and site-preference rows are inactive:
-  // aria-disabled, dimmed, and they say why (PC21). The kinds show what applies now
+  // aria-disabled, dimmed, and they say why (PC21), and so are the kinds that can be deleted,
+  // under one note. The kinds show what applies now
   // (CookieJarKinds.keptNow: in Simple mode, what the simple switches imply), whether their
   // list is open or not; drawing them writes nothing.
   async function render() {
@@ -176,11 +186,18 @@ const FullPageSettings = (() => {
       if (input) input.checked = automation[id];
     }
     const kept = CookieJarKinds.keptNow(prefs);
-    for (const { id } of CookieJarKinds.KINDS) {
+    kindsInactive = prefs.autoApply === false;
+    kindsNote.hidden = !kindsInactive;
+    for (const { id, locked } of CookieJarKinds.KINDS) {
       const input = kindsList?.querySelector(`input[data-kind="${id}"]`);
       if (!input) continue;
       input.checked = kept[id];
       document.getElementById(`fp-kind-keep-${id}`).textContent = kept[id] ? 'Keep' : 'Delete';
+      if (locked) continue; // always kept, on or off: its switch is disabled already
+      input.closest('.kind-row').classList.toggle('inactive', kindsInactive);
+      if (kindsInactive) input.setAttribute('aria-disabled', 'true');
+      else input.removeAttribute('aria-disabled');
+      input.setAttribute('aria-describedby', `fp-kind-desc-${id} fp-kind-keep-${id}${kindsInactive ? ' fp-note-kinds' : ''}`);
     }
     if (kindsSimple) kindsSimple.hidden = !CookieJarKinds.isMixed(prefs);
   }

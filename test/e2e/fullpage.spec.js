@@ -1044,6 +1044,23 @@ test('sites-unread: with no answer to the paused sites, Sites says so and still 
   await page.fill('#sitesAddInput', 'added.example');
   await page.click('#sitesAddConfirm');
   await page.locator('#sitesList > li[data-site="added.example"] .site-edit').waitFor();
+  // With no rules left either, "No sites yet" would claim what is not known: the message stands alone.
+  await removeSync('customRules');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 0);
+  assert.deepEqual([await page.locator('#sitesEmpty').isVisible(), await page.locator('#sitesError').isVisible()], [false, true]);
+});
+
+test('help-fits: on a laptop (1280×650) Get in touch shows whole without a scroll, and no kind card cuts its text', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.evaluate(() => document.fonts.ready);
+  const at = await page.evaluate(() => {
+    const scroller = document.querySelector('#card-help .card-scroll');
+    return { contact: document.getElementById('part-contact').getBoundingClientRect().bottom, card: scroller.getBoundingClientRect().bottom,
+      cut: [...document.querySelectorAll('#part-kinds .kind-card')].filter((c) => c.scrollWidth > c.clientWidth).map((c) => c.dataset.kind) };
+  });
+  assert.ok(at.contact <= at.card + 0.5, `Get in touch ends at ${at.contact}, the card at ${at.card}`);
+  assert.deepEqual(at.cut, []);
 });
 
 test('help: in two columns, the questions open one at a time and say what leaves the browser; one card per kind says what it is and whether it is kept; Contact us opens the form in a dialog; GitHub and the legal pages are linked', { timeout: 60000 }, async (t) => {

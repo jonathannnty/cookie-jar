@@ -18,6 +18,8 @@
 
 /* A box's heading, and the line under This site's. */
 #card-home .box > h2 { font-family: 'Fredoka One', 'Fredoka', sans-serif; font-size: 21px; font-weight: 400; color: #6B4A2E; margin: 0 0 6px; }
+/* As tall as what it says, not as the boxes beside it. */
+#siteCard { align-self: start; }
 #siteCard > small { display: block; font-size: 13px; color: #7a6350; margin: -4px 0 8px; }
 
 /* The welcome: a dark bar, its words, then Got it at its right. */
