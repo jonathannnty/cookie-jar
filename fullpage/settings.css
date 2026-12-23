@@ -31,6 +31,9 @@
 .set .saved:not(:empty), .set .state:not(:empty) { margin-right: 10px; }
 /* Apply automatically is off: the row changes nothing, and says why. */
 .set.inactive .t { opacity: .6; }
+.kind-row.inactive .keep { opacity: .6; }
+#fp-note-kinds { margin: 0 0 8px; font-size: 13.5px; color: #5c4636; }
+#fp-note-kinds a { color: #7a5536; }
 
 /* Cookie kinds: "Choose kind by kind" and "Back to the simple switches" are underlined
    links in look, each on its own line; the kinds are indented under a rule, in boxes a

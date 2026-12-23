@@ -1044,6 +1044,51 @@ test('sites-unread: with no answer to the paused sites, Sites says so and still 
   await page.fill('#sitesAddInput', 'added.example');
   await page.click('#sitesAddConfirm');
   await page.locator('#sitesList > li[data-site="added.example"] .site-edit').waitFor();
+  // A Remove that fails says so; one that then works brings the unread message back.
+  const remove = (site) => page.locator(`#sitesList > li[data-site="${site}"]`).getByRole('button', { name: 'Remove' }).click();
+  const saysError = (text) => page.waitForFunction((want) => document.getElementById('sitesError').textContent === want, text);
+  await page.evaluate(() => { window.__set = chrome.storage.sync.set; chrome.storage.sync.set = () => Promise.reject(new Error('test: quota')); });
+  await remove('added.example');
+  await saysError(NOT_SAVED);
+  await page.evaluate(() => { chrome.storage.sync.set = window.__set; });
+  await remove('added.example');
+  await saysError('The paused sites could not be read. Try again.');
+  // With no rules left either, "No sites yet" would claim what is not known: the message stands alone.
+  await remove('unread.example');
+  await page.waitForFunction(() => document.querySelectorAll('#sitesList > li').length === 0);
+  assert.deepEqual([await page.locator('#sitesEmpty').isVisible(), await page.locator('#sitesError').isVisible()], [false, true]);
+  // Once a read works, the message goes and "No sites yet" shows.
+  await handleAsUsual();
+  await page.click('#nav-home');
+  await page.click('#nav-sites');
+  await page.locator('#sitesEmpty').waitFor();
+  assert.equal(await page.textContent('#sitesError'), '');
+});
+
+test('help-fits: on a laptop (1280×650) Get in touch shows whole without a scroll; at any width no word reaches past its kind card', { timeout: 60000 }, async (t) => {
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#help');
+  await page.setViewportSize({ width: 1280, height: 650 });
+  await page.evaluate(() => document.fonts.ready);
+  const at = await page.evaluate(() => {
+    const scroller = document.querySelector('#card-help .card-scroll');
+    return { contact: document.getElementById('part-contact').getBoundingClientRect().bottom, card: scroller.getBoundingClientRect().bottom };
+  });
+  assert.ok(at.contact <= at.card + 0.5, `Get in touch ends at ${at.contact}, the card at ${at.card}`);
+  // Each card's text against the inside of its padding; and the cards in the first row.
+  const cards = () => page.evaluate(() => {
+    const all = [...document.querySelectorAll('#part-kinds .kind-card')];
+    const past = all.filter((card) => {
+      const range = document.createRange();
+      range.selectNodeContents(card);
+      const inside = card.getBoundingClientRect().right - parseFloat(getComputedStyle(card).paddingRight);
+      return [...range.getClientRects()].some((r) => r.right > inside + 0.5);
+    }).map((card) => card.querySelector('h3').textContent);
+    return { past, row: all.filter((card) => card.offsetTop === all[0].offsetTop).length };
+  });
+  for (const [width, row] of [[1920, 3], [1280, 3], [1024, 2], [961, 2], [960, 3], [500, 3]]) {
+    await page.setViewportSize({ width, height: 650 });
+    assert.deepEqual(await cards(), { past: [], row }, `${width} px wide`);
+  }
 });
 
 test('help: in two columns, the questions open one at a time and say what leaves the browser; one card per kind says what it is and whether it is kept; Contact us opens the form in a dialog; GitHub and the legal pages are linked', { timeout: 60000 }, async (t) => {
@@ -1339,6 +1384,15 @@ test('fullpage-site-shows: opened from a tab, This site is Home\'s first card, w
     shown: document.getElementById('siteCard').getClientRects().length > 0,
     focused: document.activeElement.id,
   })), { first: 'siteCard', home: true, shown: true, focused: 'siteHeading' });
+
+  // As tall as what it says: beside the taller boxes, not stretched to them; full width when stacked.
+  const heights = await page.evaluate(() => ['#siteCard', '.home-side'].map((s) => document.querySelector(s).getBoundingClientRect().height));
+  const content = await page.evaluate(() => {
+    const card = document.getElementById('siteCard');
+    const shown = [...card.children].filter((el) => el.getClientRects().length);
+    return shown.at(-1).getBoundingClientRect().bottom - card.getBoundingClientRect().top;
+  });
+  assert.ok(heights[0] - content < 40, `the card is ${heights[0]} high for ${content} of content, beside ${heights[1]}`);
 
   // A site of 63 characters, at 400 px wide: the heading wraps, and nothing in the card
   // reaches past its right edge.

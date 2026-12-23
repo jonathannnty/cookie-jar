@@ -199,6 +199,33 @@ test("options-opens-settings: Chrome's Extension options page opens Settings at 
   assert.equal(await page.locator('#btnSave').count(), 0, 'no Save button');
 });
 
+// Chrome's own way in (chrome.runtime.openOptionsPage), with and without a full page open.
+test('options-one-tab: Extension options shows a full page already open, in Settings, and opens no second one; it keeps the part it is at', { timeout: 60000 }, async (t) => {
+  const tabs = () => ctx.sw.evaluate(async () => (await chrome.tabs.query({})).filter((x) => /\/(fullpage|options)\//.test(x.url || x.pendingUrl || '')).map(({ url, active }) => ({ url: url.replace(/^[^#?]*\//, ''), active })));
+  const settled = async (what, want) => {
+    let last;
+    for (let i = 0; i < 50; i++) { last = await tabs(); if (JSON.stringify(last) === JSON.stringify(want)) return; await sleep(100); }
+    assert.deepEqual(last, want, what);
+  };
+  const page = await openFull(t, '?from=999999', '#help');
+  await ctx.sw.evaluate(() => chrome.runtime.openOptionsPage());
+  await settled('the open page went to Settings and kept its ?from=', [{ url: 'fullpage.html?from=999999#settings', active: true }]);
+  await page.waitForFunction(() => !document.getElementById('section-settings').hidden);
+  await page.evaluate(() => { location.hash = '#settings/backup'; });
+  const other = await ctx.context.newPage();
+  t.after(() => other.close());
+  await other.goto(server.url('other.test', '/plain.html'));
+  await ctx.sw.evaluate(() => chrome.runtime.openOptionsPage());
+  await settled('it is shown at the part it was at', [{ url: 'fullpage.html?from=999999#settings/backup', active: true }]);
+
+  // From another window, of two full pages the one used last is shown, and only it changes.
+  await openFull(t, '', '#help');
+  const windowId = await ctx.sw.evaluate(async () => (await chrome.windows.create({ url: 'about:blank' })).id);
+  t.after(() => ctx.sw.evaluate((id) => chrome.windows.remove(id).catch(() => {}), windowId));
+  await ctx.sw.evaluate(() => chrome.runtime.openOptionsPage());
+  await settled('the last used one, in the other window', [{ url: 'fullpage.html?from=999999#settings/backup', active: false }, { url: 'fullpage.html#settings', active: true }]);
+});
+
 const LONG = `${'s'.repeat(63 - '.test'.length)}.test`;
 test('long-site-name: a 63-character site is cut with an ellipsis in Back, By website and Sites, and nothing reaches past its box', { timeout: 90000 }, async (t) => {
   const site = await ctx.context.newPage();

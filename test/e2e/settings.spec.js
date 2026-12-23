@@ -158,6 +158,31 @@ test('settings-automation: Apply automatically and Run on local development site
   assert.equal(await page.textContent('#fp-saved-runOnLocalSites'), 'Saved');
 });
 
+test('settings-kinds-inactive: with Apply automatically off the kinds that can be deleted go inactive too, under one note, and a click changes nothing', { timeout: 60000 }, async (t) => {
+  t.after(resetPrefs);
+  await resetPrefs();
+  await ctx.sw.evaluate(() => chrome.storage.sync.set({ preferences: { ...CookiePrefs.DEFAULT_PREFS, autoApply: false } }));
+  const stored = await prefs();
+  const page = await openExtensionPage(t, 'fullpage/fullpage.html#settings/cookie-kinds');
+  await page.click('#kindsOpen');
+  const inactive = () => page.locator('#kindsList input').evaluateAll((els) => els.filter((el) => el.getAttribute('aria-disabled') === 'true').map((el) => el.dataset.kind));
+  await page.locator('#fp-note-kinds').waitFor();
+  assert.deepEqual(await inactive(), ['functional', 'analytics', 'tracking', 'advertising'], 'the locked kinds are disabled as before');
+  assert.equal(await page.textContent('#fp-note-kinds'), 'Apply automatically is off in Settings');
+  const analytics = page.locator('#kindsList input[data-kind="analytics"]');
+  assert.match(await analytics.getAttribute('aria-describedby'), / fp-note-kinds$/);
+  await analytics.click({ force: true });
+  await analytics.press('Space');
+  await sleep(500);
+  assert.deepEqual([await analytics.isChecked(), await prefs()], [false, stored], 'nothing changed');
+  // Once it is on again, they act.
+  await page.click('#fp-tog-autoApply');
+  await page.waitForFunction(() => document.getElementById('fp-note-kinds').hidden);
+  assert.deepEqual(await inactive(), []);
+  await analytics.click();
+  await until('analytics is kept', async () => (await prefs()).categories.analytics === true);
+});
+
 const kindsShown = (page) => page.locator('#kindsList .kind-row').evaluateAll((rows) => rows.map((r) => {
   const input = r.querySelector('input');
   return [r.querySelector('.t').textContent, input.checked, input.disabled, r.querySelector('.tag')?.textContent ?? ''];
